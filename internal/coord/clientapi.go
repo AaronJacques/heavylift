@@ -89,7 +89,23 @@ func (c *Coordinator) bareRepo(w http.ResponseWriter, r *http.Request) (string, 
 		http.Error(w, "bad repository id", http.StatusBadRequest)
 		return "", false
 	}
-	return filepath.Join(c.stateDir, "repos", id+".git"), true
+	bare, err := claimStore(c.stateDir, id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return "", false
+	}
+	return bare, true
+}
+
+// claimStore is the bare repository for repoID's snapshots. It refuses one
+// that would hold the whole project once the project has sent snapshots
+// under takt.yml's exclude: asked first, it does so before any file travels.
+func claimStore(stateDir, repoID string) (string, error) {
+	repos := filepath.Join(stateDir, "repos")
+	if err := os.MkdirAll(repos, 0o755); err != nil {
+		return "", err
+	}
+	return filepath.Join(repos, repoID+".git"), gitship.ClaimStore(repos, repoID)
 }
 
 // repoHaves lists the newest snapshots the coordinator holds of a

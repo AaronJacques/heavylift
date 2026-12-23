@@ -59,6 +59,29 @@ func TestStoreIDStaysAValidRepoID(t *testing.T) {
 	}
 }
 
+// After a snapshot under a list, one of the whole project is refused,
+// whatever the length of the folder's name, and other projects aren't.
+func TestClaimStore(t *testing.T) {
+	ex := Excludes{{Patterns: []string{"prod.json"}}}
+	for _, n := range []int{6, 119} {
+		dir, id := t.TempDir(), strings.Repeat("a", n)+"-0123abcd"
+		if err := ClaimStore(dir, id); err != nil {
+			t.Fatalf("before any list: %v", err)
+		}
+		for range 2 {
+			if err := ClaimStore(dir, ex.StoreID(id)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := ClaimStore(dir, id); err == nil || !strings.Contains(err.Error(), "exclude") {
+			t.Errorf("%d characters: the whole project was taken: %v", n, err)
+		}
+		if err := ClaimStore(dir, "b"+id[1:]); err != nil {
+			t.Errorf("%d characters: another project: %v", n, err)
+		}
+	}
+}
+
 func excludeRepo(t *testing.T, files map[string]string) (dir string, git func(...string) string, put func(name, body string)) {
 	t.Helper()
 	dir = t.TempDir()

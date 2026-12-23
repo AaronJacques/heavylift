@@ -962,7 +962,11 @@ func (c *Client) PushSnapshot(ctx context.Context, repoRoot, repoID, ref, sha st
 		return c.err
 	}
 	if !c.Remote() && ownsState(c.stateDir) {
-		return gitship.PushSnapshot(repoRoot, filepath.Join(c.stateDir, "repos", repoID+".git"), ref, sha)
+		bare, err := claimStore(c.stateDir, repoID)
+		if err != nil {
+			return err
+		}
+		return gitship.PushSnapshot(repoRoot, bare, ref, sha)
 	}
 	if !gitship.ValidSnapRef.MatchString(ref) || !gitship.ValidRepoID.MatchString(repoID) {
 		return fmt.Errorf("bad snapshot %s %s of %s", ref, sha, repoID)

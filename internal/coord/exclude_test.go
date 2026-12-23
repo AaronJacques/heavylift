@@ -179,6 +179,76 @@ func TestExcludedContentReachesNoOtherMachine(t *testing.T) {
 	}
 }
 
+// A machine that got the project whole before keeps that in the old store;
+// the new one starts clean, and nothing goes into the old one any more.
+// That holds for a laptop's snapshots over HTTPS and for those made on the
+// coordinator's own machine.
+func TestExcludeStartsAStoreOfItsOwn(t *testing.T) {
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'gc.auto=0' 'maintenance.auto=false'")
+	t.Run("over HTTPS", func(t *testing.T) {
+		c, cfg := remoteFleet(t)
+		storeOfItsOwn(t, NewRemoteClient(cfg), c)
+	})
+	t.Run("on the coordinator", func(t *testing.T) {
+		c, err := New(Config{StateDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		storeOfItsOwn(t, NewClient(c.stateDir), c)
+	})
+}
+
+func storeOfItsOwn(t *testing.T, cl *Client, c *Coordinator) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	app := gitRepo(t, map[string]string{"prod.json": "MARK-prod\n", "a.txt": "a\n", "Dockerfile": "FROM scratch\n"})
+	ship := func() (model.Job, error) {
+		j := model.Job{ID: "j", Command: "true", WorkDir: app}
+		_, err := ShipProject(ctx, cl, nil, &j)
+		return j, err
+	}
+	repos := filepath.Join(c.stateDir, "repos")
+	whole, err := ship()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, _ := holding(t, filepath.Join(repos, whole.RepoID+".git"), []string{"MARK-prod"}); len(found) == 0 {
+		t.Fatal("without exclude the store should hold the file")
+	}
+	write(t, app, map[string]string{"takt.yml": "exclude: prod.json\n"})
+	part, err := ship()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if part.RepoID == whole.RepoID {
+		t.Fatalf("both went to %s", part.RepoID)
+	}
+	if found, n := holding(t, filepath.Join(repos, part.RepoID+".git"), []string{"MARK-prod"}); len(found) > 0 || n == 0 {
+		t.Fatalf("the new store holds %v of %d objects", found, n)
+	}
+	// A branch without exclude, or a takt that doesn't know it.
+	if err := os.Remove(filepath.Join(app, "takt.yml")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, app, map[string]string{"b.txt": "later\n"})
+	if _, err := ship(); err == nil || !strings.Contains(err.Error(), "exclude") {
+		t.Fatalf("a snapshot without exclude was taken: %v", err)
+	}
+	if found, _ := holding(t, repos, []string{"later"}); len(found) > 0 {
+		t.Fatalf("something was sent before the refusal: %v", found)
+	}
+	// The refusal outlives the stores, which go when no job uses them.
+	c.collectStores(time.Now().Add(2 * StoreMaxAge))
+	if left, _ := filepath.Glob(filepath.Join(repos, "*.git")); len(left) > 0 {
+		t.Fatalf("stores left: %v", left)
+	}
+	if _, err := ship(); err == nil || !strings.Contains(err.Error(), "exclude") {
+		t.Fatalf("a snapshot without exclude was taken after the stores went: %v", err)
+	}
+}
+
 // A list Takt can't read or apply sends nothing, of any of the job's
 // repositories: the coordinator has no store afterwards.
 func TestNothingIsSentWhenExcludeCannotBeApplied(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -144,6 +145,28 @@ func storeBase(repoID string) string {
 	}
 	sum := sha256.Sum256([]byte(repoID))
 	return "repo-" + hex.EncodeToString(sum[:16])
+}
+
+var filteredStore = regexp.MustCompile(`^(.+)-x[0-9a-f]{8}$`)
+
+// ClaimStore is asked before a snapshot goes into the store repoID in dir.
+// Once a repository sent one under exclude, one without it is refused: it
+// comes from a branch whose takt.yml has no exclude, or from an older takt.
+func ClaimStore(dir, repoID string) error {
+	base, filtered := storeBase(repoID), false
+	if m := filteredStore.FindStringSubmatch(repoID); m != nil {
+		base, filtered = m[1], true
+	}
+	mark := filepath.Join(dir, base+".exclude")
+	if filtered {
+		return os.WriteFile(mark, nil, 0o644)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		return fmt.Errorf("snapshots of %s leave files out (exclude in its takt.yml), and this one doesn't, so it was not taken: this branch's takt.yml has no exclude, or this takt is too old to know it. Bring exclude into the branch, or update takt and restart the agents. To send the whole project again, delete %s on the coordinator", repoID, mark)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // Snapshot is a commit of repoRoot's working tree (SnapshotCommit) without
