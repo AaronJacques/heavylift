@@ -107,10 +107,13 @@ func (g *guard) finish() (written []string, kept keptFiles, err error) {
 func waitingRoom(repo string) (string, error) {
 	const name = "takt-artifacts-"
 	if dir, err := gitship.GitDir(repo); err == nil {
-		old, _ := filepath.Glob(filepath.Join(dir, name+"*"))
-		for _, o := range old {
-			if st, err := os.Stat(o); err == nil && time.Since(st.ModTime()) > 24*time.Hour {
-				_ = os.RemoveAll(o)
+		all, _ := os.ReadDir(dir) // no pattern: the path to it may have a [ in it
+		for _, e := range all {
+			if !strings.HasPrefix(e.Name(), name) {
+				continue
+			}
+			if st, err := e.Info(); err == nil && time.Since(st.ModTime()) > 24*time.Hour {
+				_ = os.RemoveAll(filepath.Join(dir, e.Name()))
 			}
 		}
 		if tmp, err := os.MkdirTemp(dir, name+"*"); err == nil {

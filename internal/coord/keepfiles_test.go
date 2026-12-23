@@ -98,7 +98,14 @@ func TestArtifactsNeverReplaceAnExcludedFile(t *testing.T) {
 		}
 	})
 	t.Run("they wait on the checkout's disk", func(t *testing.T) {
-		app := project(t)
+		app := filepath.Join(t.TempDir(), "we[b]app")
+		if err := os.Rename(project(t), app); err != nil {
+			t.Fatal(err)
+		}
+		app, err := filepath.EvalSymlinks(app)
+		if err != nil {
+			t.Fatal(err)
+		}
 		stale := filepath.Join(app, ".git", "takt-artifacts-stale")
 		_ = os.Mkdir(stale, 0o755)
 		_ = os.Chtimes(stale, time.Now(), time.Now().Add(-48*time.Hour))
@@ -113,8 +120,14 @@ func TestArtifactsNeverReplaceAnExcludedFile(t *testing.T) {
 			t.Errorf("wrote %q, %v", written, err)
 		}
 		g.close()
-		if left, _ := filepath.Glob(filepath.Join(app, ".git", "takt-artifacts-*")); len(left) > 0 {
-			t.Errorf("left %q", left)
+		entries, err := os.ReadDir(filepath.Join(app, ".git"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "takt-artifacts-") {
+				t.Errorf("left %q", e.Name())
+			}
 		}
 	})
 	t.Run("over what is no file, or read-only", func(t *testing.T) {
