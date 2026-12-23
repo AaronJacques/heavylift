@@ -61,7 +61,7 @@ func PastFiles(repoRoot string, revs ...string) ([]string, error) {
 // changed, and its content's blob, in the folders and files of only (all of
 // them when there are none).
 func history(repoRoot string, revs, only []string, fn func(path, blob string)) error {
-	args := []string{"--literal-pathspecs", "-c", "log.showRoot=true", "log", "--no-color", "--format=", "--raw", "-z", "-c", "--no-renames", "--no-abbrev"}
+	args := []string{"--literal-pathspecs", "-c", "log.showRoot=true", "log", "--no-show-signature", "--no-color", "--format=", "--raw", "-z", "-c", "--no-renames", "--no-abbrev"}
 	args = append(append(args, revs...), "--")
 	FindGit()
 	cmd := gitCmd(append(ownRepoArgs(repoRoot), append(args, only...)...)...)

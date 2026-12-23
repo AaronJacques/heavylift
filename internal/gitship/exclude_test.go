@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -304,6 +305,40 @@ func TestAnExcludedFilesPastUnderAnotherNameStopsTheSnapshot(t *testing.T) {
 	git("add", "-A")
 	git("commit", "-qm", "after")
 	stops(dir, "old.json")
+}
+
+// A person's git may check signatures in git log and git show, and say what
+// it found among the answers: a snapshot is taken all the same, with a list
+// or without.
+func TestSnapshotOfSignedCommits(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("gpg is a shell script here")
+	}
+	dir, git, put := excludeRepo(t, map[string]string{"prod.json": "secret one", "a.txt": "a"})
+	gpg := filepath.Join(t.TempDir(), "gpg")
+	if err := os.WriteFile(gpg, []byte("#!/bin/sh\necho 'gpg: Good signature' >&2\necho '[GNUPG:] GOODSIG 0 t'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	head, msg, _ := strings.Cut(git("cat-file", "commit", "HEAD"), "\n\n")
+	signed := filepath.Join(t.TempDir(), "commit")
+	if err := os.WriteFile(signed, []byte(head+"\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ==\n -----END PGP SIGNATURE-----\n\n"+msg+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("reset", "-q", git("hash-object", "-t", "commit", "-w", signed))
+	git("config", "gpg.program", gpg)
+	git("config", "log.showSignature", "true")
+	if out := git("log", "--format=%H"); !strings.Contains(out, "Good signature") {
+		t.Fatalf("git checks no signature here: %s", out)
+	}
+	put("prod.json", "secret two")
+	for _, ex := range []Excludes{nil, {{File: "takt.yml", Patterns: []string{"prod.json"}}}} {
+		s, err := TakeSnapshot(dir, ex)
+		if err != nil {
+			t.Errorf("%v: %v", ex, err)
+		} else if at, want := git("show", "--no-show-signature", "-s", "--format=%cI", s.SHA), git("show", "--no-show-signature", "-s", "--format=%cI", "HEAD"); at != want {
+			t.Errorf("%v: dated %s, want %s", ex, at, want)
+		}
+	}
 }
 
 func TestASecondSnapshotUnderExcludeSendsWhatChanged(t *testing.T) {

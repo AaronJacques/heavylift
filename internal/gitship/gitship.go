@@ -190,7 +190,7 @@ func TakeSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
 	// share a run, and different uncommitted or untracked files never do.
 	date := "2000-01-01T00:00:00Z" // a repository with no commits yet
 	if head != "" {
-		if d, err := outputGitEnv(repoRoot, OwnEnv(), "show", "-s", "--format=%cI", head); err == nil {
+		if d, err := outputGitEnv(repoRoot, OwnEnv(), "show", "--no-show-signature", "-s", "--format=%cI", head); err == nil {
 			date = strings.TrimSpace(d)
 		}
 	}
