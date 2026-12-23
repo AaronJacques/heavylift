@@ -77,6 +77,67 @@ func TestArtifactsNeverReplaceAnExcludedFile(t *testing.T) {
 			t.Errorf("it is %q now", got)
 		}
 	})
+	t.Run("beside a hard link to one", func(t *testing.T) {
+		app := project(t)
+		_ = os.MkdirAll(filepath.Join(app, "out"), 0o755)
+		if err := os.Link(filepath.Join(app, "config", "prod.json"), filepath.Join(app, "out", "x")); err != nil {
+			t.Skip(err)
+		}
+		write(t, app, map[string]string{"run.sh": "old\n", "real.txt": "old\n"})
+		_ = os.Chmod(filepath.Join(app, "run.sh"), 0o755)
+		_ = os.Symlink("real.txt", filepath.Join(app, "link.txt"))
+		check(t, app, map[string]string{"out/x": "{}", "config/prod.json": "{}", "run.sh": "new", "link.txt": "new"}, filepath.FromSlash("config/prod.json"))
+		if got := read(t, app, "config/prod.json"); got != "the real one\n" {
+			t.Errorf("it is %q now", got)
+		}
+		if st, err := os.Stat(filepath.Join(app, "run.sh")); err != nil || runtime.GOOS != "windows" && st.Mode().Perm() != 0o755 {
+			t.Errorf("run.sh: %v %v", st.Mode(), err)
+		}
+		if got := read(t, app, "real.txt"); got != "new" {
+			t.Errorf("the link was replaced: real.txt is %q", got)
+		}
+	})
+	t.Run("they wait on the checkout's disk", func(t *testing.T) {
+		app := project(t)
+		stale := filepath.Join(app, ".git", "takt-artifacts-stale")
+		_ = os.Mkdir(stale, 0o755)
+		_ = os.Chtimes(stale, time.Now(), time.Now().Add(-48*time.Hour))
+		g := &guard{root: app}
+		if there, err := g.write("a.txt", strings.NewReader("a")); there || err != nil {
+			t.Fatal(there, err)
+		}
+		if filepath.Dir(g.tmp) != filepath.Join(app, ".git") {
+			t.Errorf("they wait in %s", g.tmp)
+		}
+		if written, _, err := g.finish(); err != nil || !slices.Equal(written, []string{"a.txt"}) {
+			t.Errorf("wrote %q, %v", written, err)
+		}
+		g.close()
+		if left, _ := filepath.Glob(filepath.Join(app, ".git", "takt-artifacts-*")); len(left) > 0 {
+			t.Errorf("left %q", left)
+		}
+	})
+	t.Run("from another disk", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("a folder nothing can be moved out of stands in for one")
+		}
+		app, away := project(t), t.TempDir()
+		write(t, away, map[string]string{"0": "new"})
+		_ = os.Chmod(away, 0o555)
+		defer os.Chmod(away, 0o755)
+		if err := os.Link(filepath.Join(app, "config", "prod.json"), filepath.Join(app, "x")); err != nil {
+			t.Skip(err)
+		}
+		if err := moveArtifact(app, "x", filepath.Join(away, "0")); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, app, "x") + read(t, app, "config/prod.json"); got != "newthe real one\n" {
+			t.Errorf("%q", got)
+		}
+		if left, _ := filepath.Glob(filepath.Join(app, ".takt-artifact-*")); len(left) > 0 {
+			t.Errorf("left %q", left)
+		}
+	})
 	t.Run("in a submodule with a list of its own", func(t *testing.T) {
 		app := project(t)
 		lib := gitRepo(t, map[string]string{"takt.yml": "exclude: own.txt\n", "own.txt": "real\n"})

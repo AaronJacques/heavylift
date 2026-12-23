@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"takt.now/takt/internal/config"
+	"takt.now/takt/internal/gitship"
 )
 
 // What takt.yml's exclude keeps on this machine a job never got, so a file
@@ -48,7 +50,7 @@ func (g *guard) write(rel string, body io.Reader) (bool, error) {
 		return true, writeArtifact(g.root, rel, body)
 	}
 	if g.tmp == "" {
-		if g.tmp, err = os.MkdirTemp("", "takt-artifacts-*"); err != nil {
+		if g.tmp, err = waitingRoom(places[0].repo); err != nil {
 			return false, err
 		}
 		g.waiting = map[string]string{}
@@ -90,19 +92,77 @@ func (g *guard) finish() (written []string, kept keptFiles, err error) {
 		if slices.Contains(kept, rel) {
 			continue
 		}
-		f, err := os.Open(tmp)
-		if err != nil {
-			return written, kept, err
-		}
-		err = writeArtifact(g.root, rel, f)
-		f.Close()
-		if err != nil {
+		if err := moveArtifact(g.root, rel, tmp); err != nil {
 			return written, kept, err
 		}
 		written = append(written, rel)
 	}
 	slices.Sort(written)
 	return written, kept, nil
+}
+
+// waitingRoom is a new folder in repo's git directory: on the disk the
+// files go to, where the system's own for temporary files may be small and
+// in memory, and no part of any snapshot. One that a crash left goes.
+func waitingRoom(repo string) (string, error) {
+	const name = "takt-artifacts-"
+	if dir, err := gitship.GitDir(repo); err == nil {
+		old, _ := filepath.Glob(filepath.Join(dir, name+"*"))
+		for _, o := range old {
+			if st, err := os.Stat(o); err == nil && time.Since(st.ModTime()) > 24*time.Hour {
+				_ = os.RemoveAll(o)
+			}
+		}
+		if tmp, err := os.MkdirTemp(dir, name+"*"); err == nil {
+			return tmp, nil
+		}
+	}
+	return os.MkdirTemp("", name+"*") // one that this process may only read
+}
+
+// moveArtifact puts the file from at rel under root as a file of its own:
+// written into the one that is there, it would change every other name (a
+// hard link) that has, one that exclude keeps among them. A link at rel
+// stays one, and the file keeps its permissions.
+func moveArtifact(root, rel, from string) error {
+	dst, err := throughLinks(filepath.Join(root, rel), 0)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	mode := os.FileMode(0)
+	if st, err := os.Stat(dst); err == nil && st.Mode().IsRegular() {
+		mode = st.Mode().Perm()
+	} else if st, err := os.Stat(from); err == nil {
+		mode = st.Mode().Perm()
+	}
+	if os.Chmod(from, mode) == nil && os.Rename(from, dst) == nil {
+		return nil
+	}
+	// On another disk: copied beside it first.
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.CreateTemp(filepath.Dir(dst), ".takt-artifact-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(out.Name())
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(out.Name(), mode)
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(out.Name(), dst)
 }
 
 func (g *guard) close() {

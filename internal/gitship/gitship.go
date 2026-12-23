@@ -98,6 +98,12 @@ func ProjectKey(repoRoot string) string {
 	return RepoID(repoRoot)
 }
 
+// GitDir is where git keeps what belongs to the checkout at repoRoot.
+func GitDir(repoRoot string) (string, error) {
+	out, err := outputGitEnv(repoRoot, OwnEnv(), "rev-parse", "--absolute-git-dir")
+	return filepath.FromSlash(strings.TrimRight(out, "\r\n")), err
+}
+
 // Shallow says whether repoRoot is a shallow clone (git clone --depth):
 // its history stops at commits whose parents it lacks.
 func Shallow(repoRoot string) bool {
