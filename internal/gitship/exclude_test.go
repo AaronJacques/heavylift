@@ -1,0 +1,183 @@
+package gitship
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestExcludePatternsReadLikeGitignore(t *testing.T) {
+	for _, c := range []struct{ patterns, paths, want string }{
+		{"prod.json", "prod.json a/prod.json dev.json", "prod.json a/prod.json"},
+		{"/prod.json", "prod.json a/prod.json", "prod.json"},
+		{"config/prod.json", "config/prod.json a/config/prod.json", "config/prod.json"},
+		{"config/prod/", "config/prod/x config/prod/y/z config/prod.json", "config/prod/x config/prod/y/z"},
+		{"google*.json !google.dev.json", "google.json google.beta.json google.dev.json", "google.json google.beta.json"},
+		{"config/prod.json", "Config/PROD.json", "Config/PROD.json"},
+		{"#keys", "#keys keys", "#keys"},
+		{"secrets/ !secrets/dev.json", "secrets/dev.json secrets/prod.json", "secrets/dev.json secrets/prod.json"},
+		{"**/keys/*.pem", "keys/a.pem x/y/keys/b.pem c.pem", "keys/a.pem x/y/keys/b.pem"},
+	} {
+		got, _, err := Excludes{{File: "takt.yml", Patterns: strings.Fields(c.patterns)}}.Match(strings.Fields(c.paths))
+		var hit []string
+		for _, p := range strings.Fields(c.paths) {
+			if got[p] {
+				hit = append(hit, p)
+			}
+		}
+		if err != nil || strings.Join(hit, " ") != c.want {
+			t.Errorf("%s: %v (%v), want %s", c.patterns, hit, err, c.want)
+		}
+	}
+	// A submodule's files under the list of the repository it is in.
+	got, used, err := Excludes{{File: "takt.yml", Prefix: "vendor/lib", Patterns: []string{"vendor/lib/keys/", "vendor/lib/none"}}}.Match([]string{"keys/a", "lib.c"})
+	if err != nil || !got["keys/a"] || got["lib.c"] || len(used) != 1 {
+		t.Errorf("submodule: %v %v %v", got, used, err)
+	}
+}
+
+// Another list is another store, and one with any list is never the store
+// of the whole project, however long the folder's name is.
+func TestStoreIDStaysAValidRepoID(t *testing.T) {
+	one, two := Excludes{{Patterns: []string{"prod.json"}}}, Excludes{{Patterns: []string{"*.p12"}}}
+	for _, n := range []int{1, 109, 110, 119} { // RepoID adds 9 characters, at most 128 in all
+		id := strings.Repeat("a", n) + "-0123abcd"
+		a, b := one.StoreID(id), two.StoreID(id)
+		if !ValidRepoID.MatchString(id) || !ValidRepoID.MatchString(a) || !ValidRepoID.MatchString(b) || a == b || a == id {
+			t.Errorf("%d characters: %s, %s", n, a, b)
+		}
+		if other := one.StoreID("b" + id[1:]); other == a {
+			t.Errorf("%d characters: two repositories share %s", n, a)
+		}
+	}
+	if id := (Excludes{}).StoreID("webapp-0123abcd"); id != "webapp-0123abcd" {
+		t.Errorf("without a list: %s", id)
+	}
+}
+
+func excludeRepo(t *testing.T, files map[string]string) (dir string, git func(...string) string, put func(name, body string)) {
+	t.Helper()
+	dir = t.TempDir()
+	git = func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	put = func(name, body string) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	for n, b := range files {
+		put(n, b)
+	}
+	git("add", "-A")
+	git("commit", "-qm", "one")
+	return dir, git, put
+}
+
+func TestASnapshotUnderExcludeIsItsTreeAlone(t *testing.T) {
+	dir, git, put := excludeRepo(t, map[string]string{"prod.json": "secret", "a.txt": "a"})
+	ex := Excludes{{File: "takt.yml", Patterns: []string{"prod.json"}}}
+	s, err := TakeSnapshot(dir, ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files := git("ls-tree", "-r", "--name-only", s.SHA); files != "a.txt" || !slices.Equal(s.Left, []string{"prod.json"}) {
+		t.Fatalf("holds %q, left %v", files, s.Left)
+	}
+	if parents := git("rev-list", "--parents", "-n1", s.SHA); parents != s.SHA {
+		t.Fatalf("has a history: %s", parents)
+	}
+	if status := git("status", "--porcelain"); status != "" {
+		t.Fatalf("the checkout changed: %s", status)
+	}
+	// The same files are the same commit, so identical jobs share a run.
+	put("prod.json", "another secret")
+	if again, err := TakeSnapshot(dir, ex); err != nil || again.SHA != s.SHA {
+		t.Fatalf("%v %v, want %s", again, err, s.SHA)
+	}
+}
+
+func TestExcludedContentUnderAnotherNameStopsTheSnapshot(t *testing.T) {
+	ex := Excludes{{File: "takt.yml", Patterns: []string{"prod.json"}}}
+	dir, git, put := excludeRepo(t, map[string]string{"prod.json": "secret", "empty": "", "a.txt": "a"})
+	put("copy.json", "secret")
+	if _, err := TakeSnapshot(dir, ex); err == nil || !strings.Contains(err.Error(), "copy.json") {
+		t.Errorf("a copy went along: %v", err)
+	}
+	_ = os.Remove(filepath.Join(dir, "copy.json"))
+	put("prod.json", "a newer secret")
+	put("copy.json", "secret")
+	if _, err := TakeSnapshot(dir, ex); err == nil || !strings.Contains(err.Error(), "copy.json") {
+		t.Errorf("a copy of the last commit's went along: %v", err)
+	}
+	_ = os.Remove(filepath.Join(dir, "copy.json"))
+	put("prod.json", "secret")
+	git("mv", "prod.json", "live.json")
+	if _, err := TakeSnapshot(dir, ex); err == nil || !strings.Contains(err.Error(), "live.json") {
+		t.Errorf("a renamed file went along: %v", err)
+	}
+	git("mv", "live.json", "prod.json")
+	put("prod.json", "")
+	if _, err := TakeSnapshot(dir, ex); err != nil {
+		t.Errorf("two empty files: %v", err)
+	}
+}
+
+func TestASecondSnapshotUnderExcludeSendsWhatChanged(t *testing.T) {
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'gc.auto=0' 'maintenance.auto=false'") // nothing left running in the store
+	big := noise(2 << 20)
+	dir, _, put := excludeRepo(t, map[string]string{"prod.json": "secret", "big.bin": string(big), "a.txt": "a"})
+	ex := Excludes{{File: "takt.yml", Patterns: []string{"prod.json"}}}
+	first, err := TakeSnapshot(dir, ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("a.txt", "b")
+	second, err := TakeSnapshot(dir, ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b1, b2 bytes.Buffer
+	if _, err := BundleSnapshot(dir, "refs/takt/s1", first.SHA, nil, &b1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BundleSnapshot(dir, "refs/takt/s2", second.SHA, []string{first.SHA}, &b2); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("first %d bytes, second %d", b1.Len(), b2.Len())
+	if b1.Len() < len(big) || b2.Len() > 10_000 {
+		t.Fatalf("first %d bytes, second %d", b1.Len(), b2.Len())
+	}
+	store := filepath.Join(t.TempDir(), "s.git")
+	for i, b := range []*bytes.Buffer{&b1, &b2} {
+		p := filepath.Join(t.TempDir(), "b")
+		_ = os.WriteFile(p, b.Bytes(), 0o644)
+		if err := ReceiveBundle(store, p); err != nil {
+			t.Fatalf("bundle %d: %v", i+1, err)
+		}
+	}
+}
+
+// A file that became a folder: git holds no index with both names in it.
+func TestExcludeWhereAFileBecameAFolder(t *testing.T) {
+	dir, git, put := excludeRepo(t, map[string]string{"config": "old secret", "a.txt": "a"})
+	git("rm", "-q", "config")
+	put("config/prod.json", "secret")
+	s, err := TakeSnapshot(dir, Excludes{{File: "takt.yml", Patterns: []string{"config"}}})
+	if err != nil || !slices.Equal(s.Left, []string{"config/prod.json"}) {
+		t.Fatalf("%v %v", s, err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,18 +114,25 @@ func Shallow(repoRoot string) bool {
 // refused ("shallow update not allowed"). It is dated like HEAD, so the same
 // tree makes the same commit and identical jobs still share a run.
 func SnapshotCommit(repoRoot string) (string, error) {
+	s, err := TakeSnapshot(repoRoot, nil)
+	return s.SHA, err
+}
+
+// TakeSnapshot is SnapshotCommit without the files ex names. With rules the
+// commit never has a parent, whether or not they match a file today.
+func TakeSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
 	// A repository with no commits yet (fresh git init) has an unborn HEAD:
 	// its snapshot is a commit of the working tree with no parent.
 	head := ""
 	if headOut, err := gitCmd("-C", repoRoot, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").Output(); err == nil {
 		head = strings.TrimSpace(string(headOut))
 	} else if _, err := gitCmd("-C", repoRoot, "rev-parse", "--git-dir").Output(); err != nil {
-		return "", fmt.Errorf("git rev-parse --git-dir: %w", err)
+		return Snapshot{}, fmt.Errorf("git rev-parse --git-dir: %w", err)
 	}
 
 	tmpIndex, err := os.CreateTemp("", "takt-index-*")
 	if err != nil {
-		return "", err
+		return Snapshot{}, err
 	}
 	indexPath := tmpIndex.Name()
 	_ = tmpIndex.Close()
@@ -136,24 +144,37 @@ func SnapshotCommit(repoRoot string) (string, error) {
 	// Load HEAD into temp index, then stage working tree (tracked + untracked-not-ignored).
 	if head != "" {
 		if err := runGitEnv(repoRoot, env, "read-tree", head); err != nil {
-			return "", fmt.Errorf("git read-tree: %w", err)
+			return Snapshot{}, fmt.Errorf("git read-tree: %w", err)
+		}
+	}
+	var headFiles []indexEntry
+	if len(ex) > 0 {
+		if headFiles, err = indexEntries(repoRoot, env); err != nil {
+			return Snapshot{}, err
 		}
 	}
 	if err := runGitEnv(repoRoot, env, "add", "-A"); err != nil {
-		return "", fmt.Errorf("git add -A: %w", err)
+		return Snapshot{}, fmt.Errorf("git add -A: %w", err)
+	}
+	var s Snapshot
+	if len(ex) > 0 {
+		if s, err = ex.drop(repoRoot, env, headFiles); err != nil {
+			return Snapshot{}, fmt.Errorf("exclude: %w", err)
+		}
 	}
 	treeOut, err := outputGitEnv(repoRoot, env, "write-tree")
 	if err != nil {
-		return "", fmt.Errorf("git write-tree: %w", err)
+		return Snapshot{}, fmt.Errorf("git write-tree: %w", err)
 	}
 	tree := strings.TrimSpace(treeOut)
 
-	shallow := head != "" && Shallow(repoRoot)
+	alone := len(ex) > 0 || head != "" && Shallow(repoRoot)
 	// If tree matches HEAD's tree, reuse HEAD directly.
-	if head != "" && !shallow {
+	if head != "" && !alone {
 		headTreeOut, err := gitCmd("-C", repoRoot, "rev-parse", "HEAD^{tree}").Output()
 		if err == nil && strings.TrimSpace(string(headTreeOut)) == tree {
-			return head, nil
+			s.SHA = head
+			return s, nil
 		}
 	}
 
@@ -174,14 +195,15 @@ func SnapshotCommit(repoRoot string) (string, error) {
 		}
 	}
 	commitEnv = append(commitEnv, "GIT_AUTHOR_DATE="+date, "GIT_COMMITTER_DATE="+date)
-	if head != "" && !shallow {
+	if head != "" && !alone {
 		args = append(args, "-p", head)
 	}
 	commitOut, err := outputGitEnv(repoRoot, commitEnv, args...)
 	if err != nil {
-		return "", fmt.Errorf("git commit-tree: %w", err)
+		return Snapshot{}, fmt.Errorf("git commit-tree: %w", err)
 	}
-	return strings.TrimSpace(commitOut), nil
+	s.SHA = strings.TrimSpace(commitOut)
+	return s, nil
 }
 
 // PushSnapshot pushes commitSHA to bareRepoPath at refName (creating the bare repo if needed).
@@ -428,9 +450,14 @@ func gitCmd(args ...string) *exec.Cmd {
 }
 
 func runGitEnv(dir string, env []string, args ...string) error {
+	return inputGitEnv(dir, env, nil, args...)
+}
+
+func inputGitEnv(dir string, env []string, in io.Reader, args ...string) error {
 	FindGit()
 	cmd := gitCmd(append(ownRepoArgs(dir), args...)...)
 	cmd.Env = env
+	cmd.Stdin = in
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

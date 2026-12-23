@@ -1,0 +1,242 @@
+package gitship
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// takt.yml's exclude: names versioned files that never leave the machine a
+// job is submitted from. A snapshot under it is a commit with no parent, as
+// a history that ever held such a file would carry it, and goes to a store
+// of its own (StoreID), apart from snapshots sent before it.
+
+// ExcludeRule is one takt.yml's list, in .gitignore's syntax.
+type ExcludeRule struct {
+	File     string // the takt.yml, for messages
+	Prefix   string // where the repository sits under File's folder, "" for its own
+	Patterns []string
+}
+
+// Excludes are the rules for one repository: its own takt.yml's, and those
+// of each repository it is a submodule of. A file one of them names stays.
+type Excludes []ExcludeRule
+
+func (r ExcludeRule) match(repo string, patterns []string) (map[string]bool, error) {
+	list := filepath.Join(filepath.Dir(repo), "patterns")
+	var b strings.Builder
+	for _, p := range patterns {
+		if strings.HasPrefix(p, "#") {
+			p = `\` + p // a name, not a comment
+		}
+		b.WriteString(p + "\n")
+	}
+	if err := os.WriteFile(list, []byte(b.String()), 0o600); err != nil {
+		return nil, err
+	}
+	// Whatever the machine's file system says, Prod.json is prod.json here.
+	out, err := outputGitEnv(repo, OwnEnv(), "-c", "core.ignorecase=true", "ls-files", "-z", "--cached", "--ignored", "--exclude-from="+list)
+	if err != nil {
+		return nil, err
+	}
+	hit := map[string]bool{}
+	for _, p := range splitZ(out) {
+		if r.Prefix != "" {
+			p = strings.TrimPrefix(p, r.Prefix+"/")
+		}
+		hit[p] = true
+	}
+	return hit, nil
+}
+
+// Match says which of paths (slash-separated, from the repository's top)
+// e keeps out, and which patterns (PatternKey) match any. Git decides, in
+// an empty repository, so no .gitignore or setting has a say.
+func (e Excludes) Match(paths []string) (out map[string]bool, used map[string]bool, err error) {
+	out, used = map[string]bool{}, map[string]bool{}
+	if len(e) == 0 {
+		return out, used, nil
+	}
+	tmp, err := os.MkdirTemp("", "takt-exclude-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(tmp)
+	env := append(OwnEnv(), "GIT_DEFAULT_HASH=sha1") // of the blob below
+	for i, r := range e {
+		repo := filepath.Join(tmp, fmt.Sprint(i), "repo")
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			return nil, nil, err
+		}
+		if err := runGitEnv(repo, env, "init", "-q", "--template="); err != nil {
+			return nil, nil, err
+		}
+		var in bytes.Buffer
+		for _, p := range paths {
+			fmt.Fprintf(&in, "100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 0\t%s\x00", path.Join(r.Prefix, p))
+		}
+		if err := inputGitEnv(repo, env, &in, "-c", "core.ignorecase=false", "update-index", "-z", "--index-info"); err != nil {
+			return nil, nil, err
+		}
+		hit, err := r.match(repo, r.Patterns)
+		if err != nil {
+			return nil, nil, err
+		}
+		for p := range hit {
+			out[p] = true
+		}
+		for _, p := range r.Patterns {
+			one, err := r.match(repo, []string{p})
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(one) > 0 {
+				used[r.PatternKey(p)] = true
+			}
+		}
+	}
+	return out, used, nil
+}
+
+// PatternKey names pattern p of r's list, the same from any repository.
+func (r ExcludeRule) PatternKey(p string) string { return r.File + "\x00" + p }
+
+// StoreID is the store of repoID's snapshots under e: another list is
+// another store, so none holds what a later list keeps out.
+func (e Excludes) StoreID(repoID string) string {
+	if len(e) == 0 {
+		return repoID
+	}
+	h := sha256.New()
+	for _, r := range e {
+		fmt.Fprintf(h, "%q %q\n", r.Prefix, r.Patterns)
+	}
+	return storeBase(repoID) + "-x" + hex.EncodeToString(h.Sum(nil))[:8]
+}
+
+// storeBase is repoID as the stores under exclude have it in their names:
+// itself, unless a long folder name leaves no room for their ending.
+func storeBase(repoID string) string {
+	if ValidRepoID.MatchString(repoID + "-x00000000") {
+		return repoID
+	}
+	sum := sha256.Sum256([]byte(repoID))
+	return "repo-" + hex.EncodeToString(sum[:16])
+}
+
+// Snapshot is a commit of repoRoot's working tree (SnapshotCommit) without
+// the files e names. Left are those, from the repository's top.
+type Snapshot struct {
+	SHA  string
+	Left []string
+	Used map[string]bool // the patterns that matched a file (PatternKey)
+}
+
+type indexEntry struct{ mode, blob, path string }
+
+func indexEntries(repoRoot string, env []string) ([]indexEntry, error) {
+	out, err := outputGitEnv(repoRoot, env, "ls-files", "-z", "--stage")
+	if err != nil {
+		return nil, err
+	}
+	var list []indexEntry
+	for _, l := range splitZ(out) {
+		meta, p, ok := strings.Cut(l, "\t")
+		f := strings.Fields(meta)
+		if !ok || len(f) != 3 {
+			return nil, fmt.Errorf("git ls-files --stage: %q", l)
+		}
+		if f[0] != "160000" { // a submodule's commit id says nothing; its files ship on their own
+			list = append(list, indexEntry{f[0], f[1], p})
+		}
+	}
+	return list, nil
+}
+
+// Empty files are all the same blob and hide nothing.
+var emptyBlobs = map[string]bool{
+	"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391":                         true,
+	"473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813": true, // in a SHA-256 repository
+}
+
+// drop takes the files e names out of the index in env, which holds
+// repoRoot's working tree. head are the last commit's files.
+func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapshot, error) {
+	entries, err := indexEntries(repoRoot, env)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	now := map[string]bool{}
+	var paths []string
+	for _, en := range entries {
+		now[en.path] = true
+		paths = append(paths, en.path)
+	}
+	hit, used, err := e.Match(paths)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	s := Snapshot{Used: used}
+	// What the last commit had and the working tree doesn't: deleted, or
+	// renamed. On its own, as a file may be a folder now.
+	var gone []string
+	for _, en := range head {
+		if !now[en.path] {
+			gone = append(gone, en.path)
+		}
+	}
+	if len(gone) > 0 {
+		was, _, err := e.Match(gone)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		maps.Copy(hit, was)
+	}
+	// What must not travel, by blob: the files as they are, and as the last
+	// commit had them.
+	content := map[string]string{}
+	for _, en := range slices.Concat(head, entries) {
+		if hit[en.path] && !emptyBlobs[en.blob] {
+			content[en.blob] = en.path
+		}
+	}
+	// The same content under a name the list doesn't have (a copy, or a
+	// file renamed since the last commit) would travel all the same.
+	var in bytes.Buffer
+	for _, en := range entries {
+		if hit[en.path] {
+			s.Left = append(s.Left, en.path)
+			in.WriteString(en.path + "\x00")
+		} else if p, ok := content[en.blob]; ok {
+			return Snapshot{}, fmt.Errorf("%s has the content of %s, which exclude keeps on this machine: exclude it too, give it other content, or name %s more narrowly", en.path, p, p)
+		}
+	}
+	if len(s.Left) == 0 {
+		return s, nil
+	}
+	if err := inputGitEnv(repoRoot, env, &in, "update-index", "-z", "--force-remove", "--stdin"); err != nil {
+		return Snapshot{}, err
+	}
+	// Never trust the removal: look again.
+	left, err := indexEntries(repoRoot, env)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	for _, en := range left {
+		if hit[en.path] {
+			return Snapshot{}, fmt.Errorf("%s is still in the snapshot", en.path)
+		}
+	}
+	return s, nil
+}
+
+func splitZ(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == 0 })
+}
