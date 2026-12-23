@@ -27,6 +27,7 @@ type fakeWorker struct {
 	started  []string
 	stopped  []string
 	collects int
+	silent   bool // out of reach over a link that still looks up
 	old      bool // from before a worker says whether it took a start
 	// onStart and onStarted run before and after a start is taken; an
 	// error of onStart's is a start that never got there.
@@ -51,6 +52,20 @@ func (f *fakeWorker) reboot() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.running = map[string]bool{}
+}
+
+// setSilent has no call get through, or its answer back, on a link that
+// still looks up: a network that went away without a word.
+func (f *fakeWorker) setSilent(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.silent = on
+}
+
+func (f *fakeWorker) stops() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.stopped...)
 }
 
 func (f *fakeWorker) starts() []string {
@@ -88,8 +103,10 @@ func (f *fakeWorker) calls(name string) map[string]link.Command {
 			res, ended := f.results[key]
 			held := f.running[key]
 			never := !f.old && !slices.Contains(f.started, key)
+			silent := f.silent
 			f.mu.Unlock()
 			switch {
+			case silent:
 			case !held:
 				return worker.ExecResult{ExitCode: 1, InfraError: worker.RunnerGone, NoRun: never}, nil
 			case ended:
@@ -139,6 +156,18 @@ func (f *fakeWorker) calls(name string) map[string]link.Command {
 		}
 		_, err = io.Copy(out, bytes.NewReader(data))
 		return nil, err
+	}
+	for name, call := range calls {
+		calls[name] = func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+			f.mu.Lock()
+			silent := f.silent
+			f.mu.Unlock()
+			if silent {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return call(ctx, args, in, out)
+		}
 	}
 	return calls
 }

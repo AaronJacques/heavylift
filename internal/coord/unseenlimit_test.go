@@ -3,8 +3,11 @@ package coord
 import (
 	"context"
 	"database/sql"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,6 +109,114 @@ func TestALimitThatPassesWithTheLinkDownAsksTheMachineFirst(t *testing.T) {
 	linkWorkerCalls(t, c, "win-pc", false, f.calls("win-pc"))
 	if done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second); done.PeakMemMB != 300 {
 		t.Fatalf("got %+v", done)
+	}
+}
+
+// A network that goes away shortly before the limit leaves a link that
+// looks up for a while. A run that passed in time keeps its result, and one
+// that is still going is stopped once its machine is back.
+func TestALimitThatPassesOnASilentLinkAsksTheMachineFirst(t *testing.T) {
+	setFor(t, &LimitAnswerWait, 300*time.Millisecond)
+	for name, passed := range map[string]bool{"passed in time": true, "still running": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeWorker()
+			c, drop := fakeFleet(t, t.TempDir(), "win-pc", f)
+			asked := shippedJob()
+			asked.TimeoutSec = 3
+			j, err := c.Submit(asked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			startedTimes(t, f, 1)
+			f.setSilent(true)
+			if passed {
+				f.end(j.ID+"#0", worker.ExecResult{PeakMemMB: 300})
+			}
+			waitFor(t, "the limit to pass", 20*time.Second, func() bool {
+				log, _ := os.ReadFile(j.LogPath)
+				return strings.Contains(string(log), "time limit passed, and win-pc doesn't answer")
+			})
+			if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateRunning {
+				t.Fatalf("with its machine out of reach the job is %s: %s", got.State, got.Reason)
+			}
+			drop()
+			f.setSilent(false)
+			linkWorkerCalls(t, c, "win-pc", false, f.calls("win-pc"))
+			if passed {
+				if done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second); done.PeakMemMB != 300 {
+					t.Fatalf("got %+v", done)
+				}
+				return
+			}
+			done := jobIn(t, c, j.ID, model.StateFailed, 20*time.Second)
+			if done.ExitCode != 124 || done.WasteCause != "timeout" || len(f.stops()) != 1 {
+				t.Fatalf("stopped %v: %+v", f.stops(), done)
+			}
+		})
+	}
+}
+
+// The network may be back just as the limit passes, before the end of a run
+// that passed in time got through: the machine has its result, and it counts.
+func TestAResultStillOnItsWayAtTheLimitCounts(t *testing.T) {
+	f := newFakeWorker()
+	c := aloneCoordinator(t, t.TempDir())
+	calls := f.calls("win-pc")
+	attach := calls["attach"]
+	var attached atomic.Int32
+	calls["attach"] = func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+		if attached.Add(1) == 1 {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return attach(ctx, args, in, out)
+	}
+	linkWorkerCalls(t, c, "win-pc", false, calls)
+	asked := shippedJob()
+	asked.TimeoutSec = 2
+	j, err := c.Submit(asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.end(j.ID+"#0", worker.ExecResult{PeakMemMB: 300})
+	if done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second); done.PeakMemMB != 300 || len(f.stops()) != 0 {
+		t.Fatalf("stopped %v: %+v", f.stops(), done)
+	}
+}
+
+// A machine whose link is up but that never says how a job past its limit
+// stands doesn't keep it running for good.
+func TestAMachineThatNeverAnswersDoesntHoldAJobPastItsLimit(t *testing.T) {
+	setFor(t, &LimitAnswerWait, 200*time.Millisecond)
+	setFor(t, &AskWait, time.Second)
+	f := newFakeWorker()
+	c, _ := fakeFleet(t, t.TempDir(), "win-pc", f)
+	asked := shippedJob()
+	asked.TimeoutSec = 2
+	j, err := c.Submit(asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedTimes(t, f, 1)
+	f.setSilent(true)
+	jobIn(t, c, j.ID, model.StateFailed, 25*time.Second) // its stop waits 5 s for an answer
+}
+
+// What is left of a run past its time limit is the reaper's at once: the
+// stop may not have reached its machine. Any other failed job's daemons
+// live on for a while.
+func TestTheReaperEndsARunPastItsLimit(t *testing.T) {
+	c := submitCoordinator(t)
+	for id, waste := range map[string]string{"20261201-190411-d0c5fd09": "timeout", "20261201-190412-d0c5fd09": ""} {
+		j := shippedJob()
+		j.ID, j.State, j.Machine, j.WasteCause, j.EndedAt = id, model.StateFailed, "win-pc", waste, time.Now()
+		if err := c.store.SaveJob(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep, ok := c.reapKeep()
+	if !ok || len(keep["win-pc"]) != 1 || keep["win-pc"][0] != "20261201-190412-d0c5fd09-r0" {
+		t.Fatalf("kept %v, want the job that failed by itself", keep)
 	}
 }
 

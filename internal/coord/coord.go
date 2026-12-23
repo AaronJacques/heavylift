@@ -434,8 +434,10 @@ func (c *Coordinator) reapKeep() (map[string][]string, bool) {
 	// Daemons a job that ended normally left behind (a shared Postgres a
 	// --here CI started for its siblings) live for FinishedKeep, so jobs
 	// still using them aren't cut off; cancelled and lost jobs go at once.
+	// A job past its time limit goes at once too: its run may still be going,
+	// on a machine the stop didn't reach.
 	if done, err := c.store.ListJobsEndedSince(time.Now().Add(-FinishedKeep), model.StateDone, model.StateFailed); err == nil {
-		live = append(live, done...)
+		live = append(live, slices.DeleteFunc(done, func(j model.Job) bool { return j.WasteCause == "timeout" })...)
 	}
 	keep := map[string][]string{}
 	for _, j := range live {
@@ -1474,6 +1476,27 @@ func untilLimit(ctx context.Context, j model.Job, unseen bool) (context.Context,
 	return context.WithDeadline(ctx, limit)
 }
 
+// LimitAnswerWait is how long a machine has to say, at a job's time limit,
+// whether the run has ended. One that says nothing is out of reach, though
+// its link may look up for another half a minute.
+var LimitAnswerWait = 5 * time.Second
+
+// pastLimit says whether j's time limit has passed.
+func pastLimit(j model.Job) bool {
+	d := j.Deadline()
+	return !d.IsZero() && time.Now().After(d)
+}
+
+// endedUnheard says whether j's run on m, which nobody heard the end of by
+// its time limit, may have ended in time all the same: m has its result,
+// or doesn't answer. An older worker that can't say counts as still running.
+func (c *Coordinator) endedUnheard(m model.Machine, j model.Job) (ended, silent bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), LimitAnswerWait)
+	defer cancel()
+	state, err := c.remoteFor(m).RunState(ctx, j.ID, j.Attempt())
+	return err == nil && state == worker.RunEnded, link.LinkFailed(err)
+}
+
 // errRestarted is why nobody followed a run the coordinator found going
 // when it started.
 var errRestarted = errors.New("the coordinator restarted")
@@ -1558,10 +1581,17 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		attached = time.Now()
 		cw := &countingWriter{w: logFile, base: offset, path: attachOffsetPath(j.LogPath)}
 		actx, done := untilLimit(ctx, j, unseen)
-		if j.Starting {
-			// An older worker can't say: there its first output does.
-			if state, err := c.remoteFor(m).RunState(actx, j.ID, j.Attempt()); err == nil && state != worker.RunNone {
+		if j.Starting || pastLimit(j) {
+			// An older worker can't say: there its first output shows that
+			// it started, and AskWait whether it ended in time.
+			state, err := c.remoteFor(m).RunState(actx, j.ID, j.Attempt())
+			if j.Starting && err == nil && state != worker.RunNone {
 				j = c.noteStarted(j)
+			}
+			if err == nil && state == worker.RunGoing && pastLimit(j) {
+				done()
+				timedOut = true
+				break
 			}
 		}
 		res = c.remoteFor(m).AttachJob(actx, j.ID, j.Attempt(), offset, cw)
@@ -1571,6 +1601,18 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		offset += cw.n
 		if cw.n > 0 && j.Starting {
 			j = c.noteStarted(j)
+		}
+		if timedOut && ctx.Err() == nil && !c.isStopping() {
+			// A machine that says nothing is asked again once its link is
+			// back, but not over and over.
+			ended, silent := c.endedUnheard(m, j)
+			if ended || silent && attached.Before(j.Deadline()) {
+				timedOut, unseen = false, true
+				if silent {
+					fmt.Fprintf(logFile, "\ntakt: the job's time limit passed, and %s doesn't answer; once it does, Takt asks it how the job ended\n", c.hostOf(m).Name)
+				}
+				continue
+			}
 		}
 		// A dropped link (the worker restarting to update, a network blip)
 		// leaves the job running on the worker: attach again once the
