@@ -215,7 +215,10 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 		gitIn(t, clone, "add", "takt.yml")
 		gitIn(t, clone, "commit", "-qm", "mine")
 		gitIn(t, clone, "checkout", "-q", "old")
-		refused(t, clone, state, nil, "a.txt", "takt.yml of the branch mine")
+		// Git comes to it after origin's, which are missing.
+		gitIn(t, clone, "update-ref", "refs/remotes/zz/mine", "mine")
+		gitIn(t, clone, "branch", "-qD", "mine")
+		refused(t, clone, state, nil, "a.txt", "takt.yml of the branch zz/mine")
 	})
 	t.Run("one without its dashes", func(t *testing.T) {
 		main, old, state := cloneWithAnOldBranch(t)
@@ -232,6 +235,9 @@ func cloneWithoutItsServer(t *testing.T) (main, clone, state string) {
 	t.Helper()
 	main, old, state := cloneWithAnOldBranch(t)
 	gitIn(t, main, "config", "uploadpack.allowFilter", "true")
+	gitIn(t, main, "checkout", "-qb", "next")
+	gitIn(t, main, "commit", "-q", "--allow-empty", "-m", "next")
+	gitIn(t, main, "checkout", "-q", "main")
 	clone = filepath.Join(filepath.Dir(old), "clone")
 	gitIn(t, filepath.Dir(old), "clone", "-q", "--filter=blob:none", "-b", "old", "file://"+filepath.ToSlash(main), clone)
 	if err := os.Rename(main, main+".off"); err != nil {
@@ -275,7 +281,7 @@ func TestWhatCannotBeReadElsewhereStopsNothing(t *testing.T) {
 	}
 	t.Run("the server can't be reached", func(t *testing.T) {
 		_, clone, state := cloneWithoutItsServer(t)
-		warned(t, clone, state, "takt.yml of the branch origin/", "can't be read")
+		warned(t, clone, state, "takt.yml of the branch origin/", "(and 2 more) can't be read") // HEAD, main and next
 	})
 	t.Run("a merge conflict", func(t *testing.T) {
 		main, old, state := noList(t, "<<<<<<< HEAD\nexclude: [prod.json]\n=======\n")
