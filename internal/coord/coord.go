@@ -413,6 +413,7 @@ func (c *Coordinator) reapAllMachines() {
 // run it kept while it slept or was away (its job since moved elsewhere,
 // or cancelled) stops at once instead of at the next sweep.
 func (c *Coordinator) reapJustConnected(name string) {
+	c.stopJustEnded(name)
 	if c.reapInterval <= 0 {
 		return // the reaper is off (tests)
 	}
@@ -422,6 +423,23 @@ func (c *Coordinator) reapJustConnected(name string) {
 		return
 	}
 	c.reapMachine(m, keep[name])
+}
+
+// stopJustEnded stops the runs on name of jobs that were cancelled, lost or
+// timed out a moment ago, while the stop couldn't reach it. The sweep spares
+// a run younger than ReapGrace, whose job may only be new to it. These jobs
+// are over and never start again, and their room already counts as free.
+func (c *Coordinator) stopJustEnded(name string) {
+	// Twice the grace: the machine's clock may be off.
+	over, err := c.store.ListJobsEndedSince(time.Now().Add(-2*ReapGrace), model.StateCancelled, model.StateLost, model.StateFailed)
+	if err != nil {
+		return
+	}
+	for _, j := range over {
+		if j.Machine == name && j.AttachedTo == "" && (j.State != model.StateFailed || j.WasteCause == "timeout") {
+			c.stopOnWorker(model.Machine{Name: name}, j.ID)
+		}
+	}
 }
 
 // reapKeep is, per machine, the attempts the reaper leaves alone: every
