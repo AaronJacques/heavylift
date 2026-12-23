@@ -70,13 +70,17 @@ func TestEnvironStaysInTheFolder(t *testing.T) {
 	t.Setenv("TAKT_STATE_DIR", "/real/state")
 	for _, machine := range []string{"", "c", "win-pc"} {
 		dir := computerDir("/f", machine)
-		state := false
+		state, tart := false, false
 		for _, kv := range environ(dir) {
 			name, value, _ := strings.Cut(kv, "=")
-			if (name == "HOME" || strings.HasSuffix(name, "DIR") || strings.HasSuffix(name, "_BIN")) && !strings.HasPrefix(value, dir+"/") {
+			if (name == "HOME" || strings.HasSuffix(name, "_HOME") || strings.HasSuffix(name, "DIR") || strings.HasSuffix(name, "_BIN")) && !strings.HasPrefix(value, dir+"/") {
 				t.Errorf("%q has %s", machine, kv)
 			}
 			state = state || name == "TAKT_STATE_DIR"
+			tart = tart || name == "TART_HOME"
+		}
+		if !tart {
+			t.Errorf("%q leaves Tart this computer's own VMs", machine)
 		}
 		if state != (machine == "") {
 			t.Errorf("%q has a coordinator's state folder: %v", machine, state)

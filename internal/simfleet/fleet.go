@@ -78,8 +78,8 @@ var machineName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
 
 // Run starts a fleet and returns once every machine is online. Close ends it.
 func Run(ctx context.Context, cfg Config, machines ...Machine) (f *Fleet, err error) {
-	if runtime.GOOS != "darwin" && os.Getenv("TAKT_SIMFLEET") != "on" {
-		return nil, ErrUntried
+	if err := untried(); err != nil {
+		return nil, err
 	}
 	if cfg.Dir, err = prepareDir(cfg.Dir); err != nil {
 		return nil, err
@@ -113,6 +113,14 @@ func Run(ctx context.Context, cfg Config, machines ...Machine) (f *Fleet, err er
 
 // ErrUntried is Run's answer where no fleet has run yet.
 var ErrUntried = errors.New("a simulated fleet has only been run on macOS so far; TAKT_SIMFLEET=on tries it here")
+
+// untried is ErrUntried where that holds, unless someone asked to try.
+func untried() error {
+	if runtime.GOOS != "darwin" && os.Getenv("TAKT_SIMFLEET") != "on" {
+		return ErrUntried
+	}
+	return nil
+}
 
 // prepareDir makes dir an empty folder for a fleet, and returns its real
 // path. It empties only a folder a fleet left behind.
@@ -219,20 +227,50 @@ func (f *Fleet) furnish(dir string) error {
 	if err := linkOrCopy(f.cfg.Takt, filepath.Join(dir, "bin", "takt")); err != nil {
 		return err
 	}
-	return linkOrCopy(f.cfg.Sim, filepath.Join(dir, "bin", "takt-sim"))
+	if err := linkOrCopy(f.cfg.Sim, filepath.Join(dir, "bin", "takt-sim")); err != nil {
+		return err
+	}
+	return refuse(dir)
+}
+
+// hostOnly are the programs that reach what this computer has one of,
+// whatever the home: its VMs and their images (Tart's, and in them Takt's
+// Linux VM), its Docker, its services, and all of it as root.
+var hostOnly = []string{"tart", "docker", "launchctl", "sudo"}
+
+// refusedLog is where a computer's stand-ins say what they refused.
+const refusedLog = "refused"
+
+// refuse gives a computer stand-ins for hostOnly that only refuse. They are
+// where Takt looks before anywhere else: in ~/.local/bin, which it tries
+// first for Tart and puts first on a job's PATH, and environ on every other.
+func refuse(dir string) error {
+	bin := filepath.Join(dir, "home", ".local", "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		return err
+	}
+	for _, name := range hostOnly {
+		script := fmt.Sprintf("#!/bin/sh\necho \"%s $*\" >>'%s'\necho '%s: a simulated computer never reaches the real one' >&2\nexit 1\n",
+			name, strings.ReplaceAll(filepath.Join(dir, refusedLog), "'", `'\''`), name)
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // environ is the whole environment of a computer's processes: nothing of
 // this process's own reaches them.
 func environ(dir string) []string {
-	bin := filepath.Join(dir, "bin")
+	bin, home := filepath.Join(dir, "bin"), filepath.Join(dir, "home")
 	env := []string{
-		"PATH=" + bin + ":/usr/bin:/bin:/usr/sbin:/sbin",
-		"HOME=" + filepath.Join(dir, "home"),
+		"PATH=" + filepath.Join(home, ".local", "bin") + ":" + bin + ":/usr/bin:/bin:/usr/sbin:/sbin", // hostOnly's stand-ins first
+		"HOME=" + home,
 		"TMPDIR=" + filepath.Join(dir, "tmp"),
 		"TAKT_SYSTEM_MARKER=none", // never this computer's own Takt
 		"TAKT_WINDOWS_VMS=off",
 		"DOCKER_HOST=unix:///nonexistent/docker.sock", // nor its Docker, which a runner tidies
+		"TART_HOME=" + filepath.Join(home, ".tart"),   // nor its VMs: Tart goes by the user, not by HOME
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 	}
 	if filepath.Base(filepath.Dir(dir)) != "m" { // the coordinator's computer

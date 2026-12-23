@@ -4,7 +4,6 @@ package simfleet
 
 import (
 	"context"
-	"errors"
 	"os"
 	"sync"
 	"testing"
@@ -27,9 +26,8 @@ func Main(m *testing.M) int {
 	return code
 }
 
-// Start runs a fleet for a test, in a folder of its own, and ends it with
-// the test. Fleets are heavy: run such tests one after another.
-func Start(t testing.TB, machines ...Machine) *Fleet {
+// programs builds the fleets' programs, once.
+func programs(t testing.TB) (takt, sim string) {
 	t.Helper()
 	built.Do(func() {
 		if built.dir, built.err = os.MkdirTemp("", "simbin"); built.err == nil {
@@ -39,16 +37,24 @@ func Start(t testing.TB, machines ...Machine) *Fleet {
 	if built.err != nil {
 		t.Fatal(built.err)
 	}
+	return built.takt, built.sim
+}
+
+// Start runs a fleet for a test, in a folder of its own, and ends it with
+// the test. Fleets are heavy: run such tests one after another.
+func Start(t testing.TB, machines ...Machine) *Fleet {
+	t.Helper()
+	if err := untried(); err != nil { // before it builds anything
+		t.Skip(err)
+	}
+	takt, sim := programs(t)
 	dir, err := os.MkdirTemp("", "sim") // t.TempDir's names are too long for a socket
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := Run(context.Background(), Config{Dir: dir, Takt: built.takt, Sim: built.sim}, machines...)
-	if errors.Is(err, ErrUntried) {
-		_ = os.RemoveAll(dir)
-		t.Skip(err)
-	}
+	f, err := Run(context.Background(), Config{Dir: dir, Takt: takt, Sim: sim}, machines...)
 	if err != nil {
+		_ = os.RemoveAll(dir)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

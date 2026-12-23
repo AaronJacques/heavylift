@@ -173,6 +173,10 @@ func TestFleet(t *testing.T) {
 		if c := count(t, f, "cancel"); c.Beats != was || c.Starts != 1 || c.Ends != 0 {
 			t.Fatalf("after the cancel: %+v, %d beats before", c, was)
 		}
+		// Stopping a job looks for its containers: not in this computer's Docker.
+		if got := refused(t, f.nodes["win-pc"].dir); !strings.Contains(got, "docker ps -aq") {
+			t.Fatalf("the cancel asked no stand-in for Docker:\n%s", got)
+		}
 	})
 }
 
