@@ -102,6 +102,32 @@ func writeResultFile(dir string, res ExecResult) {
 	}
 }
 
+// goneSuffix ends the name of the empty file left beside a runtime
+// directory that was removed (tidyEnv.checkoutItems).
+const goneSuffix = ".gone"
+
+// tookStart says whether this machine took a start of the attempt whose
+// runtime directory is dir. A start's first act is that directory, which
+// outlives a restart, and once it is tidied away a mark says it was there.
+func tookStart(dir string) bool {
+	for _, p := range []string{dir, dir + goneSuffix} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
+}
+
+// removeRecord removes an ended attempt's runtime directory and leaves its
+// mark: without it, a coordinator that never heard the answer to its start
+// would take the run for one that never was, and start it again.
+func removeRecord(ctx context.Context, dir string) error {
+	if err := os.WriteFile(dir+goneSuffix, nil, 0o600); err != nil {
+		return err
+	}
+	return removeCache(ctx, dir)
+}
+
 // RunnerGone is the InfraError of a job whose detached runner ended
 // without writing its result: it was stopped, or its machine restarted.
 const RunnerGone = "detached worker exited without result"
@@ -162,9 +188,7 @@ func Attach(ctx context.Context, jobID string, attempt int, offset int64, out io
 						return res, true
 					}
 				}
-				// A start's first act is its directory, which outlives a restart.
-				_, err := os.Stat(dir)
-				return ExecResult{ExitCode: 1, InfraError: RunnerGone, NoRun: os.IsNotExist(err)}, true
+				return ExecResult{ExitCode: 1, InfraError: RunnerGone, NoRun: !tookStart(dir)}, true
 			}
 		} else {
 			deadSince = time.Time{}

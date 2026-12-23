@@ -55,6 +55,7 @@ func lockFile(path string) func() {
 // reads them once the job has ended and its artifacts went back, so a
 // checkout goes checkoutMaxAge after the job ended and a runtime directory
 // jobRecordMaxAge after, sooner under pressure, least recently used first.
+// A directory leaves an empty mark behind (removeRecord), for as long again.
 // Never while an attempt of the job runs, nor within recentlyUsed of its end.
 func (e *tidyEnv) checkoutItems(ctx context.Context) []tidyItem {
 	type job struct {
@@ -103,13 +104,20 @@ func (e *tidyEnv) checkoutItems(ctx context.Context) []tidyItem {
 	}
 
 	var out []tidyItem
-	add := func(path, what string, used time.Time, maxAge time.Duration) {
+	for _, a := range attempts {
+		if info, err := a.Info(); err == nil && !a.IsDir() && strings.HasSuffix(a.Name(), goneSuffix) && e.now.Sub(info.ModTime()) > jobRecordMaxAge {
+			path := filepath.Join(e.jobs, a.Name())
+			out = append(out, tidyItem{what: "the mark of " + strings.TrimSuffix(a.Name(), goneSuffix), kind: tidyCheckouts, disk: e.cacheDisk,
+				used: info.ModTime(), expired: true, remove: func(context.Context) error { return os.Remove(path) }})
+		}
+	}
+	add := func(path, what string, used time.Time, maxAge time.Duration, remove func(context.Context, string) error) {
 		if e.now.Sub(used) < recentlyUsed {
 			return
 		}
 		out = append(out, tidyItem{path: path, what: what, kind: tidyCheckouts, disk: e.cacheDisk, used: used,
 			expired: e.now.Sub(used) > maxAge,
-			remove:  func(ctx context.Context) error { return removeCache(ctx, path) }})
+			remove:  func(ctx context.Context) error { return remove(ctx, path) }})
 	}
 	// A container can outlive a terminated runner. Protect the record
 	// too, so the next pass still knows about the attempt.
@@ -147,7 +155,7 @@ func (e *tidyEnv) checkoutItems(ctx context.Context) []tidyItem {
 				}
 				used = latest(used, j.ended)
 			}
-			add(filepath.Join(repo, c.Name()), "the checkout of job "+c.Name(), used, checkoutMaxAge)
+			add(filepath.Join(repo, c.Name()), "the checkout of job "+c.Name(), used, checkoutMaxAge, removeCache)
 		}
 	}
 	for id, j := range jobs {
@@ -155,7 +163,7 @@ func (e *tidyEnv) checkoutItems(ctx context.Context) []tidyItem {
 			continue
 		}
 		for _, dir := range j.dirs {
-			add(dir, "the record of job "+id+" ("+filepath.Base(dir)+")", j.ended, jobRecordMaxAge)
+			add(dir, "the record of job "+id+" ("+filepath.Base(dir)+")", j.ended, jobRecordMaxAge, removeRecord)
 		}
 	}
 	return out
