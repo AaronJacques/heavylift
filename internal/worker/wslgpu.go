@@ -136,6 +136,11 @@ func wslGPURun(root, libPath string) gpuRun {
 // so it must be well over that for the distro to stop in between.
 const linuxVMGPURetry = model.ContainerGPURetry
 
+// linuxVMGPUSoon is how long after the first failure that may pass by itself
+// it tries once more: right after a machine woke, WSL may have no network
+// yet, and each hour's check would fail for that alone.
+const linuxVMGPUSoon = 3 * time.Minute
+
 // wslGPUCheckMinFreeMB is the free GPU memory a check waits for.
 const wslGPUCheckMinFreeMB = 1024
 
@@ -147,6 +152,7 @@ type linuxVMGPU struct {
 	Error   string    `json:"error,omitempty"` // why it failed, "" when it passed
 	Fix     string    `json:"fix,omitempty"`
 	Full    bool      `json:"full,omitempty"` // the card had no memory left for it
+	Soon    bool      `json:"soon,omitempty"` // tried again after linuxVMGPUSoon, not linuxVMGPURetry
 	At      time.Time `json:"at"`
 	Key     string    `json:"key"`     // the NVIDIA driver and WSL it was checked with
 	Version string    `json:"version"` // the worker's build: another tries a failure again at once
@@ -166,10 +172,12 @@ func loadLinuxVMGPU() linuxVMGPU {
 	return st
 }
 
-// recordLinuxVMGPU remembers how a check with key went.
+// recordLinuxVMGPU remembers how a check with key went. Every second failure
+// in a row waits the whole linuxVMGPURetry.
 func recordLinuxVMGPU(c wslGPUCheck, key string, now time.Time) {
 	saveLinuxVMGPU(linuxVMGPU{Caps: c.Caps, Card: c.Card, Error: strings.TrimSpace(c.Error), Fix: c.Fix, Full: c.Full,
-		At: now, Key: key, Version: model.BuildVersion})
+		Soon: c.Error != "" && c.Fix == "" && !loadLinuxVMGPU().Soon,
+		At:   now, Key: key, Version: model.BuildVersion})
 }
 
 func saveLinuxVMGPU(st linuxVMGPU) {
@@ -184,14 +192,15 @@ func saveLinuxVMGPU(st linuxVMGPU) {
 
 // noteLostWSLGPU takes the machine's offer back when a job ended with
 // infraError because its container couldn't have the GPU: the next check
-// that passes makes it again.
+// that passes makes it again. It runs after the whole linuxVMGPURetry, so
+// that a GPU which only the check finds sends jobs round at most that often.
 func noteLostWSLGPU(infraError string, now time.Time) {
 	reason, lost := strings.CutPrefix(infraError, WSLGPULost)
 	if !lost {
 		return
 	}
 	why, fix := wslGPUWhy(reason)
-	recordLinuxVMGPU(wslGPUCheck{Error: why, Fix: fix}, loadLinuxVMGPU().Key, now)
+	saveLinuxVMGPU(linuxVMGPU{Error: why, Fix: fix, At: now, Key: loadLinuxVMGPU().Key, Version: model.BuildVersion})
 }
 
 // linuxVMGPUPlan is what the last check means now.
@@ -224,6 +233,9 @@ func planLinuxVMGPU(st linuxVMGPU, key string, running, fresh, full bool, now ti
 		return linuxVMGPUPlan{Caps: st.Caps}
 	}
 	next := st.At.Add(linuxVMGPURetry)
+	if st.Soon {
+		next = st.At.Add(linuxVMGPUSoon)
+	}
 	start := (st.Error == "" && !st.Full) || fresh || !now.Before(next) || st.Key != key || st.Version != model.BuildVersion
 	if start && full {
 		return linuxVMGPUPlan{Note: note("waits for 1 GB of free GPU memory to check that a container computes with CUDA")}
@@ -233,6 +245,8 @@ func planLinuxVMGPU(st linuxVMGPU, key string, running, fresh, full bool, now ti
 		again = "Takt checks again now"
 	}
 	switch {
+	case st.Soon && !start: // no answer yet: the machine stays awake for a job that waits
+		return linuxVMGPUPlan{Note: note("checking again in " + untilWords(next.Sub(now)) + with + ", after: " + why)}
 	case st.Error != "":
 		n := note(model.ContainerGPUFailed + why + "; " + again)
 		if n.Fix = st.Fix; n.Fix == "" { // nothing someone must do first: it may pass by itself

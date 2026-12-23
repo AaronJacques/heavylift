@@ -188,6 +188,40 @@ func TestAFailedGPUCheckSaysWhenItRunsAgain(t *testing.T) {
 	}
 }
 
+// The first check that fails for something that may pass by itself, such as
+// WSL's network right after the machine woke, runs again within minutes. The
+// machine hasn't answered until then, so a job that waits keeps it awake.
+// The next failure waits an hour, and so on in turn.
+func TestAFailedGPUCheckRunsOnceMoreSoon(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	now := time.Now()
+	fail := func(fix string) { recordLinuxVMGPU(wslGPUCheck{Error: "exit status 1", Fix: fix}, "k", now) }
+	expect := func(when string, answered bool, wait time.Duration) {
+		t.Helper()
+		st := loadLinuxVMGPU()
+		p := planLinuxVMGPU(st, "k", false, false, false, now)
+		if p.Start || p.Note == nil || strings.HasPrefix(p.Note.Detail, model.ContainerGPUFailed) != answered || !strings.Contains(p.Note.Detail, "exit status 1") {
+			t.Errorf("%s: %+v %+v", when, p, p.Note)
+		}
+		if planLinuxVMGPU(st, "k", false, false, false, now.Add(wait-time.Second)).Start || !planLinuxVMGPU(st, "k", false, false, false, now.Add(wait)).Start {
+			t.Errorf("%s: not due after %s", when, wait)
+		}
+	}
+	for range 2 {
+		fail("")
+		expect("first failure", false, linuxVMGPUSoon)
+		fail("")
+		expect("second", true, linuxVMGPURetry)
+	}
+	fail(wslGPUDriverFix)
+	expect("the driver", true, linuxVMGPURetry)
+
+	// A job that found the GPU gone, though a check passed, waits the hour.
+	recordLinuxVMGPU(wslGPUCheck{Caps: []string{"cuda"}}, "k", now)
+	noteLostWSLGPU(WSLGPULost+"exit status 1", now)
+	expect("lost", true, linuxVMGPURetry)
+}
+
 // What the worker remembers is the last check: a pass clears the error, a
 // failure withdraws what a pass before it offered.
 func TestRecordLinuxVMGPU(t *testing.T) {
