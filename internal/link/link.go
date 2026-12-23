@@ -90,6 +90,9 @@ type Hub struct {
 	// Name is the coordinator's machine name, told to each worker that
 	// links up: its CLI names the coordinator when it doesn't answer.
 	Name func() string
+	// Addresses are the URLs the coordinator is reached at now, told to
+	// each worker that links up (AddressesHeader).
+	Addresses func() []string
 
 	mu    sync.Mutex
 	conns map[string]*http.ClientConn
@@ -140,6 +143,11 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if coordinator != "" {
 		coordinator = "X-Takt-Coordinator: " + coordinator + "\r\n"
+	}
+	if h.Addresses != nil {
+		if at := headerSafe(strings.Join(h.Addresses(), ",")); at != "" {
+			coordinator += AddressesHeader + ": " + at + "\r\n"
+		}
 	}
 	if h.Credential != nil {
 		if fresh := headerSafe(h.Credential(token)); fresh != "" {

@@ -5,10 +5,17 @@ import (
 	"crypto/tls"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"takt.now/takt/internal/link"
 )
 
 // With --link-peers local the port answers the local network and the
@@ -164,5 +171,63 @@ func TestServeLinkRetriesABusyPort(t *testing.T) {
 	}
 	if err := c.ServeLink(ctx, "127.0.0.1:nope"); err == nil {
 		t.Error("127.0.0.1:nope was tried for ever")
+	}
+}
+
+// Each worker that links up hears where the coordinator is reached now.
+func TestTheCoordinatorTellsItsAddresses(t *testing.T) {
+	t.Setenv("TAKT_LINK_HOSTS", "192.168.1.77,100.101.102.103")
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	port := serveLink(t, c)
+	tok, err := c.tokens.mintToken(joinToken{For: "laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := make(chan []string, 1)
+	cfg := link.WorkerConfig{URL: "https://127.0.0.1:" + port, Token: tok, Pin: c.linkPin, Name: "laptop",
+		OnAddresses: func(_ string, at []string) []string { told <- at; return nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = link.Serve(ctx, cfg, link.Hello{Machine: "laptop"}, http.NotFoundHandler(), t.Logf) }()
+	select {
+	case got := <-told:
+		if want := []string{"https://192.168.1.77:" + port, "https://100.101.102.103:" + port}; !slices.Equal(got, want) {
+			t.Errorf("told %v, want %v", got, want)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("told nothing")
+	}
+}
+
+// The coordinator's account on a Mac has no tailscale on its PATH. The
+// address is on an interface, and the app's CLI knows the name; where it
+// doesn't answer, the address is enough.
+func TestTailnetAddressWithoutItsCLI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the app's CLI is a shell script here")
+	}
+	const ip = "100.101.102.103"
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	app := filepath.Join(bin, "Tailscale")
+	script := "#!/bin/sh\n[ \"$TAILSCALE_BE_CLI\" = 1 ] || exit 1\necho '{\"BackendState\":\"Running\",\"Self\":{\"DNSName\":\"coordinator.tail1234.ts.net.\",\"TailscaleIPs\":[\"" + ip + "\"]}}'\n"
+	if err := os.WriteFile(app, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		what, app string
+		ips, want []string
+	}{
+		{"the app knows the name", app, []string{ip}, []string{"coordinator.tail1234.ts.net", ip}},
+		{"no app either", filepath.Join(bin, "none"), []string{ip}, []string{ip}},
+		{"Tailscale is off", app, nil, nil}, // the app isn't asked, which might start it
+	} {
+		if got := tailnetHosts(c.ips, c.app); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.what, got, c.want)
+		}
 	}
 }

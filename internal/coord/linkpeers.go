@@ -8,7 +8,12 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
+	"strings"
+	"sync"
 	"time"
+
+	"takt.now/takt/internal/link"
 )
 
 // The coordinator's port is for the fleet's machines. They come with a token
@@ -27,6 +32,10 @@ const (
 type linkListener struct {
 	localOnly bool
 	problem   string // why nobody can dial in now, "" when they can
+
+	urlsMu sync.Mutex // urls and when they were looked up: currentURLs
+	urls   []string
+	urlsAt time.Time
 }
 
 // LimitLinkPeers sets who may dial in, before ServeLink.
@@ -141,15 +150,12 @@ func (l *localListener) worthSaying(ip netip.Addr, now time.Time) bool {
 	return true
 }
 
-// tailnet4 is where Tailscale's IPv4 addresses are. Its IPv6 ones
-// (fd7a:115c:a1e0::/48) are unique local addresses, which IsPrivate covers.
-var tailnet4 = netip.MustParsePrefix("100.64.0.0/10")
-
 // localPeer says whether ip, unmapped and without a zone, is on this
-// machine, its network or its tailnet. A home's machines have public IPv6
-// addresses too, so those in one of own's networks count.
+// machine, its network or its tailnet, whose IPv6 addresses are unique local
+// ones (fd7a:115c:a1e0::/48), as IsPrivate has it. A home's machines have
+// public IPv6 addresses too, so those in one of own's networks count.
 func localPeer(ip netip.Addr, own func() []netip.Prefix) bool {
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || tailnet4.Contains(ip) {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || link.Tailnet4.Contains(ip) {
 		return true
 	}
 	if ip.Is6() {
@@ -173,4 +179,54 @@ func ownPrefixes() []netip.Prefix {
 		}
 	}
 	return out
+}
+
+// macTailscale is the CLI in Tailscale's app on a Mac, which puts none on
+// the PATH.
+const macTailscale = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+// tailnetHosts are this machine's name and IPv4 address in its tailnet, as
+// Tailscale's CLI has them, and ips, the tailnet addresses its interfaces
+// have: a service account may find no CLI, or one that doesn't answer it.
+// app is the CLI to ask when the PATH has none, and Tailscale runs.
+func tailnetHosts(ips []string, app string) []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "tailscale", "status", "--json").Output()
+	if err != nil && len(ips) > 0 {
+		cmd := exec.CommandContext(ctx, app, "status", "--json")
+		cmd.Env = append(os.Environ(), "TAILSCALE_BE_CLI=1") // never its window
+		out, _ = cmd.Output()
+	}
+	return splitHosts(strings.Join(append(parseTailscaleStatus(out), ips...), ","))
+}
+
+// tailnetIPv4s are the tailnet addresses of this machine's interfaces.
+func tailnetIPv4s() []string {
+	ifaces, _ := net.Interfaces()
+	var out []string
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || virtualInterface(ifc.Name) && !strings.HasPrefix(ifc.Name, "tailscale") {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, a := range addrs {
+			if p, err := netip.ParsePrefix(a.String()); err == nil && link.Tailnet4.Contains(p.Addr()) {
+				out = append(out, p.Addr().String())
+			}
+		}
+	}
+	return out
+}
+
+// currentURLs are linkURLs for a worker that links up, at most half a minute
+// old: after a restart the whole fleet does at once, and Tailscale's CLI may
+// take its time.
+func (c *Coordinator) currentURLs() []string {
+	c.linkIn.urlsMu.Lock()
+	defer c.linkIn.urlsMu.Unlock()
+	if time.Since(c.linkIn.urlsAt) > 30*time.Second {
+		c.linkIn.urls, c.linkIn.urlsAt = c.linkURLs(""), time.Now()
+	}
+	return c.linkIn.urls
 }

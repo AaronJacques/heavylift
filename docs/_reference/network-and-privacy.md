@@ -29,6 +29,8 @@ Everything else it sends goes between your own machines, or fetches something a 
 
 With `--link-peers local`, the coordinator closes a connection from any other address before TLS starts. Local means this machine, private and link-local addresses, Tailscale's (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`), and public IPv6 addresses in the coordinator's own /64. It comes on top of the token and the pinned key, which every worker needs either way. A [coordinator-only Mac](/add-machines/#a-mac-that-only-coordinates) runs so. The default is `any`, for machines that dial in over a public address.
 
+Each time a worker connects, the coordinator tells it the addresses it has now, on the LAN and on the tailnet, and the worker remembers them. So a coordinator whose address changes, or that gets Tailscale later, is found again without a new join. A worker keeps the address it is connected at, the ones of a kind the coordinator names none of (its tailnet addresses, while Tailscale is still starting), and always the key it pinned when it joined.
+
 Workers open no ports. A worker's only listeners are local to its own machine.
 
 A coordinator installed for the whole machine on Windows adds two Windows Firewall rules, "Takt coordinator (TCP 7743)" and "Takt coordinator discovery (UDP 5353)", on private and domain networks only, never public ones, and removes them when Takt is uninstalled. The Windows installer looks for fleets through Windows' own network discovery, so it opens no port of its own. On Linux, one installed for the whole machine opens TCP 7743, and only that port, in firewalld or ufw when either is on, and the uninstall closes it again. Takt changes no firewall on macOS.

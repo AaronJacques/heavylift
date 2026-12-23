@@ -495,13 +495,7 @@ func splitHosts(v string) []string {
 // tailscaleHosts are this machine's Tailscale name and IPv4 address when
 // Tailscale is running, else none.
 func tailscaleHosts() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "tailscale", "status", "--json").Output()
-	if err != nil {
-		return nil
-	}
-	return parseTailscaleStatus(out)
+	return tailnetHosts(tailnetIPv4s(), macTailscale)
 }
 
 func parseTailscaleStatus(data []byte) []string {

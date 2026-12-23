@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -536,6 +538,9 @@ func runServe() int {
 			_ = os.WriteFile(linkConfigPath(), data, 0o600)
 		}
 	}
+	cfg.OnAddresses = func(url string, told []string) []string {
+		return learnAddresses(linkConfigPath(), &saved, url, told, logf)
+	}
 	cfg.OnCredential = func(token string) error {
 		// The coordinator hands a worker that connected with its join token
 		// a credential of its own: it replaces the token in the config, and
@@ -550,9 +555,9 @@ func runServe() int {
 		}
 		replacedTokens.Store(old, token)
 		logf("takt worker: stored this machine's own credential in place of its join token")
+		now := saved
+		now.Token = token
 		go func() {
-			now := saved
-			now.Token = token
 			_, _ = postToCoordinator(now, "/worker/credential", nil) // the join token ends here; else at the next dial
 		}()
 		return nil
@@ -654,6 +659,42 @@ func LeaveFleet(cfg link.WorkerConfig) error {
 // config as it was read at start (the lid and sleep watchers, the goodbye).
 var replacedTokens sync.Map
 
+// learned are the addresses this process's link learned (learnAddresses),
+// for whoever holds the config it started with.
+var learned atomic.Pointer[[]string]
+
+func addressesNow(cfg link.WorkerConfig) []string {
+	if now := learned.Load(); now != nil {
+		return *now
+	}
+	return cfg.Addresses()
+}
+
+// learnAddresses keeps in saved, and in the config at path, where the
+// coordinator says it is reached now, and returns the addresses to dial. A
+// worker linked over loopback keeps what it has: it is the coordinator's
+// own, or comes through a tunnel, and no address of another kind is its.
+func learnAddresses(path string, saved *link.WorkerConfig, inUse string, told []string, logf func(string, ...any)) []string {
+	if u, err := url.Parse(inUse); err != nil || u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback() {
+		return nil
+	}
+	known := saved.Addresses()
+	now := link.FreshAddresses(inUse, known, told)
+	if slices.Equal(now, known) {
+		return nil
+	}
+	next := *saved
+	next.URL, next.URLs = inUse, now
+	if err := storeLinkConfig(path, next); err != nil {
+		logf("takt worker: couldn't store the coordinator's new addresses: %v", err)
+	} else {
+		logf("takt worker: the coordinator is reached at %s now", strings.Join(now, ", "))
+	}
+	*saved = next
+	learned.Store(&now)
+	return now
+}
+
 // storeLinkConfig writes cfg over the config at path, in place: the file
 // keeps its owner, mode and the access a system install gave its people.
 // A copy is written beside it first, so a worker that stops midway still
@@ -699,7 +740,7 @@ func postToCoordinator(cfg link.WorkerConfig, path string, body []byte) (string,
 		cfg.Token = fresh.(string)
 	}
 	client := &http.Client{Timeout: 3 * time.Second, Transport: link.PinnedTransport(cfg.Pin)}
-	addrs := cfg.Addresses()
+	addrs := addressesNow(cfg)
 	said := make(chan string, len(addrs))
 	failed := make(chan error, len(addrs))
 	for _, u := range addrs {
@@ -741,7 +782,7 @@ func postToCoordinator(cfg link.WorkerConfig, path string, body []byte) (string,
 // .local name, so the first address alone isn't enough.
 func getFromCoordinator(ctx context.Context, client *http.Client, cfg link.WorkerConfig, path string) (*http.Response, error) {
 	var last error
-	for _, u := range cfg.Addresses() {
+	for _, u := range addressesNow(cfg) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(u, "/")+path, nil)
 		if err != nil {
 			last = err

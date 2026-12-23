@@ -43,6 +43,10 @@ type WorkerConfig struct {
 	// OnLink is told the address a link came up on and the coordinator's
 	// name (empty from an older one), to remember them.
 	OnLink func(url, coordinator string) `json:"-"`
+	// OnAddresses is told the address a link came up on and where the
+	// coordinator says it is reached now, and returns the addresses to dial
+	// from then on. A worker without it keeps those it joined with.
+	OnAddresses func(url string, told []string) []string `json:"-"`
 	// OnCredential is handed the credential the coordinator gives a worker
 	// that connected with a join token. It stores it in place of the
 	// token; once it returns nil the link dials with it from then on. A
@@ -114,7 +118,7 @@ func Serve(ctx context.Context, cfg WorkerConfig, hello Hello, handler http.Hand
 			}
 		}
 		up := false
-		err := serveOnce(ctx, try, hello, handler, func(coordinator string) {
+		err := serveOnce(ctx, try, hello, handler, func(coordinator string, told []string) {
 			up = true
 			if wentBack && !everUp && cfg.OnCredential != nil {
 				_ = cfg.OnCredential(cfg.Token) // the config holds it again
@@ -122,6 +126,11 @@ func Serve(ctx context.Context, cfg WorkerConfig, hello Hello, handler http.Hand
 			everUp = true
 			if cfg.OnLink != nil {
 				cfg.OnLink(try.URL, coordinator)
+			}
+			if cfg.OnAddresses != nil && len(told) > 0 {
+				if now := cfg.OnAddresses(try.URL, told); len(now) > 0 {
+					addrs, cur = now, max(0, slices.Index(now, try.URL))
+				}
 			}
 		})
 		if errors.Is(err, errRefused) && cfg.Previous != "" && !everUp && ctx.Err() == nil {
@@ -182,7 +191,7 @@ const (
 	MaxStalled = (linkBuffer - commandBuffer) / commandBuffer
 )
 
-func serveOnce(ctx context.Context, cfg WorkerConfig, hello Hello, handler http.Handler, onUp func(coordinator string)) error {
+func serveOnce(ctx context.Context, cfg WorkerConfig, hello Hello, handler http.Handler, onUp func(coordinator string, addresses []string)) error {
 	u, err := url.Parse(cfg.URL)
 	if err != nil {
 		return err
@@ -250,7 +259,7 @@ func serveOnce(ctx context.Context, cfg WorkerConfig, hello Hello, handler http.
 		_ = cfg.OnCredential(fresh)
 	}
 	if onUp != nil {
-		onUp(resp.Header.Get("X-Takt-Coordinator"))
+		onUp(resp.Header.Get("X-Takt-Coordinator"), strings.FieldsFunc(resp.Header.Get(AddressesHeader), func(r rune) bool { return r == ',' || r == ' ' }))
 	}
 	done := make(chan struct{})
 	go func() {
