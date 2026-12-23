@@ -205,6 +205,14 @@ func tomlHasExclude(data []byte) bool {
 	return slices.ContainsFunc(md.Undecoded(), func(k toml.Key) bool { return meantExclude(k.String()) })
 }
 
+// mayList says whether file, which has some mistake, may have a list too, by
+// has. Any other mistake is no reason to hold anything back: whoever needs
+// the rest of the file reads it, and says so.
+func mayList(file string, has func([]byte) bool) bool {
+	data, err := os.ReadFile(file)
+	return err != nil || has(data)
+}
+
 // misnamed refuses a list in a file at root that looks like takt.yml and
 // that Takt doesn't read: takt.yaml, .takt.yml, or Takt.yml, which is
 // takt.yml on some systems only.
@@ -245,8 +253,8 @@ type level struct {
 func (l level) file() string { return filepath.Join(l.root, "takt.yml") }
 
 // levels are the repositories whose lists hold for the one at repoRoot, it
-// first. An error means a list can't be known, and then nothing of the
-// repository may be sent.
+// first. An error means that there may be a list and it can't be known, and
+// then nothing of the repository may be sent.
 func levels(repoRoot string) ([]level, error) {
 	var out []level
 	prefix := ""
@@ -258,17 +266,18 @@ func levels(repoRoot string) ([]level, error) {
 		if there, err := exists(l.file()); err != nil {
 			return nil, err
 		} else if there {
-			cfg, err := LoadYAML(l.file())
-			if err != nil {
+			if cfg, err := LoadYAML(l.file()); err == nil {
+				l.patterns = cfg.Exclude
+			} else if mayList(l.file(), hasExclude) {
 				return nil, fmt.Errorf("%s: %w", root, err)
 			}
-			l.patterns = cfg.Exclude
 		}
 		// takt.toml has no exclude, and says so when it is given one.
 		if there, err := exists(filepath.Join(root, "takt.toml")); err != nil {
 			return nil, err
 		} else if there {
-			if _, err := LoadTOML(filepath.Join(root, "takt.toml")); err != nil {
+			file := filepath.Join(root, "takt.toml")
+			if _, err := LoadTOML(file); err != nil && mayList(file, tomlHasExclude) {
 				return nil, err
 			}
 		}

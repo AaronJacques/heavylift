@@ -186,6 +186,12 @@ func TestArtifactsNeverReplaceAnExcludedFile(t *testing.T) {
 		_ = os.Remove(filepath.Join(app, "takt.yml"))
 		check(t, app, map[string]string{"config/prod.json": "{}"}, filepath.FromSlash("config/prod.json"))
 	})
+	t.Run("takt.yml is broken, and has no list", func(t *testing.T) {
+		app := gitRepo(t, map[string]string{"takt.yml": "image: [\n"})
+		if written, err := writeArtifacts(app, artifactsTar(t, map[string]string{"out.txt": "new"})); err != nil || !slices.Equal(written, []string{"out.txt"}) {
+			t.Errorf("wrote %q, %v", written, err)
+		}
+	})
 	t.Run("by the coordinator and by the client", func(t *testing.T) {
 		stateDir := socketDir(t)
 		c, err := New(Config{StateDir: stateDir})
