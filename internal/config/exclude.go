@@ -99,9 +99,19 @@ func oneEdit(a, b string) bool {
 	return false
 }
 
-// mentionsExclude is in a file that may have a list, for one that can't be
-// read as YAML.
-var mentionsExclude = regexp.MustCompile(`(?i)ex[clu]{2}|e?xclude`)
+var lineKey = regexp.MustCompile(`(?m)^[ \t]*[{\[]?[ \t]*["']?([\w. -]+?)["']?[ \t]*[:=\]]`)
+
+// mentionsExclude says whether data, which can't be read as YAML or TOML,
+// may have a list: a line in it starts with such a key. A command with
+// --exclude in it is none.
+func mentionsExclude(data []byte) bool {
+	for _, m := range lineKey.FindAllSubmatch(data, -1) {
+		if meantExclude(string(m[1])) {
+			return true
+		}
+	}
+	return false
+}
 
 // excludeKey finds a key in n that is exclude or was meant to be: at the
 // top, in windows, in a job, or in what << merges into one of them. in is
@@ -159,7 +169,7 @@ func mergedExclude(n *yaml.Node, depth int) *yaml.Node {
 func hasExclude(data []byte) bool {
 	root, err := (&ymlParser{}).top(data)
 	if err != nil {
-		return mentionsExclude.Match(data)
+		return mentionsExclude(data)
 	}
 	return root != nil && excludeKey(root, "", 0) != nil
 }
@@ -294,7 +304,7 @@ func excludeBelow(repoRoot string, ex gitship.Excludes) error {
 		has := false
 		if strings.EqualFold(filepath.Ext(p), ".yml") {
 			has = hasExclude(data)
-		} else if mentionsExclude.Match(data) {
+		} else if mentionsExclude(data) {
 			_, err := LoadTOML(p)
 			has = err != nil
 		}

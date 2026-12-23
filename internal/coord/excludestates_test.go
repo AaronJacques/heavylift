@@ -178,17 +178,19 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 		gitIn(t, old, "commit", "-qm", "gone")
 		refused(t, old, state, nil, "in the git history")
 	})
-	t.Run("one that can't be read", func(t *testing.T) {
+	t.Run("beside one that can't be read", func(t *testing.T) {
 		main, old, state := cloneWithAnOldBranch(t)
 		write(t, main, map[string]string{"takt.yml": "<<<<<<< HEAD\nexclude: [prod.json]\n=======\n"})
-		refused(t, old, state, nil, "is unknown", main)
+		refused(t, old, state, nil, "must stay on this machine", "takt.yml of the branch main")
 	})
-	t.Run("a misspelled one", func(t *testing.T) {
-		main, old, state := cloneWithAnOldBranch(t)
-		gitIn(t, main, "checkout", "-q", "--detach", "HEAD~1")
-		gitIn(t, main, "branch", "-qD", "main")
-		write(t, main, map[string]string{"takt.yml": "excludes: [prod.json]\n"})
-		refused(t, old, state, nil, "is unknown", "excludes")
+	t.Run("beside one whose server can't be reached", func(t *testing.T) {
+		_, clone, state := cloneWithoutItsServer(t)
+		gitIn(t, clone, "checkout", "-qb", "mine")
+		write(t, clone, map[string]string{"takt.yml": "exclude: a.txt\n"})
+		gitIn(t, clone, "add", "takt.yml")
+		gitIn(t, clone, "commit", "-qm", "mine")
+		gitIn(t, clone, "checkout", "-q", "old")
+		refused(t, clone, state, nil, "a.txt", "takt.yml of the branch mine")
 	})
 	t.Run("one without its dashes", func(t *testing.T) {
 		main, old, state := cloneWithAnOldBranch(t)
@@ -196,6 +198,87 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 		gitIn(t, main, "branch", "-qD", "main")
 		write(t, main, map[string]string{"takt.yml": "exclude:\n  prod.json\n  keys/\n"})
 		refused(t, old, state, nil, "must stay on this machine")
+	})
+}
+
+// cloneWithoutItsServer is a clone of cloneWithAnOldBranch's main, on old,
+// with the files of old only, and what it was cloned from is gone.
+func cloneWithoutItsServer(t *testing.T) (main, clone, state string) {
+	t.Helper()
+	main, old, state := cloneWithAnOldBranch(t)
+	gitIn(t, main, "config", "uploadpack.allowFilter", "true")
+	clone = filepath.Join(filepath.Dir(old), "clone")
+	gitIn(t, filepath.Dir(old), "clone", "-q", "--filter=blob:none", "-b", "old", "file://"+filepath.ToSlash(main), clone)
+	if err := os.Rename(main, main+".off"); err != nil {
+		t.Fatal(err)
+	}
+	return main, clone, state
+}
+
+// A project without a list that anyone can read is never stopped, whatever
+// another branch or worktree looks like: takt run and takt doctor say so.
+func TestWhatCannotBeReadElsewhereStopsNothing(t *testing.T) {
+	warned := func(t *testing.T, dir, state string, say ...string) {
+		t.Helper()
+		ctx, notes := WithNotes(context.Background())
+		j := model.Job{ID: "j", Command: "true", WorkDir: dir}
+		if _, err := ShipProject(ctx, NewClient(state), nil, &j); err != nil {
+			t.Error(err)
+		}
+		pre, err := PreviewExclude(dir, nil, nil)
+		if err != nil || pre.Applies {
+			t.Errorf("takt doctor: %+v %v", pre, err)
+		}
+		for _, said := range []string{strings.Join(notes.Lines(), "\n"), strings.Join(pre.Unread, "\n")} {
+			for _, s := range say {
+				if !strings.Contains(said, s) {
+					t.Errorf("%q isn't in: %s", s, said)
+				}
+			}
+			if len(say) == 0 && (strings.Contains(said, "exclude") || strings.Contains(said, "worktree")) {
+				t.Errorf("said: %s", said)
+			}
+		}
+	}
+	// noList leaves nothing of the list but what yml says, in main's folder.
+	noList := func(t *testing.T, yml string) (main, old, state string) {
+		main, old, state = cloneWithAnOldBranch(t)
+		gitIn(t, main, "checkout", "-q", "--detach", "HEAD~1")
+		gitIn(t, main, "branch", "-qD", "main")
+		write(t, main, map[string]string{"takt.yml": yml})
+		return main, old, state
+	}
+	t.Run("the server can't be reached", func(t *testing.T) {
+		_, clone, state := cloneWithoutItsServer(t)
+		warned(t, clone, state, "takt.yml of the branch origin/", "can't be read")
+	})
+	t.Run("a merge conflict", func(t *testing.T) {
+		main, old, state := noList(t, "<<<<<<< HEAD\nexclude: [prod.json]\n=======\n")
+		warned(t, old, state, "takt.yml of "+main, "What only that list names is sent")
+	})
+	t.Run("a misspelled key", func(t *testing.T) {
+		main, old, state := noList(t, "excludes: [prod.json]\n")
+		warned(t, old, state, "takt.yml of "+main, "excludes")
+	})
+	t.Run("broken, and the word is in a command", func(t *testing.T) {
+		_, old, state := noList(t, "image: [\nprepare: rsync --exclude node_modules --exclude=dist a b\n")
+		warned(t, old, state)
+	})
+	t.Run("a folder's broken one, and the word is in a command", func(t *testing.T) {
+		_, old, state := noList(t, "image: x\n")
+		write(t, old, map[string]string{"apps/takt.yml": "image: [\nprepare: rsync --exclude node_modules a b\n"})
+		warned(t, old, state)
+	})
+	t.Run("a worktree that isn't there", func(t *testing.T) {
+		main, old, state := noList(t, "exclude: prod.json\n")
+		away := main + ".away"
+		if err := os.Rename(old, away); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(filepath.Join(main, "takt.yml"))
+		warned(t, main, state, "the worktree "+old+" isn't there", "git worktree prune")
+		gitIn(t, main, "worktree", "lock", old)
+		warned(t, main, state)
 	})
 }
 

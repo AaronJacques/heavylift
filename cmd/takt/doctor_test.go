@@ -236,6 +236,13 @@ func TestProjectChecksPreviewExclude(t *testing.T) {
 	if len(got) != 2 || got[1].Status != checkWarning || !strings.Contains(got[1].Message, "config/prod/00.json, ") || !strings.Contains(got[1].Message, "config/prod/10.json") {
 		t.Errorf("taken back: %+v", got)
 	}
+	git(app, "worktree", "add", "-q", "--detach", filepath.Join(base, "gone"))
+	if err := os.Rename(filepath.Join(base, "gone"), filepath.Join(base, "away")); err != nil {
+		t.Fatal(err)
+	}
+	if got := doctor("exclude: [prod.json, config/prod/]\n"); len(got) != 2 || got[1].Status != checkWarning || !strings.Contains(got[1].Message, "isn't there") {
+		t.Errorf("a worktree that is gone: %+v", got)
+	}
 	put(app, "copy.json", "b\n")
 	if got := doctor("exclude: prod.json\n"); len(got) != 1 || got[0].Status != checkProblem || !strings.Contains(got[0].Message, "copy.json") {
 		t.Errorf("a copy: %+v", got)

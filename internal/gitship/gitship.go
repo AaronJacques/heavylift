@@ -467,9 +467,14 @@ func inputGitEnv(dir string, env []string, in io.Reader, args ...string) error {
 }
 
 func outputGitEnv(dir string, env []string, args ...string) (string, error) {
-	return pipeGitEnv(dir, env, nil, args...)
+	out, err := pipeGitEnv(dir, env, nil, args...)
+	if err != nil {
+		return "", err
+	}
+	return out, nil
 }
 
+// pipeGitEnv gives in to git and returns what it says, up to where it failed.
 func pipeGitEnv(dir string, env []string, in io.Reader, args ...string) (string, error) {
 	FindGit()
 	cmd := gitCmd(append(ownRepoArgs(dir), args...)...)
@@ -479,7 +484,7 @@ func pipeGitEnv(dir string, env []string, in io.Reader, args ...string) (string,
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return stdout.String(), fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), nil
 }

@@ -15,9 +15,12 @@ import (
 // in another branch or worktree: a list that grew on main names files that
 // an older branch would still send.
 type Lists struct {
-	Used   map[string]bool // the patterns that name a file of any repository taken (gitship.PatternKey)
-	taken  []level
-	others map[string][]otherList // by repository
+	Used map[string]bool // the patterns that name a file of any repository taken (gitship.PatternKey)
+	// Warnings are the lists elsewhere that nobody can read, a sentence each.
+	// They stop nothing: the others hold, and most often there are none.
+	Warnings []string
+	taken    []level
+	others   map[string][]otherList // by repository
 }
 
 // otherList is an exclude that another state of a repository has.
@@ -55,10 +58,7 @@ func (s *Lists) Take(root string) (gitship.Excludes, gitship.Snapshot, error) {
 // covered refuses commit sha when a list elsewhere keeps one of its files
 // here, and names those that l's own lists take back from there.
 func (s *Lists) covered(l []level, ex gitship.Excludes, sha string) (sent []string, err error) {
-	others, err := s.elsewhere(l)
-	if err != nil {
-		return nil, err
-	}
+	others := s.elsewhere(l)
 	for _, l := range l {
 		if err := s.onlyBack(l); err != nil {
 			return nil, err
@@ -138,19 +138,22 @@ func (s *Lists) listed(root, p string) bool {
 
 // elsewhere are the lists other states of l's repositories have and l
 // doesn't hold already.
-func (s *Lists) elsewhere(l []level) (gitship.Excludes, error) {
+func (s *Lists) elsewhere(l []level) gitship.Excludes {
 	var out gitship.Excludes
 	for _, l := range l {
 		lists, ok := s.others[l.root]
 		if !ok {
-			var err error
-			if lists, err = otherLists(l.root); err != nil {
-				return nil, err
-			}
+			var unread []string
+			lists, unread = otherLists(l.root)
 			if s.others == nil {
 				s.others = map[string][]otherList{}
 			}
 			s.others[l.root] = lists
+			for _, w := range unread {
+				if !slices.Contains(s.Warnings, w) {
+					s.Warnings = append(s.Warnings, w)
+				}
+			}
 		}
 		for _, o := range lists {
 			if holds(l.patterns, o.patterns) {
@@ -169,7 +172,7 @@ func (s *Lists) elsewhere(l []level) (gitship.Excludes, error) {
 			out = append(out, r)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // holds says at a glance that list keeps all that other does: a list that
@@ -180,14 +183,13 @@ func holds(list, other []string) bool {
 		!slices.ContainsFunc(other, func(p string) bool { return !takesBack(p) && !slices.Contains(list, p) })
 }
 
-// otherLists reads every exclude in the clone root belongs to. One that
-// can't be read may name anything, so it is an error.
-func otherLists(root string) ([]otherList, error) {
-	states, err := gitship.States(root, "takt.yml")
-	if err != nil {
-		return nil, fmt.Errorf("read the takt.yml of the other branches and worktrees of %s: %w", root, err)
+// otherLists reads every exclude in the clone root belongs to. unread are
+// those it can't, which may name anything.
+func otherLists(root string) (out []otherList, unread []string) {
+	states, unread := gitship.States(root, "takt.yml")
+	for i, w := range unread {
+		unread[i] = w + ". A list in it wouldn't be known here"
 	}
-	var out []otherList
 	for _, st := range states {
 		where := "takt.yml of " + st.Where[0]
 		if n := len(st.Where) - 1; n > 0 {
@@ -195,13 +197,14 @@ func otherLists(root string) ([]otherList, error) {
 		}
 		l, err := listIn(st.Data)
 		if err != nil {
-			return nil, fmt.Errorf("which files must stay on this machine is unknown, as exclude can't be read in the %s: %v. Correct it there, or delete that branch or worktree if nobody needs it", where, err)
+			unread = append(unread, fmt.Sprintf("exclude can't be read in the %s: %v. What only that list names is sent", where, err))
+			continue
 		}
 		if len(l) > 0 {
 			out = append(out, otherList{where, l})
 		}
 	}
-	return out, nil
+	return out, unread
 }
 
 // listIn is the exclude in data, a takt.yml, whatever else is wrong with it.
@@ -209,7 +212,7 @@ func listIn(data []byte) ([]string, error) {
 	p := &ymlParser{file: "takt.yml"}
 	root, err := p.top(data)
 	if err != nil {
-		if !mentionsExclude.Match(data) {
+		if !mentionsExclude(data) {
 			err = nil
 		}
 		return nil, err
@@ -320,8 +323,7 @@ func (s *Lists) Any(root string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	others, err := s.elsewhere(l)
-	return len(others) > 0 || len(excludes(l)) > 0, err
+	return len(s.elsewhere(l)) > 0 || len(excludes(l)) > 0, nil
 }
 
 // Keeps says which of paths (slash-separated, from root's top) a list keeps
@@ -337,11 +339,7 @@ func (s *Lists) Keeps(root string, paths []string) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	others, err := s.elsewhere(l)
-	if err != nil {
-		return nil, err
-	}
-	open, err := ex.Uncovered(others, paths)
+	open, err := ex.Uncovered(s.elsewhere(l), paths)
 	for _, u := range open {
 		if !u.Back {
 			keeps[u.Path] = true

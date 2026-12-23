@@ -21,17 +21,10 @@ type State struct {
 // repoRoot belongs to: each branch, each branch of a remote as last fetched,
 // and each worktree, as committed and as it is on disk. States with the same
 // content come as one. It takes three git commands, however many there are.
-func States(repoRoot, name string) ([]State, error) {
-	refs, err := outputGitEnv(repoRoot, OwnEnv(), "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes")
-	if err != nil {
-		return nil, err
-	}
-	trees, err := outputGitEnv(repoRoot, OwnEnv(), "worktree", "list", "--porcelain")
-	if err != nil {
-		return nil, err
-	}
+// What it can't look into is no error: unread says so, a sentence for each.
+func States(repoRoot, name string) (states []State, unread []string) {
 	where := map[string][]string{} // by commit
-	var commits, dirs []string
+	var commits []string
 	add := func(sha, from string) {
 		if strings.Trim(sha, "0") == "" {
 			return // no commit yet
@@ -41,75 +34,144 @@ func States(repoRoot, name string) ([]State, error) {
 		}
 		where[sha] = append(where[sha], from)
 	}
+	refs, err := outputGitEnv(repoRoot, OwnEnv(), "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes")
+	if err != nil {
+		unread = append(unread, fmt.Sprintf("the branches of %s can't be listed: %v", repoRoot, err))
+	}
 	for _, l := range strings.Split(refs, "\n") {
 		if sha, ref, ok := strings.Cut(strings.TrimRight(l, "\r"), " "); ok {
 			add(sha, "the branch "+strings.TrimPrefix(strings.TrimPrefix(ref, "refs/heads/"), "refs/remotes/"))
 		}
 	}
-	for _, l := range strings.Split(trees, "\n") {
-		switch key, value, _ := strings.Cut(strings.TrimRight(l, "\r"), " "); key {
-		case "worktree":
-			dirs = append(dirs, filepath.Clean(filepath.FromSlash(value)))
-		case "HEAD":
-			add(value, "the last commit in "+dirs[len(dirs)-1])
-		}
+	dirs, gone, err := worktrees(repoRoot, add)
+	if err != nil {
+		unread = append(unread, fmt.Sprintf("the worktrees of %s can't be listed: %v", repoRoot, err))
 	}
-	// Git names a submodule's main checkout by its git directory.
-	if len(dirs) > 0 {
-		if st, err := os.Stat(filepath.Join(dirs[0], "HEAD")); err == nil && !st.IsDir() {
-			if main := mainCheckout(dirs[0]); main != "" {
-				dirs[0] = main
-			}
-		}
+	if len(gone) > 0 {
+		unread = append(unread, fmt.Sprintf("the worktree %s isn't there, so a %s in it that was never committed is unknown. If it is gone for good: git worktree prune", andMore(gone), name))
 	}
 
-	var out []State
 	found := func(data, from string) {
-		i := slices.IndexFunc(out, func(s State) bool { return string(s.Data) == data })
+		i := slices.IndexFunc(states, func(s State) bool { return string(s.Data) == data })
 		if i < 0 {
-			i = len(out)
-			out = append(out, State{Data: []byte(data)})
+			i = len(states)
+			states = append(states, State{Data: []byte(data)})
 		}
-		out[i].Where = append(out[i].Where, from)
+		states[i].Where = append(states[i].Where, from)
 	}
 	for _, d := range dirs {
 		file := filepath.Join(d, name)
 		if data, err := os.ReadFile(file); err == nil {
 			found(string(data), d)
 		} else if there, lerr := os.Lstat(file); lerr == nil && !there.IsDir() {
-			return nil, err
+			unread = append(unread, fmt.Sprintf("%s can't be read: %v", file, err))
 		}
 	}
-	if len(commits) == 0 {
-		return out, nil
+	var lost []string
+	for _, c := range atTop(repoRoot, name, commits, func(c, body string) {
+		for _, from := range where[c] {
+			found(body, from)
+		}
+	}) {
+		lost = append(lost, where[c]...)
 	}
-	data, err := pipeGitEnv(repoRoot, OwnEnv(), strings.NewReader(strings.Join(commits, ":"+name+"\n")+":"+name+"\n"), "cat-file", "--batch", "--follow-symlinks")
+	if len(lost) > 0 {
+		unread = append(unread, fmt.Sprintf("%s of %s can't be read: this clone doesn't have it (git clone --filter) and its server can't be reached, or it is damaged", name, andMore(lost)))
+	}
+	return states, unread
+}
+
+func andMore(list []string) string {
+	if len(list) == 1 {
+		return list[0]
+	}
+	return fmt.Sprintf("%s (and %d more)", list[0], len(list)-1)
+}
+
+// worktrees are the checkouts of repoRoot's clone, and those that aren't
+// there, but for locked ones: they are away on purpose. add gets the last
+// commit of each.
+func worktrees(repoRoot string, add func(sha, from string)) (dirs, gone []string, err error) {
+	out, err := outputGitEnv(repoRoot, OwnEnv(), "worktree", "list", "--porcelain")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for _, c := range commits {
-		var l, body string
-		l, data, _ = strings.Cut(data, "\n")
-		f := strings.Fields(l)
-		if len(f) == 2 && f[1] == "missing" {
+	for i, tree := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n\n") {
+		dir, locked := "", false
+		for _, l := range strings.Split(tree, "\n") {
+			switch key, value, _ := strings.Cut(l, " "); key {
+			case "worktree":
+				dir = filepath.Clean(filepath.FromSlash(value))
+			case "HEAD":
+				add(value, "the last commit in "+dir)
+			case "locked":
+				locked = true
+			}
+		}
+		if dir == "" {
 			continue
 		}
-		// "<blob> blob <size>", or what became of a link: "dangling <size>".
-		n := -1
-		if len(f) == 2 || len(f) == 3 {
-			if size, err := strconv.Atoi(f[len(f)-1]); err == nil {
-				n = size
+		// Git names a submodule's main checkout by its git directory.
+		if st, err := os.Stat(filepath.Join(dir, "HEAD")); i == 0 && err == nil && !st.IsDir() {
+			if main := mainCheckout(dir); main != "" {
+				dir = main
 			}
 		}
-		if n < 0 || n >= len(data) {
-			return nil, fmt.Errorf("git cat-file --batch: %q", l)
-		}
-		body, data = data[:n], data[n+1:]
-		if len(f) == 3 && f[1] == "blob" {
-			for _, from := range where[c] {
-				found(body, from)
-			}
+		if _, err := os.Stat(dir); err == nil {
+			dirs = append(dirs, dir)
+		} else if !locked {
+			gone = append(gone, dir)
 		}
 	}
-	return out, nil
+	return dirs, gone, nil
+}
+
+// atTop calls found with the content that name has at the top of each of
+// commits, and returns those where it can't be read.
+func atTop(repoRoot, name string, commits []string, found func(commit, body string)) (lost []string) {
+	env, asked := OwnEnv(), false
+	for len(commits) > 0 {
+		data, err := pipeGitEnv(repoRoot, env, strings.NewReader(strings.Join(commits, ":"+name+"\n")+":"+name+"\n"), "cat-file", "--batch", "--follow-symlinks")
+		n := 0
+		for ; n < len(commits); n++ {
+			l, rest, _ := strings.Cut(data, "\n")
+			f := strings.Fields(l)
+			if len(f) == 2 && f[1] == "missing" {
+				if data = rest; asked && !lacks(repoRoot, commits[n], name) {
+					lost = append(lost, commits[n])
+				}
+				continue
+			}
+			// "<blob> blob <size>", or what became of a link: "dangling <size>".
+			size := -1
+			if len(f) == 2 || len(f) == 3 {
+				if s, err := strconv.Atoi(f[len(f)-1]); err == nil {
+					size = s
+				}
+			}
+			if size < 0 || size >= len(rest) {
+				break
+			}
+			if data = rest[size+1:]; len(f) == 3 && f[1] == "blob" {
+				found(commits[n], rest[:size])
+			}
+		}
+		if n == len(commits) {
+			break
+		}
+		// Git stopped at this one. In a clone that leaves files to its server,
+		// the others may be here: go on without asking it for each.
+		lost, commits = append(lost, commits[n]), commits[n+1:]
+		if env = append(env, "GIT_NO_LAZY_FETCH=1"); err == nil {
+			return append(lost, commits...)
+		}
+		asked = true
+	}
+	return lost
+}
+
+// lacks says whether commit surely has no file name at its top.
+func lacks(repoRoot, commit, name string) bool {
+	out, err := outputGitEnv(repoRoot, OwnEnv(), "ls-tree", "--full-tree", commit, "--", name)
+	return err == nil && out == ""
 }

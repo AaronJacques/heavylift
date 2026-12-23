@@ -153,7 +153,7 @@ func (p *ymlParser) top(data []byte) (*yaml.Node, error) {
 		if err == nil && len(more.Content) > 0 {
 			stray = excludeKey(more.Content[0], "", 0)
 		}
-		if stray != nil || err != nil && mentionsExclude.Match(data) {
+		if stray != nil || err != nil && mentionsExclude(data) {
 			return nil, p.errf(stray, "exclude", "Takt reads the first document only, up to ---, so the files named after it would be sent; put exclude there")
 		}
 		if err != nil {

@@ -512,6 +512,9 @@ func projectChecks(dir string) (project string, out []check) {
 	if len(pre.Back) > 0 {
 		out = append(out, mk("exclude", checkWarning, coord.TakenBack(pre.Back), ""))
 	}
+	for _, w := range pre.Unread {
+		out = append(out, mk("exclude", checkWarning, w, ""))
+	}
 	for _, p := range pre.Unused {
 		out = append(out, mk("exclude", checkWarning, coord.UnusedExclude(p), ""))
 	}

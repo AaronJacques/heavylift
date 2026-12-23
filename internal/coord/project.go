@@ -277,6 +277,7 @@ type Preview struct {
 	Kept    []string // the files that stay here
 	Back    []string // those that go, though a list elsewhere keeps them
 	Unused  []string // the patterns that match no file
+	Unread  []string // the lists elsewhere that can't be read, a sentence each
 }
 
 // PreviewExclude is what a job from repoRoot would do about takt.yml's
@@ -284,13 +285,14 @@ type Preview struct {
 // nothing sent, or the error that stops it.
 func PreviewExclude(repoRoot string, cfg *config.Config, spec *model.Container) (Preview, error) {
 	// Most projects have no list: don't read all their files to say so.
-	any, err := new(config.Lists).Any(repoRoot)
+	var lists config.Lists
+	any, err := lists.Any(repoRoot)
 	if err != nil {
 		return Preview{}, err
 	}
 	subs, err := gitship.Submodules(repoRoot)
 	if err == nil && !any && len(subs) == 0 && (cfg == nil || len(cfg.With) == 0) {
-		return Preview{}, nil
+		return Preview{Unread: lists.Warnings}, nil
 	}
 	ships, err := takeSnapshots(repoRoot, cfg, &model.Job{WorkDir: repoRoot})
 	if err == nil {
@@ -299,7 +301,7 @@ func PreviewExclude(repoRoot string, cfg *config.Config, spec *model.Container) 
 	if err != nil {
 		return Preview{}, err
 	}
-	return Preview{Applies: ships.filtered(), Kept: ships.kept, Back: ships.back, Unused: ships.unused()}, nil
+	return Preview{Applies: ships.filtered(), Kept: ships.kept, Back: ships.back, Unused: ships.unused(), Unread: ships.lists.Warnings}, nil
 }
 
 // filtered says whether exclude applies to any of them.
@@ -323,6 +325,9 @@ func (s *shipments) unused() []string {
 // notes are what the submitter should know of exclude before anything is sent.
 func (s *shipments) notes() []string {
 	var out []string
+	for _, w := range s.lists.Warnings {
+		out = append(out, "warning: "+w)
+	}
 	for _, p := range s.unused() {
 		out = append(out, "warning: "+UnusedExclude(p))
 	}

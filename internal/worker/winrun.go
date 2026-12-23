@@ -102,6 +102,9 @@ func shipWindowsRun(repoRoot string, req *ExecRequest) error {
 	if err := lists.Check(); err != nil {
 		return err
 	}
+	for _, w := range lists.Warnings {
+		fmt.Fprintln(os.Stderr, "takt worker windows-run: warning:", w)
+	}
 	for _, p := range ex.Unused(snap.Used) {
 		fmt.Fprintf(os.Stderr, "takt worker windows-run: warning: exclude %s matches no file, so nothing is left out for it: check its spelling\n", p)
 	}
