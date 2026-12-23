@@ -124,16 +124,19 @@ exclude:
   - "*.p12"              # quote a pattern that starts with * or !
 ```
 
-Patterns read as in `.gitignore`, from the repository's top. Upper and lower case are the same on every system. What counts is the path, so new, edited and uncommitted files stay behind too. `takt doctor` in the project lists what stays, before anything is sent, and `takt run` says how many files do.
+Patterns read as in `.gitignore`, from the repository's top. An entry that is a file's name also matches that file as it is, `app/[env]/keys.json` for example. Upper and lower case are the same on every system, umlauts included. Write `?` for a backslash, or for a `!` at the start of a name. What counts is the path, so new, edited and uncommitted files stay behind too. `takt doctor` in the project lists what stays, before anything is sent, and `takt run` says how many files do.
 
 With a list, a job gets the working tree as a single commit, because old commits could still hold the files. `git status`, `git ls-files` and `git describe --always` work in the job. There is no `origin/main`, no tag and no earlier commit: pass a version, or the list of changed files, with `--env`.
 
 | Case | What Takt does |
 | :--- | :--- |
-| A list it can't read or apply | Sends nothing, and the job doesn't start. That includes `../` paths, `exclude` under a job, in `takt.toml` or in a `takt.yml` below the top, and a misspelled `excludes`. |
-| A pattern that matches no file | Warns, in `takt run`, the MCP result, the job's log and `takt doctor`. The job runs, as a file can be missing on some branches. |
-| A copy of an excluded file under another name | Sends nothing and names both files. A copy that was edited, or a build output with the content in it, isn't recognized: list it too. |
-| Submodules | The list of the repository around them holds (`vendor/lib/keys/`), and so does their own. |
+| A list it can't read or apply | Sends nothing, and the job doesn't start. That includes `../` paths, `exclude` under a job, in `takt.toml`, `takt.yaml` or `.takt.yml`, after a `---`, merged in with `<<` or in a `takt.yml` below the top, and a misspelled `excludes`. |
+| A list that can't be what was meant | Sends nothing: a list of `!` entries only, an entry without a match that has a space or comma in it (`prod.json, config/prod/`), or a list that matches no file at all. When each of its patterns names a file of another branch or an earlier commit, the list only warns. |
+| One pattern of several that matches no file | Warns, in `takt run`, the MCP result, the job's log and `takt doctor`. The job runs, as a file can be missing on some branches. |
+| A list in another branch or worktree of the clone names a file that would be sent | Sends nothing, and names the pattern and where it is. See [Other branches](#other-branches). |
+| A copy of an excluded file under another name | Sends nothing and names both files, also when the copy is of an older version. Three kinds aren't recognized: a copy that was edited, a build output with the content in it, and a copy of a file that was deleted from another folder in an earlier commit. List them too; `"*.bak"` and `"*.orig"` are worth an entry. |
+| Submodules | The list of the repository around them holds (`vendor/lib/keys/`), and so does their own, in a linked worktree of the submodule too. If the repository around it can't be found, nothing is sent. |
+| `artifacts` | A file the list names is never written back over yours. The job's log or `takt run` says which were left out. |
 | `with` repositories | Each one's own `takt.yml` holds. |
 | `--here`, or no coordinator to reach | The job runs in your checkout, where the files are. |
 
@@ -144,13 +147,31 @@ exclude: prod.json
 prepare: '[ -e prod.json ] || echo "{}" > prod.json'
 ```
 
-`prepare` doesn't run in Windows jobs, so put that line in their own script. Never list such a file under `artifacts`: the stand-in would come back over the real one. A job that needs the real content gets it as a [secret](#secrets) with `from_file`.
+`prepare` doesn't run in Windows jobs, so put that line in their own script. An artifact folder may have the stand-in in it: Takt leaves it out as it writes the others back. A job that needs the real content gets it as a [secret](#secrets) with `from_file`.
+
+### Other branches
+
+Before it sends anything, Takt reads `takt.yml` in every branch of the clone, every branch of its remotes as last fetched, and every worktree, uncommitted changes included. If one of their lists names a file that would go along from here, by the files of this branch or by the history a job without a list gets, nothing is sent. A branch from before the list, or with a shorter one, is stopped this way before the coordinator ever saw a list. The same holds for `with` repositories and submodules.
+
+Bring the entry into the branch, by hand or by merging the branch that has it. When a job really is meant to get a file from now on, the project's owner says so in the list, where everyone sees it in the diff:
+
+```yaml
+exclude:
+  - prod.json
+  - "!config/prod/"      # was excluded, and other branches still list it
+```
+
+There is no option or variable for it. To end `exclude` altogether, remove it from every branch and worktree, run `git fetch --prune`, and delete the file that the coordinator's refusal names. A `takt.yml` elsewhere whose `exclude` can't be read stops jobs too: correct it there, or delete that branch or worktree.
+
+### Start using it
 
 `exclude` protects from the first job sent with it. Bring it in this order:
 
 1. Update Takt on the coordinator, the workers and every machine that submits jobs, then restart running agents. An older Takt ignores the key with a warning and sends everything.
 2. Add `exclude`, check it with `takt doctor`, then run `takt run -- true` once.
-3. From then on the coordinator refuses a snapshot of that clone without a list, from a branch that lacks `exclude` or an older Takt. Another clone, a colleague's for example, is protected once it has sent its own first job with the list.
+3. From then on the coordinator refuses a snapshot of that clone without a list, from a branch that lacks `exclude` or an older Takt.
+
+Another clone, a colleague's for example, knows the list once it has fetched a branch with it. A clone that never fetched one sends everything.
 
 If the project was sent before, see [Files you already sent](/secrets/#files-you-already-sent).
 
