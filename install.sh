@@ -41,8 +41,9 @@
 # TAKT_INSTALL_DIR), on Linux too, with no package and so no updates;
 # TAKT_VERSION picks its version; TAKT_PKGS_URL is another package
 # repository, signed by the same key; TAKT_OS_RELEASE reads another
-# os-release file. A coordinator's join line runs this script with
-# TAKT_NO_NEXT=1, as it joins the machine itself.
+# os-release file; TAKT_BREW is where to look for a Homebrew that isn't on
+# the PATH. A coordinator's join line runs this script with TAKT_NO_NEXT=1,
+# as it joins the machine itself.
 #
 # Everything runs from main, called on the last line: a download cut short
 # defines nothing it runs, and any step that fails stops the installer with
@@ -478,9 +479,9 @@ need_root() {
 # doesn't know it, as over ssh, which skips the login profile.
 find_brew() {
   command -v brew >/dev/null 2>&1 && return 0
-  for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+  for b in ${TAKT_BREW:-/opt/homebrew/bin/brew /usr/local/bin/brew}; do
     if [ -x "$b" ]; then
-      PATH="$(dirname "$b"):$PATH"
+      PATH="${b%/*}:$PATH"
       export PATH
       return 0
     fi

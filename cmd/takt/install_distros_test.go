@@ -351,7 +351,7 @@ func TestInstallScriptOnAMac(t *testing.T) {
 	// An empty folder stands in for /usr/local/bin, whose takt on this
 	// machine (an archive install, say) would change the run.
 	dir := filepath.Join(t.TempDir(), "bin")
-	env = append(env, "TAKT_INSTALL_DIR="+dir)
+	env = append(env, "TAKT_INSTALL_DIR="+dir, "TAKT_BREW="+filepath.Join(dir, "brew"))
 	out, ok := runInstall(t, env, "--dry-run")
 	if !ok || !strings.Contains(out, "Installing Takt on macOS, with Homebrew") || !strings.Contains(out, "+ brew install crmne/tap/takt") {
 		t.Errorf("brew: ok=%v\n%s", ok, out)
@@ -373,6 +373,29 @@ func TestInstallScriptOnAMac(t *testing.T) {
 	script, err := os.ReadFile("../../install.sh")
 	if err != nil || !strings.Contains(string(script), "\nINSTALL_DIR=\"${TAKT_INSTALL_DIR:-/usr/local/bin}\"\n") {
 		t.Errorf("the archive's folder isn't /usr/local/bin by default: %v", err)
+	}
+}
+
+// Homebrew that isn't on the PATH, as over ssh, is found where it installs
+// itself, and put on the PATH for the commands that follow.
+func TestInstallScriptFindsHomebrewOffThePath(t *testing.T) {
+	env, log := fakeSystem(t, "", "Darwin", "arm64")
+	bin := strings.TrimPrefix(env[0], "PATH=")
+	brew := filepath.Join(t.TempDir(), "brew")
+	if err := os.Rename(filepath.Join(bin, "brew"), brew); err != nil {
+		t.Fatal(err)
+	}
+	env = append(env, "TAKT_INSTALL_DIR="+filepath.Join(t.TempDir(), "bin"), "TAKT_BREW="+filepath.Join(t.TempDir(), "brew")+" "+brew)
+	out, ok := runInstall(t, env, "--dry-run")
+	if !ok || !strings.Contains(out, "Installing Takt on macOS, with Homebrew") || !strings.Contains(out, "+ brew install crmne/tap/takt") {
+		t.Errorf("ok=%v\n%s", ok, out)
+	}
+	if ran := calls(t, log); ran != "" {
+		t.Errorf("a dry run ran %q", ran)
+	}
+	script, err := os.ReadFile("../../install.sh")
+	if err != nil || !strings.Contains(string(script), "${TAKT_BREW:-/opt/homebrew/bin/brew /usr/local/bin/brew}") {
+		t.Errorf("Homebrew's own folders aren't where it looks by default: %v", err)
 	}
 }
 
