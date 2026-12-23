@@ -1213,3 +1213,45 @@ func TestDamagedEntryIsMadeAnew(t *testing.T) {
 		}
 	})
 }
+
+// Files that came and were checked wait for the rest of their pack with the
+// time every stored file has, which is long ago: a cleanup must not take
+// them for old.
+func TestLeftoversKnowWhatJustCame(t *testing.T) {
+	s := Open(t.TempDir())
+	seen := 0
+	s.flush = func(string) error {
+		for _, l := range leftovers(t, s) {
+			seen++
+			if age := time.Since(l.Changed); age > time.Minute {
+				t.Errorf("%s came %v ago", filepath.Base(l.path), age)
+			}
+		}
+		return nil
+	}
+	store(t, s, "d", photos)
+	if seen != 2 {
+		t.Errorf("looked at %d files, want 2", seen)
+	}
+}
+
+// A computer that stops while it writes a list leaves the new one behind.
+func TestLeftoversHoldListsCutOff(t *testing.T) {
+	s := Open(t.TempDir())
+	store(t, s, "d", photos)
+	if err := s.SetPins("one", []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	before := contents(t, s.dir)
+	write(t, s.dir, map[string]string{"sets/.new-1": "cut", "used/.new-2": "off", ".new-3": "list"})
+	left := leftovers(t, s)
+	if len(left) != 3 {
+		t.Errorf("left over: %+v", left)
+	}
+	if n, err := s.RemoveLeftovers(left); err != nil || n != 10 {
+		t.Errorf("%d bytes went: %v", n, err)
+	}
+	if after := contents(t, s.dir); !same(after, before) {
+		t.Errorf("then the store holds %q, want %q", after, before)
+	}
+}

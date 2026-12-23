@@ -45,10 +45,17 @@ type Store struct {
 	now func() time.Time
 	// clone and link put the file at src at dst as well; tests replace them.
 	clone, link func(src, dst string) error
+	// How files get safe from a power cut: write hands a small one to the
+	// drive, flush then has the drive keep all of them, sync does both for a
+	// large one. Tests look at when.
+	write, sync func(*os.File) error
+	flush       func(name string) error
 }
 
 // Open is the store in dir, which is made when something is put there.
-func Open(dir string) *Store { return &Store{dir: dir, now: time.Now, clone: clone, link: os.Link} }
+func Open(dir string) *Store {
+	return &Store{dir: dir, now: time.Now, clone: clone, link: os.Link, write: writeThrough, sync: (*os.File).Sync, flush: flushDisk}
+}
 
 var (
 	// ErrInUse: a job uses the set, or did a moment ago.
@@ -188,23 +195,23 @@ func (s *Store) Put(r io.Reader) (PutResult, error) {
 		slots <- true
 		wg.Go(func() {
 			defer func() { <-slots }()
-			if err := writeOut(f, writeThrough); err != nil {
+			if err := writeOut(f, s.write); err != nil {
 				failed.CompareAndSwap(nil, &err)
 			}
 		})
 		return nil
 	})
 	wg.Wait()
+	if failed.Load() == nil && len(names) > 0 {
+		if err := s.flush(names[0]); err != nil {
+			failed.Store(&err)
+		}
+	}
 	if failed.Load() != nil {
 		for _, name := range names {
-			_ = os.Remove(name)
+			_ = removeFile(name)
 		}
 		return res, *failed.Load()
-	}
-	if len(names) > 0 {
-		if flushed := flushDisk(names[0]); flushed != nil {
-			return res, flushed
-		}
 	}
 	for i, p := range written {
 		if placed := s.give(names[i], p); placed != nil {
@@ -330,7 +337,7 @@ func (s *Store) putPiece(p piece, content io.Reader) (got int64, whole bool, err
 		_ = os.Remove(f.Name())
 		return got, false, err
 	}
-	if err := writeOut(f, (*os.File).Sync); err != nil {
+	if err := writeOut(f, s.sync); err != nil {
 		return got, false, err
 	}
 	if err := s.give(f.Name(), p); err != nil {
@@ -887,8 +894,8 @@ func (s *Store) Uses(id string) map[string]int64 {
 }
 
 // Leftover is something in the store no set needs: a file sent for a set
-// that was never committed, part of one, or what is left of a set whose
-// entry is gone.
+// that was never committed, part of one, what is left of a set whose entry
+// is gone, or a list that was cut off as it was written.
 type Leftover struct {
 	Bytes   int64
 	Changed time.Time
@@ -908,8 +915,7 @@ func (s *Store) Leftovers() ([]Leftover, error) {
 				return nil
 			}
 			if info, err := d.Info(); err == nil {
-				// Its own time is the fixed one: when it came is in its ctime.
-				out = append(out, Leftover{Bytes: info.Size(), Changed: time.Unix(0, stampOf(info).ctime), path: p})
+				out = append(out, Leftover{Bytes: info.Size(), Changed: changed(info), path: p})
 			}
 			return nil
 		})
@@ -922,7 +928,18 @@ func (s *Store) Leftovers() ([]Leftover, error) {
 			}
 		}
 		if info, err := e.Info(); err == nil {
-			out = append(out, Leftover{Bytes: info.Size(), Changed: info.ModTime(), Part: true, path: filepath.Join(s.dir, "incoming", e.Name())})
+			out = append(out, Leftover{Bytes: info.Size(), Changed: changed(info), Part: true, path: filepath.Join(s.dir, "incoming", e.Name())})
+		}
+	}
+	for _, dir := range []string{"", "sets", "used"} { // where replaceFile was stopped
+		entries, _ := os.ReadDir(filepath.Join(s.dir, dir))
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), newFile) {
+				continue
+			}
+			if info, err := e.Info(); err == nil {
+				out = append(out, Leftover{Bytes: info.Size(), Changed: changed(info), path: filepath.Join(s.dir, dir, e.Name())})
+			}
 		}
 	}
 	rest := map[string]time.Time{} // of sets without an entry, by ID: when it last changed
@@ -941,10 +958,16 @@ func (s *Store) Leftovers() ([]Leftover, error) {
 			}
 		}
 	}
-	for id, changed := range rest {
-		out = append(out, Leftover{Bytes: gone[id], Changed: changed, set: id})
+	for id, last := range rest {
+		out = append(out, Leftover{Bytes: gone[id], Changed: last, set: id})
 	}
 	return out, doubt
+}
+
+// changed is when a file in the store last changed. A checked one has the
+// one fixed time from then on, so when it came is in its ctime.
+func changed(info fs.FileInfo) time.Time {
+	return time.Unix(0, max(info.ModTime().UnixNano(), stampOf(info).ctime))
 }
 
 // RemoveLeftovers removes those of left that are still no set's, and says
@@ -990,6 +1013,8 @@ func (s *Store) RemoveLeftovers(left []Leftover) (int64, error) {
 			} else {
 				err = removeFile(l.path)
 			}
+		case !validSHA(name):
+			err = removeFile(l.path)
 		case doubt != nil:
 			failed = doubt
 			continue

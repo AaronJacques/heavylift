@@ -280,12 +280,15 @@ func writeIndex(file string, known []indexed, entries []entry) error {
 	return replaceFile(file, []byte(b.String()))
 }
 
+// newFile starts the names of files replaceFile is still writing.
+const newFile = ".new-"
+
 // replaceFile writes a file whole or not at all.
 func replaceFile(file string, content []byte) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(file), ".new-*")
+	f, err := os.CreateTemp(filepath.Dir(file), newFile+"*")
 	if err != nil {
 		return err
 	}
