@@ -28,6 +28,8 @@ Takt never wakes a [fallback machine](/add-machines/#a-laptop-you-work-on) for w
 
 Packets don't cross routers, so another awake machine on the same network sends them. A machine that doesn't come back after 3 tries is marked **won't wake**, and jobs only it can run wait until it connects again. Wake-on-LAN on laptops that use Modern Standby isn't verified yet.
 
+A [coordinator-only Mac](/add-machines/#a-mac-that-only-coordinates) sends the packets itself, to its own network, so put it on the network of the machines it wakes. A laptop that is only on the tailnet can then submit a job from anywhere, and the coordinator wakes the PC at home for it.
+
 ### What setup changes
 
 Installing Takt for the whole machine makes auto-sleep possible on a worker, and leaves it off until you turn it on. The plan the installer shows before asking for a password says so.

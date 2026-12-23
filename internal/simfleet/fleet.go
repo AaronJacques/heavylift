@@ -22,6 +22,7 @@ import (
 
 	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/paths"
 )
 
 // Config is where a fleet lives and what it runs.
@@ -29,6 +30,9 @@ type Config struct {
 	Dir       string // its folder: everything it writes is in here
 	Takt, Sim string // cmd/takt and cmd/takt-sim, both built with the taktsim tag (see Build)
 	Web       string // where the dashboard is served, "" for nowhere
+	// CoordinatorOnly has the coordinator's computer be one that was set up
+	// with takt setup --coordinator-only.
+	CoordinatorOnly bool
 }
 
 // Fleet is a running fleet.
@@ -103,6 +107,11 @@ func Run(ctx context.Context, cfg Config, machines ...Machine) (f *Fleet, err er
 	}
 	if err = writeDisk(f.coord.dir, disk(300, 500)); err != nil {
 		return f, err
+	}
+	if cfg.CoordinatorOnly {
+		if err = writeRole(f.coord.dir); err != nil {
+			return f, err
+		}
 	}
 	if err = f.startCoordinator(ctx); err != nil {
 		return f, err
@@ -328,9 +337,24 @@ func environ(dir string) []string {
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 	}
 	if filepath.Base(filepath.Dir(dir)) != "m" { // the coordinator's computer
+		if _, err := os.Stat(roleFile(dir)); err == nil {
+			env = append(env, "TAKT_SYSTEM_MARKER="+roleFile(dir)) // the last one counts
+		}
 		return append(env, "TAKT_STATE_DIR="+filepath.Join(dir, "state"), "TAKT_CACHE_DIR="+filepath.Join(dir, "cache"))
 	}
 	return append(env, "TAKT_WORKER_BIN="+filepath.Join(bin, "takt"), "TAKT_LINUX_NATIVE=1")
+}
+
+// roleFile is a coordinator-only computer's system.json.
+func roleFile(dir string) string { return filepath.Join(dir, "system.json") }
+
+func writeRole(dir string) error {
+	data, err := json.Marshal(paths.System{Account: "takt", Home: filepath.Join(dir, "home"), State: filepath.Join(dir, "state"),
+		Cache: filepath.Join(dir, "cache"), Bin: filepath.Join(dir, "bin"), Role: paths.RoleCoordinator})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(roleFile(dir), data, 0o600)
 }
 
 // computerDir is the folder of a machine of the fleet in dir, or of the
@@ -417,7 +441,11 @@ func (f *Fleet) startCoordinator(ctx context.Context) error {
 	if addr == "" {
 		addr = "127.0.0.1:0"
 	}
-	cmd := f.CLI("", "serve", "--link", addr, "--web", f.cfg.Web)
+	args := []string{"serve", "--link", addr, "--web", f.cfg.Web}
+	if f.cfg.CoordinatorOnly {
+		args = append(args, "--link-peers", "local")
+	}
+	cmd := f.CLI("", args...)
 	cmd.Env = append(cmd.Env, "TAKT_LINK_HOSTS=127.0.0.1", "TAKT_NO_ADVERTISE=1", "TAKT_SIM_WAKE="+f.sink.Addr())
 	if err := f.coord.start(cmd); err != nil {
 		return err

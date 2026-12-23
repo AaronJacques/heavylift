@@ -46,15 +46,22 @@ func programs(t testing.TB) (takt, sim string) {
 // the test. Fleets are heavy: run such tests one after another.
 func Start(t testing.TB, machines ...Machine) *Fleet {
 	t.Helper()
+	return start(t, Config{}, machines...)
+}
+
+// start is Start with cfg, whose folder and programs it fills in.
+func start(t testing.TB, cfg Config, machines ...Machine) *Fleet {
+	t.Helper()
 	if err := untried(); err != nil { // before it builds anything
 		t.Skip(err)
 	}
-	takt, sim := programs(t)
+	cfg.Takt, cfg.Sim = programs(t)
 	dir, err := os.MkdirTemp("", "sim") // t.TempDir's names are too long for a socket
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := Run(context.Background(), Config{Dir: dir, Takt: takt, Sim: sim}, machines...)
+	cfg.Dir = dir
+	f, err := Run(context.Background(), cfg, machines...)
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		t.Fatal(err)
