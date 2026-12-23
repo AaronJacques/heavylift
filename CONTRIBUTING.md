@@ -11,6 +11,10 @@ The tests never see your home folder. `script/check` gives them an empty one
 and fails when they leave something in it: a package whose tests write to the
 home folder calls `testhome.Use` in its `TestMain` (`internal/testhome`).
 
+It ends with how many tests were skipped on your computer and why. They don't
+make it fail, but nothing checked what they test: Docker, systemd, Windows and
+real hardware each need a computer that has them.
+
 Run the check through Takt when Takt is running: `takt run --here -- script/check`.
 
 ## Try it on a simulated fleet

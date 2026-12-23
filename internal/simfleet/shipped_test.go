@@ -70,22 +70,49 @@ func TestShippedBuildHasNoSimulation(t *testing.T) {
 }
 
 // A fleet's programs are built while its tests run, so Go's test cache
-// doesn't see them change: script/check has to run every test each time.
+// doesn't see them change: script/check has to run every test each time. A
+// run it narrows with -run has to find tests, as go test is content without.
 func TestCheckRunsEveryTestEachTime(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "script", "check"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs := 0
+	runs, narrowed := 0, 0
 	for l := range strings.Lines(string(raw)) {
 		if strings.Contains(l, "go test ") && !strings.HasPrefix(l, "#") {
 			runs++
 			if !strings.Contains(l, "go test -count=1 ") {
 				t.Errorf("script/check may show an old result: %s", l)
 			}
+			_, args, _ := strings.Cut(l, "go test ")
+			tags, pattern, pkgs := "", "", []string(nil)
+			for f := strings.Fields(args); len(f) > 0; f = f[1:] {
+				switch {
+				case f[0] == "-tags":
+					f = f[1:]
+					tags = f[0]
+				case f[0] == "-run":
+					f = f[1:]
+					pattern = strings.Trim(f[0], "'")
+				case strings.HasPrefix(f[0], "./"):
+					pkgs = append(pkgs, "../../"+f[0])
+				}
+			}
+			if pattern == "" {
+				continue
+			}
+			narrowed++
+			for _, pkg := range pkgs {
+				if found := goTool(t, nil, "test", "-tags", tags, "-list", pattern, pkg); !strings.HasPrefix(found, "Test") {
+					t.Errorf("script/check runs no test of %s: none matches %s", pkg, pattern)
+				}
+			}
 		}
 	}
 	if runs == 0 {
 		t.Error("script/check runs no tests")
+	}
+	if narrowed == 0 {
+		t.Error("script/check no longer runs the tests that need the taktsim tag")
 	}
 }

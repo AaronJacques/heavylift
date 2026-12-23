@@ -21,16 +21,23 @@ echo "vet with the taktsim tag"
 CGO_ENABLED=0 go vet -tags taktsim ./...
 
 # The tests get an empty home and leave it empty: a package whose tests write
-# to one gives them their own (internal/testhome), never a person's.
+# to one gives them their own (internal/testhome), never a person's. A go that
+# is a shim (mise, asdf) finds no Go without the person's home: from here on
+# it is the one the shim stands for.
+PATH=$(go env GOROOT)/bin:$PATH
 GOCACHE=$(go env GOCACHE) GOMODCACHE=$(go env GOMODCACHE) GOPATH=$(go env GOPATH) GOENV=$(go env GOENV)
-export GOCACHE GOMODCACHE GOPATH GOENV
+export PATH GOCACHE GOMODCACHE GOPATH GOENV
 home=$(mktemp -d "${TMPDIR:-/tmp}/takt-check.XXXXXX")
 trap 'rm -rf "$home"' EXIT
 
 # -count=1: some tests build takt and run it, which Go's test cache doesn't
 # know. It showed an old pass for a coordinator broken since.
-HOME=$home go test -count=1 ./...
-HOME=$home go test -count=1 -tags taktsim -run '^TestSim' ./internal/power ./internal/paths
+# internal/testreport shows the results and which tests were skipped; the
+# first run that fails still ends the check (pipefail).
+{
+  HOME=$home go test -count=1 -json ./...
+  HOME=$home go test -count=1 -json -tags taktsim -run '^TestSim' ./internal/power ./internal/paths
+} | go run ./internal/testreport
 
 left=$(find "$home" -mindepth 1 \( -name go -o -name go-build \) -prune -o \( ! -type d -o -empty \) -print)
 if [ -n "$left" ]; then
