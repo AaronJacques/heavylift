@@ -305,6 +305,20 @@ func TestAnExcludedFilesPastUnderAnotherNameStopsTheSnapshot(t *testing.T) {
 	git("add", "-A")
 	git("commit", "-qm", "after")
 	stops(dir, "old.json")
+
+	// What only a side branch had, and its merge threw away.
+	dir, git, put = excludeRepo(t, map[string]string{"prod.json": "secret\n"})
+	main = git("symbolic-ref", "--short", "HEAD")
+	git("checkout", "-qb", "side")
+	put("prod.json", "secret side\n")
+	git("commit", "-qam", "side")
+	git("checkout", "-q", main)
+	put("a.txt", "a")
+	git("add", "-A")
+	git("commit", "-qm", "main")
+	git("merge", "-q", "-s", "ours", "-m", "merge", "side")
+	put("prod.json.bak", "secret side\n")
+	stops(dir, "prod.json.bak")
 }
 
 // A person's git may check signatures in git log and git show, and say what
