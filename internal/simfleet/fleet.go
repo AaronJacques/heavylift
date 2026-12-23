@@ -1,0 +1,732 @@
+//go:build !windows
+
+package simfleet
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"takt.now/takt/internal/link"
+	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/paths"
+)
+
+// Config is where a fleet lives and what it runs.
+type Config struct {
+	Dir       string // its folder: everything it writes is in here
+	Takt, Sim string // cmd/takt and cmd/takt-sim, both built with the taktsim tag (see Build)
+	Web       string // where the dashboard is served, "" for nowhere
+}
+
+// Fleet is a running fleet.
+type Fleet struct {
+	cfg   Config
+	sink  *Sink
+	coord *node
+	nodes map[string]*node // the machines, by name
+	order []string
+
+	linkAddr string // the coordinator's, the same after a restart
+
+	guard    *exec.Cmd
+	guardPin io.Closer // the guard ends the fleet once this closes
+	once     sync.Once
+	closeErr error
+}
+
+// node is a computer of the fleet: a machine, or the coordinator's.
+type node struct {
+	dir   string // bin, home, tmp and its log
+	proxy *Proxy // a machine's network
+	mac   string
+
+	mu    sync.Mutex
+	cmd   *exec.Cmd // its worker, or the coordinator
+	ended chan struct{}
+	state string // on, asleep or off
+}
+
+const (
+	on     = "on"
+	asleep = "asleep"
+	off    = "off"
+
+	// marker names a folder as a fleet's, which it may empty.
+	marker = "simulated-fleet"
+	// startWait is how long a coordinator or a worker gets to come up on a
+	// busy computer.
+	startWait = 60 * time.Second
+	// maxSocketPath is the shortest limit an OS sets on a socket's path.
+	maxSocketPath = 103
+)
+
+var machineName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
+
+// Run starts a fleet and returns once every machine is online. Close ends it.
+func Run(ctx context.Context, cfg Config, machines ...Machine) (f *Fleet, err error) {
+	if runtime.GOOS != "darwin" && os.Getenv("TAKT_SIMFLEET") != "on" {
+		return nil, ErrUntried
+	}
+	if cfg.Dir, err = prepareDir(cfg.Dir); err != nil {
+		return nil, err
+	}
+	f = &Fleet{cfg: cfg, nodes: map[string]*node{}, coord: &node{dir: filepath.Join(cfg.Dir, "c"), state: off}}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, f.Close())
+			f = nil
+		}
+	}()
+	if f.sink, err = NewSink(f.woken); err != nil {
+		return f, err
+	}
+	if err = f.startGuard(); err != nil {
+		return f, err
+	}
+	if err = f.furnish(f.coord.dir); err != nil {
+		return f, err
+	}
+	if err = f.startCoordinator(ctx); err != nil {
+		return f, err
+	}
+	for _, m := range machines {
+		if err = f.join(ctx, m); err != nil {
+			return f, fmt.Errorf("%s: %w", m.Name, err)
+		}
+	}
+	return f, nil
+}
+
+// ErrUntried is Run's answer where no fleet has run yet.
+var ErrUntried = errors.New("a simulated fleet has only been run on macOS so far; TAKT_SIMFLEET=on tries it here")
+
+// prepareDir makes dir an empty folder for a fleet, and returns its real
+// path. It empties only a folder a fleet left behind.
+func prepareDir(dir string) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	if dir, err = filepath.Abs(dir); err != nil {
+		return "", err
+	}
+	if sock := filepath.Join(dir, "c", "state", "coord.sock"); len(sock) > maxSocketPath {
+		return "", fmt.Errorf("%s is too long a path for the coordinator's socket: use a folder at most %d bytes long", dir, maxSocketPath-len("/c/state/coord.sock"))
+	}
+	// The runner looks at the real disk, whatever the simulated one says.
+	if free, size, ok := paths.DiskSpace(dir); ok && free*100 < size*paths.MinFreePercent {
+		return "", fmt.Errorf("the disk of %s has less than %d%% free: Takt starts no job on it, simulated or not", dir, paths.MinFreePercent)
+	}
+	if err := removeFleet(dir); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, os.WriteFile(filepath.Join(dir, marker), nil, 0o600)
+}
+
+// removeFleet removes the folder of a fleet that has ended. An empty folder
+// goes too; one with anything else in it stays, and is an error.
+func removeFleet(dir string) error {
+	left, err := os.ReadDir(dir)
+	if os.IsNotExist(err) || err == nil && len(left) == 0 {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(dir, marker)); err != nil {
+		return fmt.Errorf("%s isn't empty, and no simulated fleet made it", dir)
+	}
+	for _, bin := range fleetBins(dir) {
+		if pids, err := machineProcs(bin); err != nil || len(pids) > 0 {
+			return fmt.Errorf("the fleet in %s still runs (processes %v): end it first %w", dir, pids, errors.Join(err))
+		}
+	}
+	return os.RemoveAll(dir)
+}
+
+// fleetBins are the program folders of the fleet in dir, one a computer.
+func fleetBins(dir string) []string {
+	machines, _ := filepath.Glob(filepath.Join(dir, "m", "*", "bin"))
+	return append(machines, filepath.Join(dir, "c", "bin"))
+}
+
+// EndProcesses ends every process of the fleet in dir, whoever started it.
+func EndProcesses(dir string) error {
+	var errs []error
+	for _, bin := range fleetBins(dir) {
+		if err := powerCut(bin); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Guard ends the fleet in dir once in closes: when the process that runs the
+// fleet is gone, however it went.
+func Guard(dir string, in io.Reader) error {
+	_, _ = io.Copy(io.Discard, in)
+	return EndProcesses(dir)
+}
+
+func (f *Fleet) startGuard() error {
+	cmd := exec.Command(f.cfg.Sim, "guard", f.cfg.Dir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // a Ctrl-C isn't for it
+	pin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	f.guard, f.guardPin = cmd, pin
+	return nil
+}
+
+// furnish gives a computer its folders and its own copies of the programs.
+func (f *Fleet) furnish(dir string) error {
+	for _, d := range []string{"bin", "home", "tmp"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
+			return err
+		}
+	}
+	if err := linkOrCopy(f.cfg.Takt, filepath.Join(dir, "bin", "takt")); err != nil {
+		return err
+	}
+	return linkOrCopy(f.cfg.Sim, filepath.Join(dir, "bin", "takt-sim"))
+}
+
+// environ is the whole environment of a computer's processes: nothing of
+// this process's own reaches them.
+func environ(dir string) []string {
+	bin := filepath.Join(dir, "bin")
+	env := []string{
+		"PATH=" + bin + ":/usr/bin:/bin:/usr/sbin:/sbin",
+		"HOME=" + filepath.Join(dir, "home"),
+		"TMPDIR=" + filepath.Join(dir, "tmp"),
+		"TAKT_SYSTEM_MARKER=none", // never this computer's own Takt
+		"TAKT_WINDOWS_VMS=off",
+		"DOCKER_HOST=unix:///nonexistent/docker.sock", // nor its Docker, which a runner tidies
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+	}
+	if filepath.Base(dir) == "c" {
+		return append(env, "TAKT_STATE_DIR="+filepath.Join(dir, "state"), "TAKT_CACHE_DIR="+filepath.Join(dir, "cache"))
+	}
+	return append(env, "TAKT_WORKER_BIN="+filepath.Join(bin, "takt"), "TAKT_LINUX_NATIVE=1")
+}
+
+// computerDir is the folder of a machine of the fleet in dir, or of the
+// coordinator's computer for "".
+func computerDir(dir, machine string) string {
+	if machine == "" {
+		return filepath.Join(dir, "c")
+	}
+	return filepath.Join(dir, "m", machine)
+}
+
+// CLI is takt run on a machine, or on the coordinator's computer for "",
+// from its home.
+func (f *Fleet) CLI(machine string, args ...string) *exec.Cmd {
+	dir := computerDir(f.cfg.Dir, machine)
+	cmd := exec.Command(filepath.Join(dir, "bin", "takt"), args...)
+	cmd.Env, cmd.Dir = environ(dir), filepath.Join(dir, "home")
+	return cmd
+}
+
+func (f *Fleet) takt(machine string, args ...string) (string, error) {
+	var stderr strings.Builder
+	cmd := f.CLI(machine, args...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("takt %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return string(out), nil
+}
+
+// start runs the computer's service, its output added to its log.
+func (n *node) start(cmd *exec.Cmd) error {
+	log, err := os.OpenFile(filepath.Join(n.dir, "log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	cmd.Stdout, cmd.Stderr = log, log
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	ended := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(ended)
+	}()
+	n.cmd, n.ended, n.state = cmd, ended, on
+	return nil
+}
+
+// tail is the end of the computer's log, for an error.
+func (n *node) tail() string {
+	raw, _ := os.ReadFile(filepath.Join(n.dir, "log"))
+	if len(raw) > 2000 {
+		raw = raw[len(raw)-2000:]
+	}
+	return string(raw)
+}
+
+// until asks ok again and again until it says yes, the service of n ends,
+// or startWait has passed.
+func (n *node) until(ctx context.Context, what string, ok func() error) error {
+	ctx, cancel := context.WithTimeout(ctx, startWait)
+	defer cancel()
+	for {
+		err := ok()
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s: %w\n%s", what, err, n.tail())
+		case <-n.ended:
+			return fmt.Errorf("%s: its process ended\n%s", what, n.tail())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func (f *Fleet) startCoordinator(ctx context.Context) error {
+	addr := f.linkAddr
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	cmd := f.CLI("", "serve", "--link", addr, "--web", f.cfg.Web)
+	cmd.Env = append(cmd.Env, "TAKT_LINK_HOSTS=127.0.0.1", "TAKT_NO_ADVERTISE=1", "TAKT_SIM_WAKE="+f.sink.Addr())
+	if err := f.coord.start(cmd); err != nil {
+		return err
+	}
+	return f.coord.until(ctx, "the coordinator didn't come up", func() error {
+		if f.linkAddr != "" {
+			_, err := f.status()
+			return err
+		}
+		cfg, err := f.joinConfig()
+		if err == nil {
+			f.linkAddr = strings.TrimPrefix(cfg.URL, "https://")
+		}
+		return err
+	})
+}
+
+var joinLine = regexp.MustCompile(`(?m)^takt worker join --url '(https://127\.0\.0\.1:[1-9][0-9]*)' --urls '[^']*' --pin '([^']+)' --token (\S+)`)
+
+// joinConfig is what a machine's join line would leave there. takt worker
+// join itself would set up a service on this computer.
+func (f *Fleet) joinConfig() (cfg link.WorkerConfig, err error) {
+	out, err := f.takt("", "join-command")
+	if err != nil {
+		return cfg, err
+	}
+	m := joinLine.FindStringSubmatch(out)
+	if m == nil {
+		return cfg, errors.New("takt join-command printed no line for a machine with takt installed")
+	}
+	return link.WorkerConfig{URL: m[1], Pin: m[2], Token: m[3]}, nil
+}
+
+func (f *Fleet) join(ctx context.Context, m Machine) error {
+	if !machineName.MatchString(m.Name) || f.nodes[m.Name] != nil {
+		return errors.New("a machine needs a name of its own, of small letters, digits and dashes")
+	}
+	n := &node{dir: computerDir(f.cfg.Dir, m.Name), state: off}
+	if err := f.furnish(n.dir); err != nil {
+		return err
+	}
+	if m.Probe.Power != nil {
+		n.mac = m.Probe.Power.MAC
+	}
+	if err := writeMachine(n.dir, m); err != nil {
+		return err
+	}
+	cfg, err := f.joinConfig()
+	if err != nil {
+		return err
+	}
+	if n.proxy, err = NewProxy(f.linkAddr); err != nil {
+		return err
+	}
+	f.nodes[m.Name] = n
+	f.order = append(f.order, m.Name)
+	cfg.Name, cfg.URL = m.Name, "https://"+n.proxy.Addr()
+	if err := writeLinkConfig(filepath.Join(n.dir, "home"), cfg); err != nil {
+		return err
+	}
+	if err := f.Boot(m.Name); err != nil {
+		return err
+	}
+	if err := f.WaitOnline(ctx, m.Name); err != nil {
+		return err
+	}
+	if m.LinuxVM {
+		if _, err := f.takt("", "machine", "set", m.Name, "--linux-vm", "on"); err != nil {
+			return err
+		}
+		// Its features came back with the next probe, not with the setting.
+		return n.until(ctx, "its Linux VM didn't come on", func() error {
+			got, err := f.Machine(m.Name)
+			if err == nil && !got.HasFeature("linux-vm") {
+				err = fmt.Errorf("it offers %v", got.Features)
+			}
+			return err
+		})
+	}
+	return nil
+}
+
+func (f *Fleet) node(machine string) (*node, error) {
+	if machine == "" {
+		return f.coord, nil
+	}
+	if n := f.nodes[machine]; n != nil {
+		return n, nil
+	}
+	return nil, fmt.Errorf("no machine named %q in this fleet (%s)", machine, strings.Join(f.order, ", "))
+}
+
+// status is takt status --json, as the coordinator's computer has it.
+func (f *Fleet) status() (st model.StatusSummary, err error) {
+	out, err := f.takt("", "status", "--json")
+	if err != nil {
+		return st, err
+	}
+	return st, json.Unmarshal([]byte(out), &st)
+}
+
+// Machine is what the coordinator knows of a machine now.
+func (f *Fleet) Machine(name string) (model.MachineStatus, error) {
+	st, err := f.status()
+	if err != nil {
+		return model.MachineStatus{}, err
+	}
+	for _, m := range st.Machines {
+		if m.Name == name {
+			return m, nil
+		}
+	}
+	return model.MachineStatus{}, fmt.Errorf("the coordinator knows no %s", name)
+}
+
+// Job is what the coordinator says of a job that ended lately or hasn't yet.
+func (f *Fleet) Job(id string) (model.Job, error) {
+	st, err := f.status()
+	if err != nil {
+		return model.Job{}, err
+	}
+	for _, jobs := range [][]model.Job{st.Running, st.Queued, st.Recent} {
+		for _, j := range jobs {
+			if j.ID == id {
+				return j, nil
+			}
+		}
+	}
+	return model.Job{}, fmt.Errorf("the coordinator knows no job %s", id)
+}
+
+// WaitOnline waits until a machine answered the coordinator after now. Its
+// state alone can be from before a restart.
+func (f *Fleet) WaitOnline(ctx context.Context, name string) error {
+	n, err := f.node(name)
+	if err != nil {
+		return err
+	}
+	since := time.Now()
+	return n.until(ctx, name+" didn't come online", func() error {
+		m, err := f.Machine(name)
+		if err == nil && (!m.Online || !m.LastProbeAt.After(since)) {
+			err = fmt.Errorf("online %v, last answered at %s", m.Online, m.LastProbeAt.Format("15:04:05"))
+		}
+		return err
+	})
+}
+
+// Boot starts a machine that is off, or the coordinator for "".
+func (f *Fleet) Boot(machine string) error {
+	n, err := f.node(machine)
+	if err != nil {
+		return err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.state != off {
+		return fmt.Errorf("%s is %s", computer(machine), n.state)
+	}
+	if machine == "" {
+		return f.startCoordinator(context.Background())
+	}
+	// The worker says over this pipe when it is put to sleep.
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(filepath.Join(n.dir, "bin", "takt-sim"), "worker", n.dir)
+	cmd.Env, cmd.Dir, cmd.ExtraFiles = environ(n.dir), n.dir, []*os.File{w}
+	err = n.start(cmd)
+	w.Close()
+	if err != nil {
+		r.Close()
+		return err
+	}
+	go func() {
+		defer r.Close()
+		for events := bufio.NewScanner(r); events.Scan(); {
+			if err := f.doze(machine); err != nil {
+				fmt.Fprintf(os.Stderr, "simfleet: %s: %v\n", machine, err)
+			}
+		}
+	}()
+	n.proxy.Set(Up)
+	return nil
+}
+
+func computer(machine string) string {
+	if machine == "" {
+		return "the coordinator"
+	}
+	return machine
+}
+
+// PowerOff pulls a machine's plug, or the coordinator's for "": its
+// processes are gone and its connections say nothing. Boot brings it back.
+func (f *Fleet) PowerOff(machine string) error {
+	n, err := f.node(machine)
+	if err != nil {
+		return err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.state == off {
+		return fmt.Errorf("%s is off", computer(machine))
+	}
+	if n.proxy != nil {
+		n.proxy.Set(Hole)
+	}
+	if err := powerCut(filepath.Join(n.dir, "bin")); err != nil {
+		return err
+	}
+	<-n.ended
+	n.state = off
+	return nil
+}
+
+// Sleep has the coordinator put a machine to sleep, and returns once it
+// sleeps. One the coordinator can't sleep, as a laptop, just falls asleep.
+func (f *Fleet) Sleep(machine string) error {
+	n, err := f.node(machine)
+	if err != nil || machine == "" {
+		return errors.Join(err, errors.New("name a machine to put to sleep"))
+	}
+	m, err := readMachine(n.dir)
+	if err != nil {
+		return err
+	}
+	if !m.Probe.Power.Ready() {
+		return f.doze(machine)
+	}
+	if _, err := f.takt("", "sleep", machine); err != nil {
+		return err
+	}
+	return n.until(context.Background(), machine+" didn't fall asleep", func() error {
+		if n.is(asleep) {
+			return nil
+		}
+		return errors.New("its worker still runs")
+	})
+}
+
+func (n *node) is(state string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.state == state
+}
+
+// doze is the machine falling asleep: first its network goes, then
+// everything on it stands still.
+func (f *Fleet) doze(machine string) error {
+	n := f.nodes[machine]
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.state != on {
+		return fmt.Errorf("%s is %s", machine, n.state)
+	}
+	n.proxy.Set(Hole)
+	if _, err := freeze(filepath.Join(n.dir, "bin")); err != nil {
+		return err
+	}
+	n.state = asleep
+	return nil
+}
+
+// Wake wakes a sleeping machine by hand, as its power button does. The
+// coordinator wakes it with CLI("", "wake", machine).
+func (f *Fleet) Wake(machine string) error {
+	n, err := f.node(machine)
+	if err != nil {
+		return err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.state != asleep {
+		return fmt.Errorf("%s is %s", computer(machine), n.state)
+	}
+	if err := thaw(filepath.Join(n.dir, "bin")); err != nil {
+		return err
+	}
+	n.state = on
+	n.proxy.Set(Up)
+	return nil
+}
+
+// woken wakes the machine a wake packet is for, if it sleeps and listens.
+func (f *Fleet) woken(mac string) {
+	for name, n := range f.nodes {
+		if !strings.EqualFold(n.mac, mac) || !n.is(asleep) {
+			continue
+		}
+		if m, err := readMachine(n.dir); err == nil && !m.IgnoresWake {
+			_ = f.Wake(name)
+		}
+	}
+}
+
+// Net changes what a machine's network does. A sleeping machine and one
+// without power have none.
+func (f *Fleet) Net(machine string, mode NetMode) error {
+	n, err := f.node(machine)
+	if err != nil || machine == "" {
+		return errors.Join(err, errors.New("name a machine whose network to change"))
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.state != on {
+		return fmt.Errorf("%s is %s", machine, n.state)
+	}
+	n.proxy.Set(mode)
+	return nil
+}
+
+// Set changes a machine; the coordinator sees it at its next probe.
+func (f *Fleet) Set(machine string, change func(*Machine)) error {
+	n, err := f.node(machine)
+	if err != nil || machine == "" {
+		return errors.Join(err, errors.New("name a machine to change"))
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	m, err := readMachine(n.dir)
+	if err != nil {
+		return err
+	}
+	change(&m)
+	m.Name = machine
+	return writeMachine(n.dir, m)
+}
+
+// Wakes are the wakes the coordinator sent, oldest first.
+func (f *Fleet) Wakes() []WakePacket { return f.sink.Wakes() }
+
+// Log is what the coordinator ("") or a machine's worker said so far.
+func (f *Fleet) Log(machine string) string {
+	raw, _ := os.ReadFile(filepath.Join(computerDir(f.cfg.Dir, machine), "log"))
+	return string(raw)
+}
+
+// Project makes a git repository with an image on a machine, whose jobs are
+// container jobs, and returns its folder. sh count.sh "$(CountFile)" 10
+// there is a job that counts its runs.
+func (f *Fleet) Project(machine, name string) (string, error) {
+	dir := filepath.Join(computerDir(f.cfg.Dir, machine), "home", name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	for file, text := range map[string]string{"Dockerfile": "FROM alpine\n", "count.sh": countScript} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o600); err != nil {
+			return "", err
+		}
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=Sim", "-c", "user.email=sim@example.invalid", "commit", "-q", "-m", "First"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Env = dir, environ(computerDir(f.cfg.Dir, machine))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("git %s: %w: %s", args[0], err, out)
+		}
+	}
+	return dir, nil
+}
+
+// CountFile is where the counting job called name counts.
+func (f *Fleet) CountFile(name string) string { return filepath.Join(f.cfg.Dir, "count-"+name) }
+
+// Counter is what the counting job called name did so far, over all its
+// runs and on every machine.
+func (f *Fleet) Counter(name string) (Counter, error) { return readCounter(f.CountFile(name)) }
+
+// Close ends every process of the fleet. Its folder stays, for a look.
+func (f *Fleet) Close() error {
+	f.once.Do(func() {
+		if f.guard == nil {
+			return
+		}
+		// The coordinator first: it does nothing about the others' end.
+		f.closeErr = errors.Join(powerCut(filepath.Join(f.coord.dir, "bin")), EndProcesses(f.cfg.Dir))
+		f.guardPin.Close()
+		f.closeErr = errors.Join(f.closeErr, f.guard.Wait())
+		for _, n := range f.nodes {
+			n.proxy.Close()
+		}
+		f.sink.Close()
+	})
+	return f.closeErr
+}
+
+// freePort is a loopback address nothing listens on now.
+func freePort() (string, error) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	defer ln.Close()
+	return ln.Addr().String(), nil
+}
+
+// Build builds cmd/takt and cmd/takt-sim with the taktsim tag into dir,
+// from the module the working directory is in.
+func Build(dir string) (takt, sim string, err error) {
+	takt, sim = filepath.Join(dir, "takt"), filepath.Join(dir, "takt-sim")
+	for out, pkg := range map[string]string{takt: "takt.now/takt/cmd/takt", sim: "takt.now/takt/internal/simfleet/cmd/takt-sim"} {
+		if msg, err := exec.Command("go", "build", "-tags", "taktsim", "-o", out, pkg).CombinedOutput(); err != nil {
+			return "", "", fmt.Errorf("building %s: %w\n%s", pkg, err, msg)
+		}
+	}
+	return takt, sim, nil
+}

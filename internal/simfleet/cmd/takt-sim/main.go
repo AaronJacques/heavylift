@@ -25,8 +25,12 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if len(args) == 2 && args[0] == "worker" {
-		events := os.NewFile(3, "events") // to the fleet that started it
+		syscall.CloseOnExec(3) // the pipe to the fleet that started it isn't for its jobs
+		events := os.NewFile(3, "events")
 		return simfleet.ServeWorker(ctx, args[1], func() { fmt.Fprintln(events, "sleep") })
+	}
+	if len(args) == 2 && args[0] == "guard" {
+		return simfleet.Guard(args[1], os.Stdin)
 	}
 	return fmt.Errorf("run it with script/simfleet")
 }

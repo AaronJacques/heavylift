@@ -12,5 +12,5 @@ func TestMain(m *testing.M) {
 		actAsRunner(dir)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(Main(m))
 }
