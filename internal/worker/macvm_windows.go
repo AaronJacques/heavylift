@@ -13,6 +13,7 @@ func keepMacImages(context.Context) {}
 // never on Windows; a Windows machine hands its jobs over in
 // runContainerInWSL instead of a Mac's runContainerInLinuxVM.
 func runVMContainer() int { return 2 }
+func runVMGPU() int       { return 2 } // the same, for the GPU check
 func runContainerInLinuxVM(context.Context, ExecRequest, string, io.Writer) ExecResult {
 	return ExecResult{ExitCode: 1, InfraError: "a Tart Linux VM runs only on a Mac"}
 }

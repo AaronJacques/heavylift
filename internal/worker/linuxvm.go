@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -700,6 +701,90 @@ func runVMJob(ctx context.Context, vr vmJobRequest, out io.Writer) ExecResult {
 			fmt.Fprintf(out, "takt: copied %d artifact file(s) out of the Linux VM\n", n)
 		}
 	}
+	return res
+}
+
+// The most the check's download and its run take.
+const (
+	vmGPUPullTimeout = 15 * time.Minute
+	vmGPURunTimeout  = 3 * time.Minute
+)
+
+// runVMGPU is `takt worker vm-gpu` inside a Windows machine's WSL distro:
+// it answers on stdout whether a container there computes with CUDA.
+func runVMGPU() int {
+	_ = json.NewEncoder(os.Stdout).Encode(vmGPUCheck(context.Background(), wslGPURoot))
+	return 0
+}
+
+// smiCard is a card as nvidia-smi -L lists it.
+var smiCard = regexp.MustCompile(`(?m)^GPU \d+: (.+) \(UUID: .*\)\s*$`)
+
+// vmGPUCheck runs NVIDIA's CUDA test in a container as a job would run,
+// with no network. Only a test that computed and said so passes:
+// nvidia-smi answers on machines where CUDA doesn't work.
+func vmGPUCheck(ctx context.Context, root string) wslGPUCheck {
+	failed := func(output string) wslGPUCheck {
+		why, fix := wslGPUWhy(output)
+		return wslGPUCheck{Error: why, Fix: fix}
+	}
+	if why := wslGPUMissing(root); why != "" {
+		return failed(why)
+	}
+	if _, err := docker(ctx, "image", "inspect", "--format", "{{.Id}}", wslGPUCheckImage); err != nil {
+		pctx, cancel := context.WithTimeout(ctx, vmGPUPullTimeout)
+		defer cancel()
+		var out bytes.Buffer
+		if err := dockerStream(pctx, &out, "pull", "--quiet", wslGPUCheckImage); err != nil {
+			why := lastLines(out.String(), 1)
+			if pctx.Err() != nil {
+				why = fmt.Sprintf("it took more than %d minutes", int(vmGPUPullTimeout.Minutes()))
+			} else if why == "" {
+				why = err.Error()
+			}
+			return failed(wslGPUPullFailed + why)
+		}
+	}
+	const name = "takt-gpu-check"
+	remove := func() {
+		rctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_, _ = docker(rctx, "rm", "-f", name)
+	}
+	remove() // one a stopped worker left
+	defer remove()
+	gr := wslGPURun(root, imageEnv(ctx, wslGPUCheckImage, "LD_LIBRARY_PATH"))
+	args := []string{"run", "--rm", "--name", name, "--network", "none", "--user", "1000:1000"}
+	args = append(args, gr.Args...)
+	for k, v := range gr.Env {
+		args = append(args, "-e", k+"="+v)
+	}
+	args = append(args, "--entrypoint", "sh", wslGPUCheckImage, "-c", "nvidia-smi -L; exec /cuda-samples/sample")
+	rctx, cancel := context.WithTimeout(ctx, vmGPURunTimeout)
+	defer cancel()
+	var buf bytes.Buffer
+	err := dockerStream(rctx, &buf, args...)
+	card := ""
+	if m := smiCard.FindStringSubmatch(buf.String()); m != nil {
+		card = m[1]
+	}
+	output := smiCard.ReplaceAllString(buf.String(), "") // its id is nobody's business
+	var res wslGPUCheck
+	switch {
+	case err == nil && strings.Contains(output, wslGPUCheckPassed):
+		res = wslGPUCheck{Caps: []string{"cuda"}}
+	case rctx.Err() != nil:
+		res = failed(fmt.Sprintf("NVIDIA's CUDA check didn't finish within %d minutes", int(vmGPURunTimeout.Minutes())))
+	case wslGPUFull(output):
+		res = wslGPUCheck{Full: true}
+	case strings.TrimSpace(output) != "":
+		res = failed(output)
+	case err != nil:
+		res = failed("NVIDIA's CUDA check failed: " + err.Error())
+	default:
+		res = failed("NVIDIA's CUDA check ended without \"" + wslGPUCheckPassed + "\"")
+	}
+	res.Card = card
 	return res
 }
 

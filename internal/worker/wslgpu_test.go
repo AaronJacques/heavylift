@@ -74,3 +74,38 @@ func TestWSLGPUMissingSaysWhat(t *testing.T) {
 		}
 	}
 }
+
+// Each known way the check fails says what to do about it; anything else
+// is passed on as the check said it.
+func TestWSLGPUWhy(t *testing.T) {
+	const driver = "update the NVIDIA driver on Windows"
+	noCUDA := "the Windows NVIDIA driver brings no CUDA for WSL"
+	for _, tc := range []struct{ out, why, fix string }{
+		{wslGPUMissing(fakeWSLGPU(t, wslGPUDevice)), wslGPUMissing(fakeWSLGPU(t, wslGPUDevice)), ""},
+		{wslGPUMissing(fakeWSLGPU(t, wslGPULib+"/libcuda")), noCUDA + " (libcuda.so.1 is missing)", driver},
+		{"/cuda-samples/sample: error while loading shared libraries: libcuda.so.1: cannot open shared object file: No such file or directory", noCUDA + " (libcuda.so.1 didn't load)", driver},
+		{"/cuda-samples/sample: error while loading shared libraries: libdxcore.so: cannot open shared object file", noCUDA + " (libdxcore.so didn't load)", driver},
+		{"Failed to initialize NVML: GPU access blocked by the operating system\nFailed to properly shut down NVML: GPU access blocked by the operating system\n[Vector addition of 50000 elements]", "Windows blocks the GPU in WSL", "update Windows, WSL and the NVIDIA driver"},
+		{"CUDA error: CUDA driver version is insufficient for CUDA runtime version", "the NVIDIA driver is too old for CUDA 12 (it needs 525 or newer)", driver},
+		{wslGPUPullFailed + "dial tcp: lookup nvcr.io: no such host", wslGPUPullFailed + "dial tcp: lookup nvcr.io: no such host", ""},
+		{"one\ntwo\nthree: \"odd\"\nfour\n", "two\nthree: \"odd\"\nfour", ""},
+		{"", "", ""},
+	} {
+		if why, fix := wslGPUWhy(tc.out); why != tc.why || fix != tc.fix {
+			t.Errorf("%q:\n got %q, %q\nwant %q, %q", tc.out, why, fix, tc.why, tc.fix)
+		}
+		if why, fix := wslGPUWhy(tc.why); why != tc.why || fix != tc.fix {
+			t.Errorf("read again, %q became %q, %q", tc.why, why, fix)
+		}
+	}
+	// A card in use is no failure: the check comes again later.
+	for out, full := range map[string]bool{
+		"Failed to allocate device vector A (error code out of memory)!": true,
+		"CUDA_ERROR_OUT_OF_MEMORY":                                       true,
+		"write /var/lib/docker: no space left on device":                 false,
+	} {
+		if wslGPUFull(out) != full {
+			t.Errorf("%q: full %v", out, !full)
+		}
+	}
+}

@@ -1,6 +1,9 @@
 package worker
 
-import "path/filepath"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // Containers in Takt's WSL 2 distro use the machine's NVIDIA card through
 // what WSL itself shows every distro: the /dev/dxg device, and the
@@ -19,6 +22,63 @@ const (
 	wslGPULost = "the Linux VM's GPU: "
 )
 
+// What the check in the distro (vmGPUCheck) runs: NVIDIA's own CUDA test,
+// which the GPU Operator's guide checks a cluster with, about 90 MB. It is
+// named by digest, so it is this image or none; its tag is
+// vectoradd-cuda12.5.0-ubuntu22.04.
+const (
+	wslGPUCheckImage  = "nvcr.io/nvidia/k8s/cuda-sample@sha256:7c7540bdf1f942d4fb6db97069fd6c289471b54ac29e3c7fcdf914cf77af7d41"
+	wslGPUCheckPassed = "Test PASSED"
+)
+
+// Why the check fails, where Takt knows what to do about it.
+const (
+	wslNoCUDA        = "the Windows NVIDIA driver brings no CUDA for WSL"
+	wslGPUBlocked    = "Windows blocks the GPU in WSL"
+	wslGPUOldDriver  = "the NVIDIA driver is too old for CUDA 12 (it needs 525 or newer)"
+	wslGPUPullFailed = "couldn't download NVIDIA's CUDA check image: "
+
+	wslGPUDriverFix = "update the NVIDIA driver on Windows"
+)
+
+// wslGPUCheck is what `takt worker vm-gpu` answers from inside the distro.
+type wslGPUCheck struct {
+	Caps  []string `json:"caps,omitempty"` // what a container computed with: cuda, or nothing
+	Card  string   `json:"card,omitempty"`
+	Error string   `json:"error,omitempty"`
+	Fix   string   `json:"fix,omitempty"`
+	Full  bool     `json:"full,omitempty"` // the card had no memory left for the check, which says nothing about CUDA
+}
+
+// wslGPUWhy says why a check that printed output failed, and what fixes
+// it. What Takt doesn't know is passed on as it is, its last three lines.
+// A reason it gave reads the same when read again.
+func wslGPUWhy(output string) (why, fix string) {
+	low := strings.ToLower(output)
+	switch {
+	case strings.HasPrefix(output, wslGPUPullFailed):
+	case strings.Contains(output, wslNoCUDA):
+		return strings.TrimSpace(output), wslGPUDriverFix
+	case strings.Contains(output, wslGPUBlocked), strings.Contains(low, "gpu access blocked by the operating system"):
+		return wslGPUBlocked, "update Windows, WSL and the NVIDIA driver"
+	case strings.Contains(output, wslGPUOldDriver), strings.Contains(low, "driver version is insufficient"):
+		return wslGPUOldDriver, wslGPUDriverFix
+	case strings.Contains(low, "error while loading shared libraries"):
+		for _, lib := range []string{"libcuda.so.1", "libdxcore.so"} {
+			if strings.Contains(output, lib) {
+				return wslNoCUDA + " (" + lib + " didn't load)", wslGPUDriverFix
+			}
+		}
+	}
+	return lastLines(output, 3), ""
+}
+
+// wslGPUFull says whether a check that printed output failed only because
+// the card's memory was in use.
+func wslGPUFull(output string) bool {
+	return strings.Contains(strings.ReplaceAll(strings.ToLower(output), "_", " "), "out of memory")
+}
+
 // wslGPURoot is where a container's GPU files are looked for: "" outside
 // tests.
 var wslGPURoot = ""
@@ -36,7 +96,7 @@ func wslGPUMissing(root string) string {
 		{wslGPUDrivers, wslGPUDrivers},
 	} {
 		if !there(f.path) {
-			return "the Windows NVIDIA driver brings no CUDA for WSL (" + f.name + " is missing)"
+			return wslNoCUDA + " (" + f.name + " is missing)"
 		}
 	}
 	return ""
