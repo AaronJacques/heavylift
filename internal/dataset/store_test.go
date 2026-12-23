@@ -749,3 +749,207 @@ func TestPackWriterRefusesShortContent(t *testing.T) {
 		t.Error("a file shorter than it says went into a pack")
 	}
 }
+
+// spoil changes a stored file so that only reading it tells: its size and
+// time stay.
+func spoil(t *testing.T, path string) {
+	t.Helper()
+	overwrite(t, path)
+	if err := os.Chtimes(path, fileTime, fileTime); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Files get into trees and copies as links, clones or copies, whatever the
+// disk these tests run on does.
+var placing = map[string]func(*Store){
+	"links": func(s *Store) {
+		s.clone = func(string, string) error { return errors.ErrUnsupported }
+	},
+	"clones": func(s *Store) { // files of their own, that nobody read
+		s.clone = func(src, dst string) error {
+			b, err := os.ReadFile(src)
+			if err == nil {
+				err = os.WriteFile(dst, b, 0o644)
+			}
+			if err == nil {
+				err = finish(dst, 0o444)
+			}
+			return err
+		}
+		s.link = s.clone
+	},
+	"copies": func(s *Store) {
+		s.clone = func(string, string) error { return errors.ErrUnsupported }
+		s.link = s.clone
+	},
+}
+
+func treeOf(t *testing.T, s *Store, id string) string {
+	t.Helper()
+	tree, err := use(t, s, id).Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+func wantFiles(t *testing.T, what, dir string, want map[string]string) {
+	t.Helper()
+	if got := contents(t, dir); !same(got, want) {
+		t.Errorf("%s holds %q, want %q", what, got, want)
+	}
+}
+
+func verifyFinds(t *testing.T, s *Store, files map[string]string, damaged int) {
+	t.Helper()
+	if res, err := s.Verify(context.Background(), set(t, files)); err != nil || res.Damaged != damaged {
+		t.Fatalf("verify: %+v, %v, want %d damaged", res, err, damaged)
+	}
+}
+
+// Once a damaged file was found, no set may hand it to a job again, nor may
+// a job that runs already read it any more.
+func TestDamagedFileLeavesEveryTree(t *testing.T) {
+	one := map[string]string{"x": "shared", "a": "one"}
+	two := map[string]string{"x": "shared", "b": "two", "again/x": "shared"}
+	for name, how := range placing {
+		t.Run("found by verifying another set, "+name, func(t *testing.T) {
+			s := Open(t.TempDir())
+			how(s)
+			first, second := store(t, s, "d", one), store(t, s, "d", two)
+			treeOf(t, s, first)
+			if name == "clones" {
+				spoil(t, s.blob(sha("shared"))) // before it is cloned
+			}
+			running := treeOf(t, s, second)
+			if name != "clones" {
+				spoil(t, s.blob(sha("shared")))
+			}
+			verifyFinds(t, s, one, 1)
+			still := map[string]string{"b": "two"}
+			if name == "copies" {
+				still = two // each a file of its own, and right
+			}
+			wantFiles(t, "a running job's tree", running, still)
+			store(t, s, "d", one)
+			store(t, s, "d", two)
+			wantFiles(t, "the first set's tree", treeOf(t, s, first), one)
+			wantFiles(t, "the second set's tree", treeOf(t, s, second), two)
+		})
+	}
+	t.Run("found by a native job", func(t *testing.T) {
+		s := Open(t.TempDir())
+		placing["links"](s)
+		id := store(t, s, "d", one)
+		treeOf(t, s, id)
+		spoil(t, s.blob(sha("shared")))
+		var d *DamagedError
+		if _, err := use(t, s, id).Copy(context.Background(), filepath.Join(t.TempDir(), "copy")); !errors.As(err, &d) || d.Files != 1 {
+			t.Fatalf("the copy: %v", err)
+		}
+		store(t, s, "d", one)
+		wantFiles(t, "the tree", treeOf(t, s, id), one)
+	})
+	t.Run("in the tree of a set that went before", func(t *testing.T) {
+		s := Open(t.TempDir())
+		placing["links"](s)
+		first, second := store(t, s, "d", one), store(t, s, "d", two)
+		running := treeOf(t, s, second)
+		spoil(t, s.blob(sha("two")))
+		verifyFinds(t, s, two, 1) // the second goes for another file
+		spoil(t, s.blob(sha("shared")))
+		verifyFinds(t, s, one, 1)
+		wantFiles(t, "the tree of the running job", running, map[string]string{})
+		store(t, s, "d", two)
+		wantFiles(t, "the tree", treeOf(t, s, second), two)
+		store(t, s, "d", one)
+		wantFiles(t, "the first set's tree", treeOf(t, s, first), one)
+	})
+	t.Run("beside a set whose entry can't be read", func(t *testing.T) {
+		s := Open(t.TempDir())
+		placing["links"](s)
+		store(t, s, "d", one)
+		second := store(t, s, "d", two)
+		treeOf(t, s, second)
+		back := unreadable(t, s.set(second))
+		spoil(t, s.blob(sha("shared")))
+		verifyFinds(t, s, one, 1)
+		back()
+		if sets := s.Sets(); len(sets) != 1 || sets[0].ID != second {
+			t.Errorf("a set nobody could look at went: %+v", sets)
+		}
+		store(t, s, "d", one) // and with it the shared file
+		wantFiles(t, "the tree", treeOf(t, s, second), two)
+	})
+}
+
+// unreadable makes reading the file at path fail, as a disk may for a
+// moment, until back is called.
+func unreadable(t *testing.T, path string) (back func()) {
+	t.Helper()
+	if err := os.Rename(path, path+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil { // reads as one, whoever runs this
+		t.Fatal(err)
+	}
+	return func() {
+		if err := errors.Join(os.Remove(path), os.Rename(path+".aside", path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A damaged file found while another job's folder is being made may be in
+// that folder already.
+func TestDamageFoundWhileAFolderIsMade(t *testing.T) {
+	files := map[string]string{"x": "shared", "a": "one"}
+	other := map[string]string{"x": "shared"}
+	begin := func(t *testing.T) (*Store, string) {
+		s := Open(t.TempDir())
+		placing["clones"](s)
+		id := store(t, s, "d", files)
+		store(t, s, "d", other)
+		spoil(t, s.blob(sha("shared")))
+		place := s.clone
+		var once sync.Once
+		s.clone = func(src, dst string) error {
+			err := place(src, dst)
+			if filepath.Base(dst) == "x" {
+				once.Do(func() { // it is found, and both sets are sent again
+					verifyFinds(t, s, other, 1)
+					store(t, s, "d", files)
+					store(t, s, "d", other)
+				})
+			}
+			return err
+		}
+		s.link = s.clone
+		return s, id
+	}
+	t.Run("a tree", func(t *testing.T) {
+		s, id := begin(t)
+		if _, err := use(t, s, id).Tree(); !errors.Is(err, ErrNoSet) {
+			t.Errorf("a job got a tree with a damaged file: %v", err)
+		}
+		wantFiles(t, "the next job's tree", treeOf(t, s, id), files)
+		if left, _ := filepath.Glob(filepath.Join(s.dir, "sets", "*.recheck")); len(left) != 1 { // the other's
+			t.Errorf("a tree read once is read again: %q", left)
+		}
+	})
+	t.Run("a copy", func(t *testing.T) {
+		s, id := begin(t)
+		dst := filepath.Join(t.TempDir(), "copy")
+		if _, err := use(t, s, id).Copy(context.Background(), dst); !errors.Is(err, ErrNoSet) {
+			t.Errorf("a job got a copy with a damaged file: %v", err)
+		}
+		if _, err := os.Stat(dst); !errors.Is(err, fs.ErrNotExist) {
+			t.Error("the copy is left")
+		}
+		if _, err := use(t, s, id).Copy(context.Background(), dst); err != nil {
+			t.Fatal(err)
+		}
+		wantFiles(t, "the next job's copy", dst, files)
+	})
+}

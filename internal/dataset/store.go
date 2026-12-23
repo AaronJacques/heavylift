@@ -29,6 +29,8 @@ import (
 //	incoming/          files still coming in
 //	sets/<id>          the manifest of a set that is here whole, written last
 //	sets/<id>.lock     held shared while a job uses the set, exclusively to remove it
+//	sets/<id>.recheck  the set's tree may hold a damaged file: its next use reads
+//	                   all of it. Holds the manifest of a set that is gone for it.
 //	trees/<id>/        the set as a folder, for containers, made at its first use
 //	used/<id>          what a listing says of the set; its time is the set's last use
 //	pins.json          the sets of waiting jobs, as coordinators said
@@ -78,6 +80,7 @@ const (
 func (s *Store) blob(sha string) string     { return filepath.Join(s.dir, "blobs", sha[:2], sha) }
 func (s *Store) incoming(sha string) string { return filepath.Join(s.dir, "incoming", sha) }
 func (s *Store) set(id string) string       { return filepath.Join(s.dir, "sets", id) }
+func (s *Store) recheck(id string) string   { return s.set(id) + ".recheck" }
 func (s *Store) tree(id string) string      { return filepath.Join(s.dir, "trees", id) }
 func (s *Store) used(id string) string      { return filepath.Join(s.dir, "used", id) }
 func (s *Store) lock() string               { return filepath.Join(s.dir, "lock") }
@@ -386,6 +389,9 @@ func (s *Store) Commit(m Manifest, label string) ([]Wanted, error) {
 	if err := s.describe(id, m, label); err != nil {
 		return nil, err
 	}
+	if _, err := s.load(id); err == nil {
+		return nil, nil // as it is: a use that began sees by it that the set stayed (settle)
+	}
 	return nil, replaceFile(s.set(id), m.Encode())
 }
 
@@ -447,7 +453,11 @@ func (s *Store) load(id string) (Manifest, error) {
 	if !ValidID(id) {
 		return Manifest{}, ErrNoSet
 	}
-	f, err := os.Open(s.set(id))
+	return readEntry(s.set(id), id)
+}
+
+func readEntry(file, id string) (Manifest, error) {
+	f, err := os.Open(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Manifest{}, ErrNoSet
 	}
@@ -562,7 +572,9 @@ func (s *Store) Verify(ctx context.Context, m Manifest) (VerifyResult, error) {
 }
 
 // drop removes damaged files and the sets that name them, and returns the
-// DamagedError that says how many of m's files they were.
+// DamagedError that says how many of m's files they were. They go from the
+// trees too, which may hold them as links or clones that look right: a job
+// that runs there finds a file missing, not a wrong one.
 func (s *Store) drop(m Manifest, bad map[string]bool) error {
 	unlock, err := filelock.Lock(s.lock())
 	if err != nil {
@@ -575,14 +587,47 @@ func (s *Store) drop(m Manifest, bad map[string]bool) error {
 			damaged.Files++
 		}
 	}
-	for _, set := range s.Sets() {
-		other, err := s.load(set.ID)
-		if err == nil && !slices.ContainsFunc(other.Files, func(f File) bool { return bad[f.SHA256] }) {
+	entries, err := os.ReadDir(filepath.Join(s.dir, "sets"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	own := m.ID()
+	inTrees := map[string]File{} // where trees have them
+	for _, e := range entries {
+		id, gone := strings.CutSuffix(e.Name(), ".recheck")
+		if !ValidID(id) {
 			continue
 		}
-		// Only its entry: a job may be using the set right now.
-		if err := removeFile(s.set(set.ID)); err != nil {
-			return err
+		var set Manifest
+		switch {
+		case id == own:
+			set = m
+		case gone:
+			// A job may still run in the tree of a set that went before. One
+			// that can't be read holds up nothing: the tree's next use reads
+			// all of it.
+			set, _ = readEntry(s.recheck(id), id)
+		default:
+			if set, err = readEntry(s.set(id), id); err != nil {
+				// Whether it names one can't be told: it stays, and its next
+				// use finds out.
+				if err := s.distrust(id); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		hit := false
+		for _, f := range set.Files {
+			if bad[f.SHA256] {
+				hit = true
+				inTrees[filepath.Join(s.tree(id), filepath.FromSlash(f.Path))] = f
+			}
+		}
+		if hit && !gone {
+			if err := s.retire(id); err != nil {
+				return err
+			}
 		}
 	}
 	for sha := range bad {
@@ -590,7 +635,58 @@ func (s *Store) drop(m Manifest, bad map[string]bool) error {
 			return err
 		}
 	}
+	for path, f := range inTrees {
+		// A copy or an older clone may be right still. One that can't go is
+		// found by the tree's next use.
+		if ok, _ := holds(path, f); !ok {
+			_ = removeFile(path)
+		}
+	}
 	return damaged
+}
+
+// retire takes the set id out of the store because of a damaged file. Only
+// its entry goes, as a job may be using the set right now, and stays as the
+// note to read its tree. The caller holds the store's lock.
+func (s *Store) retire(id string) error {
+	now := s.now()
+	_ = os.Chtimes(s.set(id), now, now) // when it went
+	return os.Rename(s.set(id), s.recheck(id))
+}
+
+// distrust has the next use of the set id read all of its tree.
+func (s *Store) distrust(id string) error {
+	f, err := os.OpenFile(s.recheck(id), os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// entered is the entry of the set id, nil when it has none. The entry of a
+// set that went and came back is another file.
+func (s *Store) entered(id string) fs.FileInfo {
+	info, err := os.Lstat(s.set(id))
+	if err != nil {
+		return nil
+	}
+	return info
+}
+
+// settle ends a use that put stored files somewhere without reading them,
+// and began when the set's entry was entry. If the set went meanwhile, one
+// of them may be the damaged one. If not, done runs before it can go.
+func (s *Store) settle(id string, entry fs.FileInfo, done func()) error {
+	unlock, err := filelock.LockShared(s.lock())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if now := s.entered(id); entry == nil || now == nil || !os.SameFile(entry, now) {
+		return ErrNoSet
+	}
+	done()
+	return nil
 }
 
 // --- Removing ---------------------------------------------------------------
@@ -637,7 +733,8 @@ func (s *Store) Remove(id string, before time.Time, keep map[string]bool) (int64
 // removeRest removes what is left of a set once its entry is gone. Its lock
 // goes last, released first, as Windows removes no open file.
 func (s *Store) removeRest(id string, release func()) error {
-	if err := errors.Join(removeTree(s.tree(id)), removeTree(s.tree(id)+".tmp"), removeFile(s.tree(id)+".lock"), removeFile(s.used(id))); err != nil {
+	if err := errors.Join(removeTree(s.tree(id)), removeTree(s.tree(id)+".tmp"), removeFile(s.tree(id)+".lock"),
+		removeFile(s.used(id)), removeFile(s.recheck(id))); err != nil {
 		return err
 	}
 	release()

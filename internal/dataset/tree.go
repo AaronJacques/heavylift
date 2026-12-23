@@ -74,28 +74,44 @@ func (u *InUse) Tree() (string, error) {
 		return "", err
 	}
 	defer unlock()
-	if _, err := os.Lstat(dir); err == nil {
-		return dir, u.mend(ctx, dir)
+	entry := s.entered(u.id) // before the look at the note, which drop leaves when the entry goes
+	look := sound
+	if _, err := os.Lstat(s.recheck(u.id)); !errors.Is(err, fs.ErrNotExist) {
+		look = holds
 	}
-	bad, err := u.checked(ctx)
+	if _, missing := os.Lstat(dir); missing == nil {
+		err = u.mend(ctx, dir, look)
+	} else {
+		err = u.makeTree(ctx, dir)
+	}
 	if err != nil {
 		return "", err
 	}
+	return dir, s.settle(u.id, entry, func() { _ = removeFile(s.recheck(u.id)) })
+}
+
+// makeTree makes the tree at dir, whole or not at all.
+func (u *InUse) makeTree(ctx context.Context, dir string) error {
+	s := u.store
+	bad, err := u.checked(ctx)
+	if err != nil {
+		return err
+	}
 	if len(bad) > 0 {
-		return "", s.drop(u.Manifest, bad)
+		return s.drop(u.Manifest, bad)
 	}
 	tmp := dir + ".tmp"
 	if err := removeTree(tmp); err != nil {
-		return "", err
+		return err
 	}
 	if err := u.makeDirs(tmp); err != nil {
-		return "", err
+		return err
 	}
 	if err := u.placeAll(ctx, u.Manifest.Files, tmp); err != nil {
 		_ = removeTree(tmp)
-		return "", err
+		return err
 	}
-	return dir, os.Rename(tmp, dir)
+	return os.Rename(tmp, dir)
 }
 
 func (u *InUse) makeDirs(dir string) error {
@@ -197,9 +213,9 @@ func (s *Store) copyFile(f File, dst string, mode fs.FileMode) (bool, error) {
 	return true, finish(dst, mode)
 }
 
-// mend looks at every file of a tree made before, and puts right what
-// changed there while the store still has it.
-func (u *InUse) mend(ctx context.Context, dir string) error {
+// mend looks at every file of a tree made before, as look does, and puts
+// right what changed there while the store still has it.
+func (u *InUse) mend(ctx context.Context, dir string, look func(string, File) (bool, error)) error {
 	s := u.store
 	files, dirs := map[string]bool{}, map[string]bool{".": true}
 	for _, f := range u.Manifest.Files {
@@ -235,13 +251,13 @@ func (u *InUse) mend(ctx context.Context, dir string) error {
 	var broken []File
 	var mu sync.Mutex
 	err = each(ctx, u.Manifest.Files, func(f File) error {
-		ok, err := sound(filepath.Join(dir, filepath.FromSlash(f.Path)), f)
+		ok, err := look(filepath.Join(dir, filepath.FromSlash(f.Path)), f)
 		if err != nil || ok {
 			return err
 		}
 		stored := f.Size == 0
 		if !stored {
-			if stored, err = sound(s.blob(f.SHA256), f); err != nil {
+			if stored, err = look(s.blob(f.SHA256), f); err != nil {
 				return err
 			}
 		}
@@ -287,6 +303,7 @@ func (u *InUse) Copy(ctx context.Context, dst string) (verified bool, err error)
 		return false, fmt.Errorf("%s isn't empty", dst)
 	}
 	s := u.store
+	entry := s.entered(u.id)
 	bad, err := u.checked(ctx)
 	if err != nil {
 		return false, err
@@ -326,6 +343,9 @@ func (u *InUse) Copy(ctx context.Context, dst string) (verified bool, err error)
 	})
 	if err == nil && len(bad) > 0 {
 		err = s.drop(u.Manifest, bad)
+	}
+	if err == nil && cloned.Load() {
+		err = s.settle(u.id, entry, func() {})
 	}
 	return !cloned.Load(), err
 }
