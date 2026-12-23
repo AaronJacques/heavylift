@@ -90,20 +90,21 @@ func (c *Coordinator) commandEnded(ctx context.Context, j model.Job) (context.Co
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	cur, ok, _ := c.store.GetJob(j.ID)
-	if !ok {
+	if c.stopping {
+		cancel()
 		return ctx, cancel
 	}
-	if c.stopping || cur.State != model.StateRunning || cur.Attempt() != j.Attempt() {
+	cur, ok := c.updateRunLocked(j, func(cur *model.Job) {
+		if cur.CommandEndedAt.IsZero() { // else the last coordinator noted it
+			cur.CommandEndedAt = time.Now()
+		}
+		cur.Result = j.Result
+	})
+	if !ok {
 		cancel()
 		return ctx, cancel
 	}
 	c.cancels[j.ID] = cancel
-	if cur.CommandEndedAt.IsZero() { // else the last coordinator noted it
-		cur.CommandEndedAt = time.Now()
-	}
-	cur.Result = j.Result
-	_ = c.store.SaveJob(cur)
 	if cur.Result != nil && cur.Result.ExitCode != 0 {
 		c.failGroupLocked(cur) // now, not once its artifacts are here
 	}
@@ -137,12 +138,11 @@ func (c *Coordinator) collectOverLink(ctx context.Context, m model.Machine, j mo
 
 // noteArtifactsMissing records why the artifacts j declared didn't come back.
 func (c *Coordinator) noteArtifactsMissing(j model.Job, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if cur, ok, _ := c.store.GetJob(j.ID); ok && cur.State == model.StateRunning && len(cur.Artifacts) > 0 {
-		cur.ArtifactsMissing = err.Error()
-		_ = c.store.SaveJob(cur)
-	}
+	c.updateRun(j, func(cur *model.Job) {
+		if len(cur.Artifacts) > 0 {
+			cur.ArtifactsMissing = err.Error()
+		}
+	})
 }
 
 // failedRunArtifacts brings back what a failed job declared and the

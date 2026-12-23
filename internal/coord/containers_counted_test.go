@@ -24,7 +24,7 @@ func TestAHereJobsCountedContainersAreInItsResultAndSize(t *testing.T) {
 	if err := c.store.SaveJob(j); err != nil {
 		t.Fatal(err)
 	}
-	c.finishJob(j.ID, model.StateDone, 0, 6144, 3.5, 4, "", "", model.Machine{Name: "box"})
+	c.finishJob(j, model.StateDone, 0, 6144, 3.5, 4, "", "", model.Machine{Name: "box"})
 	done, _, _ := c.store.GetJob(j.ID)
 	if got := done.UsageSummary(); !strings.Contains(got, "used 6G of 14G asked (with the containers it started)") {
 		t.Fatalf("usage %q", got)

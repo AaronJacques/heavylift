@@ -1142,18 +1142,32 @@ func (c *Coordinator) shedForMemoryLocked(machines []model.Machine, running []mo
 // MinOwnMemMB is the least a clamped job's own container is capped at.
 const MinOwnMemMB = 512
 
-func (c *Coordinator) runJob(j model.Job, m model.Machine) {
-	defer c.trackRun(j)()
-	ctx, cancel := context.WithCancel(context.Background())
+// beginRun is the context of j's run, which cancelling the job or sending it
+// back to the queue ends, and what to call once the run is over. It says false
+// when that happened already, and the run must not go on.
+func (c *Coordinator) beginRun(j model.Job) (ctx context.Context, done func(), ok bool) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.runningLocked(j); !ok {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
 	c.cancels[j.ID] = cancel
-	c.mu.Unlock()
-	defer func() {
+	return ctx, func() {
 		cancel()
 		c.mu.Lock()
 		delete(c.cancels, j.ID)
 		c.mu.Unlock()
-	}()
+	}, true
+}
+
+func (c *Coordinator) runJob(j model.Job, m model.Machine) {
+	defer c.trackRun(j)()
+	ctx, done, ok := c.beginRun(j)
+	if !ok {
+		return // cancelled before it started
+	}
+	defer done()
 
 	// A later attempt (an infra retry, or a run after its machine was
 	// stopped) adds to the log: what ran before, and why it ran again,
@@ -1165,7 +1179,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 	_ = os.WriteFile(attachOffsetPath(j.LogPath), []byte("0"), 0o600)
 	logFile, err := os.OpenFile(j.LogPath, logFlags, 0o600)
 	if err != nil {
-		c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, "create log: "+err.Error(), "infra", m)
+		c.finishJob(j, model.StateLost, 1, 0, 0, 0, "create log: "+err.Error(), "infra", m)
 		return
 	}
 	defer logFile.Close()
@@ -1186,17 +1200,18 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 				strings.Join(j.SecretNames, ", "), m.Name, strings.Join(slices.Sorted(maps.Keys(sm)), ", "))
 		}
 		_, _ = fmt.Fprintln(logFile, "takt:", msg)
-		c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, msg, "infra", m)
+		c.finishJob(j, model.StateLost, 1, 0, 0, 0, msg, "infra", m)
 		return
 	}
 
 	history, _ := c.store.LoadHistoryStats()
 	eff := sched.EffectiveNeeds(j, history)
 	if from := sched.SizeOrigin(j, history); eff.MemMB != j.ReservedMemMB || eff.Cores != j.ReservedCores || from != j.SizedFrom {
-		j.ReservedMemMB = eff.MemMB
-		j.ReservedCores = eff.Cores
-		j.SizedFrom = from
-		c.saveRun(j)
+		if j, ok = c.updateRun(j, func(cur *model.Job) {
+			cur.ReservedMemMB, cur.ReservedCores, cur.SizedFrom = eff.MemMB, eff.Cores, from
+		}); !ok {
+			return
+		}
 	}
 	capCores := j.Needs.Cores
 	if capCores <= 0 {
@@ -1296,8 +1311,9 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 			c.handleInfraFailure(j, m, "ship git bundle: "+err.Error(), 0)
 			return
 		}
-		j.ShipSec = time.Since(shipStart).Seconds()
-		c.saveRun(j)
+		if j, ok = c.updateRun(j, func(cur *model.Job) { cur.ShipSec = time.Since(shipStart).Seconds() }); !ok {
+			return // cancelled, or back in the queue, while its checkout went out
+		}
 		// The worker checks out from its mirror, which the bundle filled.
 		req.RemoteGitURL = ""
 	}
@@ -1315,8 +1331,14 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		case errors.Is(err, link.ErrNotConnected):
 			c.requeueForLink(j, m, logFile, err) // the start never went out
 		default:
-			if c.isStopping() || !c.currentAttempt(j.ID, j.Attempt()) {
-				return // that is what broke it off: cancelled, or back in the queue
+			if c.isStopping() {
+				return
+			}
+			if !c.currentAttempt(j.ID, j.Attempt()) {
+				// That is what broke it off: cancelled, or back in the queue.
+				// The stop sent then may have come before the start.
+				c.stopOnWorker(m, j.ID)
+				return
 			}
 			// Only the answer may be lost: m is asked before it starts again.
 			_ = logFile.Close()
@@ -1332,12 +1354,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 // noteStarted records that j's machine took its start.
 func (c *Coordinator) noteStarted(j model.Job) model.Job {
 	j.Starting = false
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if cur, ok, _ := c.store.GetJob(j.ID); ok && cur.State == model.StateRunning && cur.Attempt() == j.Attempt() {
-		cur.Starting = false
-		_ = c.store.SaveJob(cur)
-	}
+	c.updateRun(j, func(cur *model.Job) { cur.Starting = false })
 	return j
 }
 
@@ -1377,13 +1394,14 @@ func (c *Coordinator) requeueForLink(j model.Job, m model.Machine, logFile io.Wr
 		return // the next coordinator starts it again
 	}
 	now := time.Now()
-	if cur.LinkFailedSince.IsZero() || now.Sub(cur.LinkFailedSince) > LinkReattachWait {
-		cur.LinkFailedSince, cur.LinkRequeues = now, 0
+	since, trips := cur.LinkFailedSince, cur.LinkRequeues
+	if since.IsZero() || now.Sub(since) > LinkReattachWait {
+		since, trips = now, 0
 	}
-	if cur.LinkRequeues >= LinkStartRequeues {
-		reason := fmt.Sprintf("infra failure: the link to %s failed %d times as the job was starting, so it never started (last: %v)", host.Name, cur.LinkRequeues+1, err)
+	if trips >= LinkStartRequeues {
+		reason := fmt.Sprintf("infra failure: the link to %s failed %d times as the job was starting, so it never started (last: %v)", host.Name, trips+1, err)
 		_, _ = fmt.Fprintln(logFile, "takt: "+reason)
-		c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, reason, "infra", host)
+		c.finishJob(j, model.StateLost, 1, 0, 0, 0, reason, "infra", host)
 		return
 	}
 	// Offline now, before the hub's own word of the drop lands, so the
@@ -1392,26 +1410,40 @@ func (c *Coordinator) requeueForLink(j model.Job, m model.Machine, logFile io.Wr
 		c.markOffline(host.Name)
 	}
 	_, _ = fmt.Fprintf(logFile, "takt: the link to %s failed as the job was starting (%v); it never started, and goes back to the queue until %s reconnects\n", host.Name, err, host.Name)
-	attempt := cur.Attempt()
-	backToQueue(&cur)
-	cur.LinkRequeues++
-	cur.LinkWait = host.Name
-	cur.Reason = fmt.Sprintf("waits for %s to reconnect (its link failed as the job was starting: %v)", host.Name, err)
-	c.saveAttempt(cur, attempt)
+	c.updateRun(j, func(cur *model.Job) {
+		backToQueue(cur)
+		cur.LinkFailedSince, cur.LinkRequeues = since, trips+1
+		cur.LinkWait = host.Name
+		cur.Reason = fmt.Sprintf("waits for %s to reconnect (its link failed as the job was starting: %v)", host.Name, err)
+	})
 	c.triggerTick()
 }
 
-// saveRun stores j, which its run read a while ago, unless that run is over
-// meanwhile: a cancelled job must not come back.
-func (c *Coordinator) saveRun(j model.Job) { c.saveAttempt(j, j.Attempt()) }
-
-// saveAttempt stores j if its attempt is still the one running.
-func (c *Coordinator) saveAttempt(j model.Job, attempt int) {
+// updateRun changes job j as it is stored now, if the attempt that j's run
+// knows is still the one running, and returns it with whether it was so.
+// Every change that a run makes to its job goes through here: what the run
+// read earlier may be out of date, and a job that was cancelled or sent back
+// to the queue meanwhile stays so (TestJobsAreStoredUnderTheLock).
+func (c *Coordinator) updateRun(j model.Job, change func(cur *model.Job)) (model.Job, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.currentAttempt(j.ID, attempt) {
-		_ = c.store.SaveJob(j)
+	return c.updateRunLocked(j, change)
+}
+
+func (c *Coordinator) updateRunLocked(j model.Job, change func(cur *model.Job)) (model.Job, bool) {
+	cur, ok := c.runningLocked(j)
+	if !ok {
+		return cur, false
 	}
+	change(&cur)
+	return cur, c.store.SaveJob(cur) == nil
+}
+
+// runningLocked is j as it is stored now, and whether its attempt is still
+// the one running.
+func (c *Coordinator) runningLocked(j model.Job) (model.Job, bool) {
+	cur, ok, _ := c.store.GetJob(j.ID)
+	return cur, ok && cur.State == model.StateRunning && cur.Attempt() == j.Attempt()
 }
 
 // offlineRunWords says what a job still running on m, whose link dropped,
@@ -1550,21 +1582,19 @@ var errRestarted = errors.New("the coordinator restarted")
 func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64, capMem int, missed error) {
 	defer c.trackRun(j)()
 	defer c.followRun(j)()
-	ctx, cancel := context.WithCancel(context.Background())
-	c.mu.Lock()
-	c.cancels[j.ID] = cancel
-	c.mu.Unlock()
-	defer func() {
-		cancel()
-		c.mu.Lock()
-		delete(c.cancels, j.ID)
-		c.mu.Unlock()
-	}()
+	ctx, done, ok := c.beginRun(j)
+	if !ok {
+		// Cancelled, or back in the queue, as it started: the stop sent then
+		// may have come before the start.
+		c.stopOnWorker(m, j.ID)
+		return
+	}
+	defer done()
 
 	logFile, err := os.OpenFile(j.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		if !c.isStopping() {
-			c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, "open log: "+err.Error(), "infra", m)
+			c.finishJob(j, model.StateLost, 1, 0, 0, 0, "open log: "+err.Error(), "infra", m)
 		}
 		return
 	}
@@ -1649,7 +1679,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		if timedOut {
 			c.stopOnWorker(m, j.ID)
 		}
-		c.finishJob(j.ID, model.StateFailed, 124, 0, 0, 0, fmt.Sprintf("timeout after %ds", j.TimeoutSec), "timeout", m)
+		c.finishJob(j, model.StateFailed, 124, 0, 0, 0, fmt.Sprintf("timeout after %ds", j.TimeoutSec), "timeout", m)
 		return
 	}
 	if neverStarted(j, res) {
@@ -1684,17 +1714,11 @@ const RunnerLostRequeues = 2
 // (handleInfraFailure says why).
 func (c *Coordinator) requeueRunnerLost(j model.Job, m model.Machine) bool {
 	m = c.hostOf(m)
-	c.mu.Lock()
-	cur, ok, _ := c.store.GetJob(j.ID)
-	if !ok || cur.State != model.StateRunning || cur.Attempt() != j.Attempt() || cur.Here ||
-		cur.RunnerLost >= RunnerLostRequeues {
-		c.mu.Unlock()
+	if cur, _, _ := c.store.GetJob(j.ID); cur.Here || cur.RunnerLost >= RunnerLostRequeues {
 		return false
 	}
-	cur.RunnerLost++
-	err := c.store.SaveJob(cur)
-	c.mu.Unlock()
-	return err == nil && c.requeue(j.ID, m, m.Name+" restarted and lost this job's run; back to the queue", RequeueStopWait)
+	_, ok := c.updateRun(j, func(cur *model.Job) { cur.RunnerLost++ })
+	return ok && c.requeue(j.ID, m, m.Name+" restarted and lost this job's run; back to the queue", RequeueStopWait)
 }
 
 func (c *Coordinator) stopOnWorker(m model.Machine, jobID string) {
@@ -1725,7 +1749,7 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 		return
 	}
 	if res.PrepareSec > 0 || res.CheckoutSec > 0 || res.RunSec > 0 || res.SidecarPeakMB > 0 || res.OOMKills != cur.OOMKills || res.RanContainers || res.ContainersCounted || res.PeakGPUMemMB != cur.PeakGPUMemMB {
-		if latest, ok, _ := c.store.GetJob(j.ID); ok {
+		if _, ok := c.updateRun(j, func(latest *model.Job) {
 			latest.PeakGPUMemMB = res.PeakGPUMemMB
 			latest.RanContainers = res.RanContainers
 			latest.ContainersCounted = res.ContainersCounted
@@ -1734,7 +1758,8 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 			latest.CheckoutSec = res.CheckoutSec
 			latest.RunSec = res.RunSec
 			latest.OOMKills = res.OOMKills
-			_ = c.store.SaveJob(latest)
+		}); !ok {
+			return
 		}
 	}
 	cur.OOMKills = res.OOMKills
@@ -1778,13 +1803,12 @@ func (c *Coordinator) collectAndFinish(ctx context.Context, j model.Job, m model
 		return
 	}
 	if len(hints) > 0 || len(wanted) > len(j.Artifacts) {
-		if latest, ok, _ := c.store.GetJob(j.ID); ok {
+		c.updateRun(j, func(latest *model.Job) {
 			latest.FailHints = hints
 			if len(wanted) > len(latest.Artifacts) {
 				latest.Artifacts = wanted // so its client fetches the screenshots too
 			}
-			_ = c.store.SaveJob(latest)
-		}
+		})
 	}
 	c.finishAs(j, m, res, artifacts)
 }
@@ -1795,7 +1819,7 @@ func (c *Coordinator) finishAs(j model.Job, m model.Machine, res model.RunResult
 	if res.ExitCode != 0 {
 		state = model.StateFailed
 	}
-	c.finishJobSharing(j.ID, state, res.ExitCode, res.PeakMemMB, res.AvgCPUCores, res.PeakCPUCores, res.Reason, "", m, artifacts)
+	c.finishJobSharing(j, state, res.ExitCode, res.PeakMemMB, res.AvgCPUCores, res.PeakCPUCores, res.Reason, "", m, artifacts)
 }
 
 // endWithoutArtifacts ends j, whose command had ended when its run on m was
@@ -1805,7 +1829,7 @@ func (c *Coordinator) endWithoutArtifacts(j model.Job, m model.Machine, why stri
 	appendJobLog(j.LogPath, "its artifacts didn't come back: "+why)
 	c.noteArtifactsMissing(j, errors.New(why))
 	if j.Result == nil {
-		c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, "its command ended, but its result was lost: "+why, "infra", m)
+		c.finishJob(j, model.StateLost, 1, 0, 0, 0, "its command ended, but its result was lost: "+why, "infra", m)
 		return
 	}
 	c.finishAs(j, m, *j.Result, nil)
@@ -1842,17 +1866,19 @@ func (c *Coordinator) handleMemoryCapOOM(j model.Job, m model.Machine, capMemMB,
 		}
 	}
 	if j.Retries == 0 && bumped > capMemMB {
-		j.Retries++
-		j.Needs.MemMB = bumped
-		j.MemClampMB, j.ClampNote = 0, "" // judged again against the bigger ask
-		j.State = model.StateQueued
-		j.Machine, j.VM, j.PlaceNote = "", "", ""
-		j.PeakMemMB = observed
-		j.WasteCause = "infra"
-		j.Reason = fmt.Sprintf("retrying with %s after it was %s", worker.FormatMemCap(bumped), stopped)
-		say(fmt.Sprintf("%s; retrying with %s", stopped, worker.FormatMemCap(bumped)))
-		_ = c.store.SaveJob(j)
-		c.triggerTick()
+		if _, ok := c.updateRun(j, func(cur *model.Job) {
+			cur.Retries++
+			cur.Needs.MemMB = bumped
+			cur.MemClampMB, cur.ClampNote = 0, "" // judged again against the bigger ask
+			cur.State, cur.Starting = model.StateQueued, false
+			cur.Machine, cur.VM, cur.PlaceNote = "", "", ""
+			cur.PeakMemMB = observed
+			cur.WasteCause = "infra"
+			cur.Reason = fmt.Sprintf("retrying with %s after it was %s", worker.FormatMemCap(bumped), stopped)
+		}); ok {
+			say(fmt.Sprintf("%s; retrying with %s", stopped, worker.FormatMemCap(bumped)))
+			c.triggerTick()
+		}
 		return
 	}
 	switch {
@@ -1862,7 +1888,7 @@ func (c *Coordinator) handleMemoryCapOOM(j model.Job, m model.Machine, capMemMB,
 		stopped += "; no machine has more memory to retry it with"
 	}
 	say(stopped)
-	c.finishJob(j.ID, model.StateLost, 137, observed, 0, 0, stopped, "infra", m)
+	c.finishJob(j, model.StateLost, 137, observed, 0, 0, stopped, "infra", m)
 }
 
 func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason string, peakMemMB int) {
@@ -1879,13 +1905,14 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 	}
 	// It ran in the per-user install this machine moved from (worker/movedjobs.go).
 	if strings.HasPrefix(reason, worker.MovedLeft) {
-		c.finishJob(j.ID, model.StateLost, 1, peakMemMB, 0, 0, reason, "", m)
+		c.finishJob(j, model.StateLost, 1, peakMemMB, 0, 0, reason, "", m)
 		return
 	}
 	if strings.HasPrefix(reason, worker.MovedRequeue) {
-		backToQueue(&j) // a new attempt, with no failure or retry counted
-		j.Reason = reason
-		_ = c.store.SaveJob(j)
+		c.updateRun(j, func(cur *model.Job) {
+			backToQueue(cur) // a new attempt, with no failure or retry counted
+			cur.Reason = reason
+		})
 		c.triggerTick()
 		return
 	}
@@ -1908,7 +1935,7 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 	if j.Here {
 		why := hereNotRerun(m.Name, reason)
 		appendJobLog(j.LogPath, why)
-		c.finishJob(j.ID, model.StateLost, 1, peakMemMB, 0, 0, why, "infra", m)
+		c.finishJob(j, model.StateLost, 1, peakMemMB, 0, 0, why, "infra", m)
 		return
 	}
 
@@ -1931,38 +1958,39 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 			}
 		}
 		if hasAlternative {
-			j.Retries++
-			j.State, j.Starting = model.StateQueued, false
-			j.Machine, j.VM, j.PlaceNote = "", "", ""
-			j.Reason = "retrying elsewhere after infra failure: " + reason
-			_ = c.store.SaveJob(j)
+			c.updateRun(j, func(cur *model.Job) {
+				cur.TriedMachines, cur.TriedAt = append(cur.TriedMachines, m.Name), now
+				cur.Retries++
+				cur.State, cur.Starting = model.StateQueued, false
+				cur.Machine, cur.VM, cur.PlaceNote = "", "", ""
+				cur.Reason = "retrying elsewhere after infra failure: " + reason
+			})
 			c.triggerTick()
 			return
 		}
 	}
-	c.finishJob(j.ID, model.StateLost, 1, peakMemMB, 0, 0, "infra failure: "+reason, "infra", m)
+	c.finishJob(j, model.StateLost, 1, peakMemMB, 0, 0, "infra failure: "+reason, "infra", m)
 }
 
-func (c *Coordinator) finishJob(jobID string, state model.JobState, exitCode, peakMemMB int, avgCores, peakCores float64, reason, wasteCause string, m model.Machine) {
-	c.finishJobSharing(jobID, state, exitCode, peakMemMB, avgCores, peakCores, reason, wasteCause, m, nil)
+// finishJob ends j's attempt, if it is the one still running.
+func (c *Coordinator) finishJob(j model.Job, state model.JobState, exitCode, peakMemMB int, avgCores, peakCores float64, reason, wasteCause string, m model.Machine) {
+	c.finishJobSharing(j, state, exitCode, peakMemMB, avgCores, peakCores, reason, wasteCause, m, nil)
 }
 
 // finishJobSharing is finishJob for a run whose artifacts (a gzipped tar)
 // the jobs attached to it get as well.
-func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitCode, peakMemMB int, avgCores, peakCores float64, reason, wasteCause string, m model.Machine, artifacts []byte) {
+func (c *Coordinator) finishJobSharing(run model.Job, state model.JobState, exitCode, peakMemMB int, avgCores, peakCores float64, reason, wasteCause string, m model.Machine, artifacts []byte) {
 	m = c.hostOf(m) // history, sizing and failures count against the physical machine
-	if j, ok, _ := c.store.GetJob(jobID); ok {
-		_ = os.Remove(attachOffsetPath(j.LogPath)) // the job is over; nothing attaches again
-	}
-	now := time.Now()
+	jobID, now := run.ID, time.Now()
 	c.mu.Lock()
-	j, ok, _ := c.store.GetJob(jobID)
-	if !ok || j.State != model.StateRunning {
+	j, ok := c.runningLocked(run)
+	if !ok {
 		// Already over, or back in the queue (its machine was stopped):
 		// the run that ended here no longer decides how the job ends.
 		c.mu.Unlock()
 		return
 	}
+	_ = os.Remove(attachOffsetPath(j.LogPath)) // the job is over; nothing attaches again
 	j.State, j.Starting, j.Result = state, false, nil
 	j.ExitCode = exitCode
 	j.PeakMemMB = peakMemMB

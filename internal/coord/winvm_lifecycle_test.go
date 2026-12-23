@@ -226,7 +226,7 @@ func TestWindowsVMJobRecordedUnderItsHost(t *testing.T) {
 	}
 	name := startVM(t, c, j, "workstation")
 	vm, _, _ := c.store.GetMachine(name)
-	c.finishJob(j.ID, model.StateDone, 0, 900, 1, 2, "", "", vm)
+	c.finishJob(j, model.StateDone, 0, 900, 1, 2, "", "", vm)
 
 	hist, err := c.store.LoadHistoryStats()
 	if err != nil {

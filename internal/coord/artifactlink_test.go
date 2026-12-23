@@ -252,7 +252,7 @@ func TestARunsDurationLeavesOutTheWaitForItsArtifacts(t *testing.T) {
 	if err := c.store.SaveJob(j); err != nil {
 		t.Fatal(err)
 	}
-	c.finishJob(j.ID, model.StateDone, 0, 300, 1, 1, "", "", model.Machine{Name: "win-pc"})
+	c.finishJob(j, model.StateDone, 0, 300, 1, 1, "", "", model.Machine{Name: "win-pc"})
 	hist, err := c.store.LoadHistoryStats()
 	if err != nil || len(hist) == 0 {
 		t.Fatalf("history %+v %v", hist, err)

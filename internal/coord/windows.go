@@ -260,7 +260,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 			_, _ = c.addEvent(host.Name, WorkerEvent{Kind: "windows-setup", Text: fmt.Sprintf(
 				"%s on %s; its Windows jobs fail until takt.yml's windows or the Windows image changes (the log is job %s's)", reason, machineLabelFor(host), j.ID)})
 		}
-		c.finishJob(j.ID, model.StateFailed, 1, 0, 0, 0, reason, "", host)
+		c.finishJob(j, model.StateFailed, 1, 0, 0, 0, reason, "", host)
 		return true
 	}
 	if err != nil {
@@ -345,16 +345,12 @@ func (c *Coordinator) workerRestarted(host model.Machine) bool {
 // image): a new attempt, with no failure counted against the host and no
 // retry used, so the host may take it again.
 func (c *Coordinator) backToQueueAfterRestart(j model.Job, host model.Machine, logFile *os.File) {
-	c.mu.Lock()
-	cur, ok, _ := c.store.GetJob(j.ID)
-	if !ok || cur.State != model.StateRunning || cur.Attempt() != j.Attempt() {
-		c.mu.Unlock()
+	if _, ok := c.updateRun(j, func(cur *model.Job) {
+		backToQueue(cur)
+		cur.SetupSec, cur.Step = 0, ""
+	}); !ok {
 		return
 	}
-	backToQueue(&cur)
-	cur.SetupSec, cur.Step = 0, ""
-	_ = c.store.SaveJob(cur)
-	c.mu.Unlock()
 	fmt.Fprintf(logFile, "\ntakt: %s's worker restarted (a Takt update) while starting this job's VM, so it went back to the queue\n", machineLabelFor(host))
 	c.triggerTick()
 }
@@ -402,12 +398,7 @@ var waitVMLinkedTick = time.Second
 // the dashboard shows meanwhile, and returns j with them.
 func (c *Coordinator) setSetupSec(j model.Job, sec float64, step string) model.Job {
 	j.SetupSec, j.Step = sec, step
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if cur, ok, _ := c.store.GetJob(j.ID); ok && cur.State == model.StateRunning && cur.Attempt() == j.Attempt() {
-		cur.SetupSec, cur.Step = sec, step
-		_ = c.store.SaveJob(cur)
-	}
+	c.updateRun(j, func(cur *model.Job) { cur.SetupSec, cur.Step = sec, step })
 	return j
 }
 
@@ -538,8 +529,8 @@ func (c *Coordinator) reattachWindowsVM(j model.Job, capMem int) {
 func (c *Coordinator) lostWindowsVMAttempt(j model.Job) {
 	c.endWindowsVM(winVMMachine(j), j.Machine, j.ID, j.Attempt())
 	c.mu.Lock()
-	cur, ok, _ := c.store.GetJob(j.ID)
-	if !ok || cur.State != model.StateRunning || cur.Attempt() != j.Attempt() {
+	cur, ok := c.runningLocked(j)
+	if !ok {
 		c.mu.Unlock()
 		return
 	}
@@ -549,10 +540,9 @@ func (c *Coordinator) lostWindowsVMAttempt(j model.Job) {
 		c.endWithoutArtifacts(cur, model.Machine{Name: host}, "its Windows VM on "+host+" didn't come back after the coordinator restarted")
 		return
 	}
-	backToQueue(&cur)
-	err := c.store.SaveJob(cur)
+	_, ok = c.updateRunLocked(j, backToQueue)
 	c.mu.Unlock()
-	if err != nil {
+	if !ok {
 		return
 	}
 	if f, err := os.OpenFile(j.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {

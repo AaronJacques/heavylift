@@ -261,7 +261,7 @@ func TestACancelIsNotUndoneByTheRunItEnds(t *testing.T) {
 		if err := c.Cancel(j.ID, "cancelled by user"); err != nil {
 			t.Fatal(err)
 		}
-		c.saveRun(j)
+		c.updateRun(j, func(cur *model.Job) { cur.ShipSec = 1 })
 		check(t, c, j)
 	})
 }

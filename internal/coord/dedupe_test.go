@@ -236,7 +236,7 @@ func TestAttachedJobsGetTheArtifactsInTheirOwnCheckout(t *testing.T) {
 		waited <- j
 	}()
 	time.Sleep(50 * time.Millisecond)
-	c.finishJobSharing(orig.ID, model.StateDone, 0, 100, 1, 1, "", "", model.Machine{Name: "workstation"}, data)
+	c.finishJobSharing(orig, model.StateDone, 0, 100, 1, 1, "", "", model.Machine{Name: "workstation"}, data)
 
 	// The waiting client: the result, then the artifacts in its checkout.
 	var done model.Job
@@ -285,7 +285,7 @@ func TestPerUserCoordinatorWritesAnAttachedJobsArtifacts(t *testing.T) {
 	if err != nil || aj.AttachedTo != orig.ID {
 		t.Fatalf("%+v %v", aj, err)
 	}
-	c.finishJobSharing(orig.ID, model.StateDone, 0, 100, 1, 1, "", "", model.Machine{Name: "workstation"},
+	c.finishJobSharing(orig, model.StateDone, 0, 100, 1, 1, "", "", model.Machine{Name: "workstation"},
 		artifactsTar(t, map[string]string{"gallery/sheets-x/tiles/a.png": "tile-a"}))
 	if readTile(t, dir) != "tile-a" {
 		t.Fatal("the attached job's checkout has no tile")

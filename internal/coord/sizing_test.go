@@ -72,7 +72,7 @@ func TestARunThatStartedContainersSizesNothing(t *testing.T) {
 		if err := c.store.SaveJob(j); err != nil {
 			t.Fatal(err)
 		}
-		c.finishJob(j.ID, model.StateDone, 0, 12, 0.1, 0.3, "", "", model.Machine{Name: "box"})
+		c.finishJob(j, model.StateDone, 0, 12, 0.1, 0.3, "", "", model.Machine{Name: "box"})
 		done, _, _ := c.store.GetJob(j.ID)
 		if containers && done.SizingHint != "" {
 			t.Fatalf("a hint from the docker client's 12M: %q", done.SizingHint)

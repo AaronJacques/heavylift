@@ -18,10 +18,11 @@ import (
 // staysPut says whether j, running on host, stays there while Takt can't reach
 // host: not when host said it was shutting down or going to sleep, which
 // ended the run or stopped it, nor when another regular machine can take
-// it. A --here job runs nowhere else. Its link says whether host is within
-// reach, not its record, which a drop reaches a moment later.
+// it, nor once j's command ended, which nothing would do twice. A --here
+// job runs nowhere else. Its link says whether host is within reach, not
+// its record, which a drop reaches a moment later.
 func (c *Coordinator) staysPut(j model.Job, host model.Machine, now time.Time) bool {
-	if c.hub.Connected(host.Name) || !host.ShutDownAt.IsZero() || host.Asleep() {
+	if !j.CommandEndedAt.IsZero() || c.hub.Connected(host.Name) || !host.ShutDownAt.IsZero() || host.Asleep() {
 		return false
 	}
 	if j.Here {
@@ -75,7 +76,7 @@ func (c *Coordinator) waitForRun(ctx context.Context, j model.Job, m model.Machi
 		switch {
 		case j.Starting && (stays || j.Here && joined) && now.Before(until):
 		case stays && pastLimit(j):
-			c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, outOfTimeWords(j, host, now), "infra", host)
+			c.finishJob(j, model.StateLost, 1, 0, 0, 0, outOfTimeWords(j, host, now), "infra", host)
 			return false, true
 		case stays:
 		case j.Here:
