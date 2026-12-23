@@ -1255,3 +1255,166 @@ func TestLeftoversHoldListsCutOff(t *testing.T) {
 		t.Errorf("then the store holds %q, want %q", after, before)
 	}
 }
+
+// Where files are copied, every byte is read and checked: a change nothing
+// else shows must not reach a job, nor count as verified.
+func TestCopyingFindsSilentDamage(t *testing.T) {
+	damaged := func(t *testing.T, s *Store, err error) {
+		t.Helper()
+		var d *DamagedError
+		if !errors.As(err, &d) || d.Files != 2 { // "one" is in the set twice
+			t.Errorf("silent damage: %v", err)
+		}
+		if len(s.Sets()) != 0 || slices.Contains(blobs(t, s), sha("one")) {
+			t.Errorf("the store keeps it: sets %+v, files %q", s.Sets(), blobs(t, s))
+		}
+	}
+	t.Run("for a native job", func(t *testing.T) {
+		s := Open(t.TempDir())
+		placing["copies"](s)
+		id := store(t, s, "d", photos)
+		spoil(t, s.blob(sha("one")))
+		dst := filepath.Join(t.TempDir(), "copy")
+		_, err := use(t, s, id).Copy(context.Background(), dst)
+		damaged(t, s, err)
+		if _, err := os.Stat(dst); !errors.Is(err, fs.ErrNotExist) {
+			t.Error("the wrong copy is left")
+		}
+	})
+	t.Run("for a new tree", func(t *testing.T) {
+		s := Open(t.TempDir())
+		placing["copies"](s)
+		id := store(t, s, "d", photos)
+		spoil(t, s.blob(sha("one")))
+		_, err := use(t, s, id).Tree()
+		damaged(t, s, err)
+		if _, err := os.Stat(s.tree(id)); !errors.Is(err, fs.ErrNotExist) {
+			t.Error("a tree with a wrong file is there")
+		}
+	})
+	t.Run("for a tree that lacks a file", func(t *testing.T) {
+		s := Open(t.TempDir())
+		placing["copies"](s)
+		id := store(t, s, "d", photos)
+		if err := os.Remove(filepath.Join(treeOf(t, s, id), "a.jpg")); err != nil {
+			t.Fatal(err)
+		}
+		spoil(t, s.blob(sha("one")))
+		_, err := use(t, s, id).Tree()
+		damaged(t, s, err)
+	})
+}
+
+// A file gets its place once its content is on the disk: a power cut in
+// between must not leave an empty one that looks stored.
+func TestFilesReachTheDiskBeforeTheirPlace(t *testing.T) {
+	big := strings.Repeat("x", largeFile+1)
+	s := Open(t.TempDir())
+	var mu sync.Mutex
+	var did []string
+	note := func(what string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if got := blobs(t, s); len(got) > 0 {
+			t.Errorf("%s: %q have their places already", what, got)
+		}
+		did = append(did, what)
+	}
+	s.write = func(f *os.File) error {
+		b, err := os.ReadFile(f.Name())
+		note("write " + string(b))
+		return errors.Join(err, f.Sync())
+	}
+	s.flush = func(string) error { note("flush"); return nil }
+	s.sync = func(f *os.File) error { note("sync"); return f.Sync() }
+	if _, err := s.Put(pack(t, "one", "two", "three")); err != nil {
+		t.Fatal(err)
+	}
+	if len(did) != 4 || did[3] != "flush" {
+		t.Fatalf("it did %q", did)
+	}
+	slices.Sort(did[:3])
+	if !slices.Equal(did[:3], []string{"write one", "write three", "write two"}) {
+		t.Errorf("before the flush: %q", did)
+	}
+	s, did = Open(t.TempDir()), nil
+	s.sync = func(f *os.File) error { note("sync"); return f.Sync() }
+	if _, err := s.Put(pack(t, big)); err != nil || !slices.Equal(did, []string{"sync"}) {
+		t.Errorf("a large file: %q, %v", did, err)
+	}
+
+	broken := errors.New("the disk is gone")
+	for what, breaks := range map[string]func(*Store){
+		"write": func(s *Store) { s.write = func(*os.File) error { return broken } },
+		"flush": func(s *Store) { s.flush = func(string) error { return broken } },
+		"sync":  func(s *Store) { s.sync = func(*os.File) error { return broken } },
+	} {
+		s := Open(t.TempDir())
+		breaks(s)
+		p := pack(t, "one", "two")
+		if what == "sync" {
+			p = pack(t, big)
+		}
+		if _, err := s.Put(p); !errors.Is(err, broken) || len(blobs(t, s)) > 0 {
+			t.Errorf("without %s, stored %q: %v", what, blobs(t, s), err)
+		}
+	}
+}
+
+// What is about to be entered or used may be removed at that moment: who
+// removes it holds the lock, and the look that counts comes after.
+func TestLocksComeBeforeTheLookThatCounts(t *testing.T) {
+	waits := func(t *testing.T, done chan error) {
+		t.Helper()
+		select {
+		case err := <-done:
+			t.Fatalf("it didn't wait for the lock: %v", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	t.Run("entering a set", func(t *testing.T) {
+		s := Open(t.TempDir())
+		if _, err := s.Put(pack(t, "one", "two")); err != nil {
+			t.Fatal(err)
+		}
+		unlock, err := filelock.Lock(s.lock()) // a cleanup
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		var want []Wanted
+		go func() {
+			var err error
+			want, err = s.Commit(set(t, photos), "d")
+			done <- err
+		}()
+		waits(t, done)
+		err = removeFile(s.blob(sha("two")))
+		unlock()
+		if err := errors.Join(err, <-done); err != nil || !slices.Equal(want, []Wanted{{sha("two"), 3, 0}}) || len(s.Sets()) != 0 {
+			t.Errorf("a file went meanwhile: it wants %v, %v, and has %+v", want, err, s.Sets())
+		}
+	})
+	t.Run("using a set", func(t *testing.T) {
+		s := Open(t.TempDir())
+		id := store(t, s, "d", photos)
+		unlock, err := filelock.Lock(s.set(id) + ".lock") // Remove
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			u, err := s.Use(id)
+			if err == nil {
+				u.Release()
+			}
+			done <- err
+		}()
+		waits(t, done)
+		err = removeFile(s.set(id))
+		unlock()
+		if used := <-done; err != nil || !errors.Is(used, ErrNoSet) {
+			t.Errorf("the set went meanwhile: %v, %v", used, err)
+		}
+	})
+}
