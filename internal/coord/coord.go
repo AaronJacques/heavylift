@@ -673,7 +673,7 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 		if !cur.AsleepSince.Equal(m.AsleepSince) && !lidChanged {
 			updated.AsleepSince = cur.AsleepSince
 		}
-		updated.KeepWithDocker(cur)
+		updated.KeepWithDocker(cur, updated.LastProbeAt)
 		woke := false
 		if c.linkDroppedAt[m.Name].After(linkUp) {
 			updated.Online, updated.OfflineSince = false, c.linkDroppedAt[m.Name]
@@ -708,8 +708,9 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 func (c *Coordinator) fleet() ([]model.Machine, error) {
 	ms, err := c.store.ListMachines()
 	for i := range ms {
-		if !ms[i].Online || ms[i].Asleep() {
+		if ms[i].WithDocker != nil && (!ms[i].Online || ms[i].Asleep()) {
 			ms[i] = ms[i].LastWithDocker()
+			maskCapabilities(&ms[i]) // its settings may have changed since
 		}
 		ms[i].Linked = c.hub.Connected(ms[i].Name)
 	}

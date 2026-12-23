@@ -15,7 +15,7 @@ import (
 func dockerLess(m model.Machine, setupNote bool) model.Machine {
 	m.Docker = nil
 	m.Features = slices.DeleteFunc(slices.Clone(m.Features), func(f string) bool {
-		return f == "docker" || f == "linux-vm" || m.OS == "windows" && f == "linux" || m.OS == "linux" && f == "cuda"
+		return f == "docker" || f == "postgres" || f == "linux-vm" || m.OS == "windows" && f == "linux" || m.OS == "linux" && f == "cuda"
 	})
 	if setupNote {
 		m.Readiness = []model.ReadyItem{{What: "Docker", Detail: "the daemon isn't running", Fix: "sudo systemctl start docker", Blocking: true}}
@@ -30,13 +30,13 @@ func goingDown(t *testing.T, os string, setupNote bool) (c *Coordinator, woke ch
 	c, _, woke = powerCoord(t)
 	on := true
 	winPC := model.Machine{Name: "win-pc", OS: os, Arch: "amd64", Online: true, Cores: 16, MemTotalMB: 32768, MemAvailMB: 30000, LinuxVM: &on,
-		Features: []string{os, "amd64", "git", "cuda", "docker"}, GPUs: []model.GPU{{Vendor: "nvidia", MemMB: 11264, Caps: []string{"cuda"}}},
+		Features: []string{os, "amd64", "git", "cuda", "docker", "postgres"}, GPUs: []model.GPU{{Vendor: "nvidia", MemMB: 11264, Caps: []string{"cuda"}}},
 		Docker: &model.DockerEngine{Platform: "linux/amd64", CPUs: 12, MemMB: 16384, Compose: true, GPU: os == "linux"}}
 	if os == "windows" {
 		winPC.Features = append(winPC.Features, "linux", "linux-vm")
 	}
 	laptop := model.Machine{Name: "laptop", OS: "linux", Arch: "amd64", Online: true, Cores: 10, MemTotalMB: 24576, MemAvailMB: 20000,
-		Features: []string{"linux", "amd64", "git", "docker"}, Docker: &model.DockerEngine{Platform: "linux/amd64", CPUs: 10, MemMB: 24576, Compose: true}}
+		Features: []string{"linux", "amd64", "git", "docker", "postgres"}, Docker: &model.DockerEngine{Platform: "linux/amd64", CPUs: 10, MemMB: 24576, Compose: true}}
 	for _, m := range []model.Machine{winPC, laptop} {
 		if err := c.store.UpsertMachine(m); err != nil {
 			t.Fatal(err)
@@ -105,7 +105,7 @@ func TestAMachineThatLostDockerBeforeItsLinkIsStoodInFor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, _ := goingDown(t, v.os, v.note)
 			change(t, c, "win-pc", func(m *model.Machine) { m.Online, m.OfflineSince = false, time.Now().Add(-time.Hour) })
-			job := submitContainer(t, c)
+			job := submitContainer(t, c, "postgres") // which a worker has through its Docker, too
 			c.scheduleTick()
 			// No worker is linked here, so its start fails and it waits for the laptop.
 			waitFor(t, "the start on the laptop", 10*time.Second, func() bool {
@@ -151,6 +151,52 @@ func TestAMachineThatLostDockerBeforeItsSleepIsWoken(t *testing.T) {
 	}
 }
 
+// Docker that stays away while the machine is up is gone: someone removed it,
+// or it doesn't start any more. Remembered for good, it had Takt wake the
+// machine for a container job, find no Docker, let it sleep and wake it
+// again, without an end and without saying why. The time counts across
+// sleeps, since a machine may be set to sleep before it is up.
+func TestAMachineWhoseDockerStaysAwayIsNotWokenAgain(t *testing.T) {
+	c, woke := goingDown(t, "windows", false)
+	sleep := func(m *model.Machine) {
+		m.Online, m.AsleepSince, m.AutoSleep, m.Power = false, time.Now().Add(-time.Hour), true, ready()
+	}
+	remembered := func() bool {
+		m, _, _ := c.store.GetMachine("win-pc")
+		return m.WithDocker != nil
+	}
+	upFor := func(ago time.Duration) { // a probe that long after the last one
+		change(t, c, "win-pc", func(m *model.Machine) {
+			m.Online, m.AsleepSince, m.LastProbeAt = true, time.Time{}, time.Now().Add(-ago)
+		})
+		m, _, _ := c.store.GetMachine("win-pc")
+		if err := c.probeRemote(m, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upFor(24 * time.Hour) // nobody asked it meanwhile: that says little
+	for range 7 {         // half a minute each: 4.5 minutes in all
+		upFor(30 * time.Second)
+		change(t, c, "win-pc", sleep)
+	}
+	if !remembered() {
+		t.Fatal("forgotten though its Docker may only be starting")
+	}
+	waiting := submitContainer(t, c)
+	upFor(time.Minute)
+	if remembered() {
+		t.Fatal("still counted on after minutes online without Docker")
+	}
+	change(t, c, "win-pc", sleep)
+	c.scheduleTick()
+	if n := got(woke); n != "" {
+		t.Fatalf("woke %q, which has no Docker", n)
+	}
+	if why := statusWait(t, c, waiting.ID); strings.Contains(why, "waking") || !strings.Contains(why, "laptop") {
+		t.Fatalf("the job says %q", why)
+	}
+}
+
 // Docker back forgets what it was like without, and a Linux VM that someone
 // turned off is no Docker that went down.
 func TestOnlyADockerThatWentDownIsRemembered(t *testing.T) {
@@ -167,7 +213,7 @@ func TestOnlyADockerThatWentDownIsRemembered(t *testing.T) {
 		t.Fatalf("its Linux VM is off: %+v", off)
 	}
 	m.Docker = &model.DockerEngine{Platform: "linux/amd64"}
-	if m.KeepWithDocker(m); m.WithDocker != nil {
+	if m.KeepWithDocker(m, time.Now()); m.WithDocker != nil {
 		t.Fatalf("Docker is back: %+v", m.WithDocker)
 	}
 }
