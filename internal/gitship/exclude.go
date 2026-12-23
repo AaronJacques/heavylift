@@ -529,12 +529,6 @@ func splitZ(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == 0 })
 }
 
-// Superproject is the repository repoRoot is a submodule of, "" for none.
-func Superproject(repoRoot string) (string, error) {
-	out, err := outputGitEnv(repoRoot, OwnEnv(), "rev-parse", "--show-superproject-working-tree")
-	return strings.TrimSpace(out), err
-}
-
 // FilesBelow lists the files with one of names in the folders below
 // repoRoot's top that a snapshot takes in: versioned ones, and new ones git
 // doesn't ignore.

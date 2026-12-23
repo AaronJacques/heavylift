@@ -116,3 +116,100 @@ func TestExcludeKeepsQuotedSpaces(t *testing.T) {
 		t.Errorf("%q: %v %v", ex[0].Patterns, hit, err)
 	}
 }
+
+// A submodule has the lists around it wherever it is checked out, and
+// whatever state the repository around it is in.
+func TestExcludesFromASubmoduleGitCannotPlace(t *testing.T) {
+	// submodule is a project that keeps vendor/lib/keys/, with its submodule.
+	submodule := func(t *testing.T) (app, lib string) {
+		base := realDir(t)
+		app, src := filepath.Join(base, "webapp"), filepath.Join(base, "src")
+		excludeRepo(t, src, map[string]string{"lib.c": "x\n", "keys/dev.pem": "secret\n"})
+		excludeRepo(t, app, map[string]string{"takt.yml": "exclude: vendor/lib/keys/\n"})
+		excludeGit(t, app, "submodule", "-q", "add", src, "vendor/lib")
+		excludeGit(t, app, "commit", "-qm", "two")
+		return app, filepath.Join(app, "vendor", "lib")
+	}
+	keeps := func(t *testing.T, dir string) {
+		t.Helper()
+		ex, err := Excludes(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hit, _, err := ex.Match([]string{"keys/dev.pem", "lib.c"}); err != nil || !reflect.DeepEqual(hit, map[string]bool{"keys/dev.pem": true}) {
+			t.Errorf("%+v: %v %v", ex, hit, err)
+		}
+	}
+	linked := func(t *testing.T, lib string) string {
+		dir := filepath.Join(realDir(t), "linked")
+		excludeGit(t, lib, "worktree", "add", "-q", dir)
+		return dir
+	}
+	t.Run("a linked worktree", func(t *testing.T) {
+		_, lib := submodule(t)
+		keeps(t, linked(t, lib))
+	})
+	t.Run("a linked worktree, the submodule is not checked out", func(t *testing.T) {
+		app, lib := submodule(t)
+		dir := linked(t, lib)
+		excludeGit(t, app, "submodule", "-q", "deinit", "-f", "vendor/lib")
+		keeps(t, dir)
+	})
+	t.Run("a linked worktree in a worktree of the project", func(t *testing.T) {
+		app, _ := submodule(t)
+		tree := filepath.Join(realDir(t), "tree")
+		excludeGit(t, app, "worktree", "add", "-q", tree)
+		excludeGit(t, tree, "submodule", "-q", "update", "--init")
+		keeps(t, linked(t, filepath.Join(tree, "vendor", "lib")))
+	})
+	t.Run("a broken index around it", func(t *testing.T) {
+		app, lib := submodule(t)
+		if err := os.WriteFile(filepath.Join(app, ".git", "index"), []byte("broken"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		keeps(t, lib)
+	})
+	t.Run("a broken index around one with its own .git", func(t *testing.T) {
+		app, lib := submodule(t)
+		if err := os.Remove(filepath.Join(lib, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(app, ".git", "modules", "vendor", "lib"), filepath.Join(lib, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		excludeGit(t, filepath.Dir(app), "config", "--file", filepath.Join(lib, ".git", "config"), "--unset", "core.worktree")
+		keeps(t, lib)
+		if err := os.WriteFile(filepath.Join(app, ".git", "index"), []byte("broken"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		keeps(t, lib)
+		if err := os.Remove(filepath.Join(app, ".gitmodules")); err != nil {
+			t.Fatal(err)
+		}
+		if ex, err := Excludes(lib); err == nil {
+			t.Errorf("nobody knows whether it is a submodule, and it would be sent under %+v", ex)
+		}
+	})
+	t.Run("the project is gone", func(t *testing.T) {
+		app, lib := submodule(t)
+		dir := linked(t, lib)
+		moved := filepath.Join(filepath.Dir(app), "moved.git")
+		if err := os.Rename(filepath.Join(app, ".git"), moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+filepath.ToSlash(filepath.Join(moved, "modules", "vendor", "lib", "worktrees", "linked"))+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if ex, err := Excludes(dir); err == nil || !strings.Contains(err.Error(), "is a submodule") {
+			t.Errorf("%+v %v", ex, err)
+		}
+	})
+	t.Run("a repository of its own inside another", func(t *testing.T) {
+		app, _ := submodule(t)
+		dir := filepath.Join(app, "nested")
+		excludeRepo(t, dir, map[string]string{"a": "a\n"})
+		if ex, err := Excludes(dir); err != nil || len(ex) > 0 {
+			t.Errorf("%+v %v", ex, err)
+		}
+	})
+}

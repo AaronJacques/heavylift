@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -89,18 +90,14 @@ func Excludes(repoRoot string) (gitship.Excludes, error) {
 		if len(cfg.Exclude) > 0 {
 			ex = append(ex, gitship.ExcludeRule{File: file, Prefix: prefix, Patterns: cfg.Exclude})
 		}
-		super, err := gitship.Superproject(root)
+		super, place, err := gitship.Superproject(root)
 		if err != nil {
 			return nil, err
 		}
 		if super == "" {
 			return ex, excludeBelow(repoRoot, ex)
 		}
-		rel, err := filepath.Rel(super, root)
-		if err != nil || !filepath.IsLocal(rel) {
-			return nil, fmt.Errorf("%s is no folder of %s", root, super)
-		}
-		prefix = filepath.ToSlash(filepath.Join(rel, filepath.FromSlash(prefix)))
+		prefix = path.Join(place, prefix)
 		root = super
 	}
 }
