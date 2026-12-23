@@ -216,13 +216,13 @@ func TestContainerGPUNoteDoesNotBlock(t *testing.T) {
 		return model.Machine{Name: "win-pc", OS: "windows", Online: true, Features: []string{"windows", "linux-vm"}, Docker: cached}
 	}
 	m := machine()
-	key, start := offerContainerGPU(&m, gpus, "2.6.1.0", false, false, now)
+	key, start := offerContainerGPU(&m, gpus, saidWSL("2.6.1.0"), false, false, now)
 	if !start || key == "" || len(m.Readiness) != 1 || m.Docker.GPUCaps != nil {
 		t.Fatalf("never checked: %q %v %+v", key, start, m)
 	}
 	recordLinuxVMGPU(wslGPUCheck{Error: "exit status 1"}, key, now)
 	m2 := machine()
-	offerContainerGPU(&m2, gpus, "2.6.1.0", false, false, now)
+	offerContainerGPU(&m2, gpus, saidWSL("2.6.1.0"), false, false, now)
 	for _, r := range append(m.Readiness, m2.Readiness...) {
 		if r.Blocking || r.What != model.ContainerGPUWhat || strings.Contains(r.Detail, "\u2014") {
 			t.Errorf("%+v", r)
@@ -233,7 +233,7 @@ func TestContainerGPUNoteDoesNotBlock(t *testing.T) {
 	}
 	recordLinuxVMGPU(wslGPUCheck{Caps: []string{"cuda"}}, key, now)
 	m = machine()
-	if _, start := offerContainerGPU(&m, gpus, "2.6.1.0", false, false, now); start || !m.Docker.HasGPUCap("cuda") || len(m.Readiness) != 0 {
+	if _, start := offerContainerGPU(&m, gpus, saidWSL("2.6.1.0"), false, false, now); start || !m.Docker.HasGPUCap("cuda") || len(m.Readiness) != 0 {
 		t.Errorf("passed: %v %+v", start, m)
 	}
 	if cached.GPUCaps != nil {
@@ -244,10 +244,10 @@ func TestContainerGPUNoteDoesNotBlock(t *testing.T) {
 	noVM.Docker, noVM.Features = nil, []string{"windows"}
 	noCard := machine()
 	amd := []hostGPU{{GPU: model.GPU{Vendor: "amd", MemMB: 8192}}, {GPU: model.GPU{Vendor: "nvidia", MemMB: 8192}}}
-	if _, start := offerContainerGPU(&noVM, gpus, "2.6.1.0", false, true, now); start || noVM.Readiness != nil {
+	if _, start := offerContainerGPU(&noVM, gpus, saidWSL("2.6.1.0"), false, true, now); start || noVM.Readiness != nil {
 		t.Errorf("without a Linux VM: %+v", noVM)
 	}
-	if _, start := offerContainerGPU(&noCard, amd, "2.6.1.0", false, true, now); start || noCard.Readiness != nil {
+	if _, start := offerContainerGPU(&noCard, amd, saidWSL("2.6.1.0"), false, true, now); start || noCard.Readiness != nil {
 		t.Errorf("without an NVIDIA card: %+v", noCard)
 	}
 }
@@ -282,7 +282,7 @@ func TestAnUnknownWSLVersionIsNoNewOne(t *testing.T) {
 	gpus := []hostGPU{{GPU: model.GPU{Vendor: "nvidia", MemMB: 12288, MemUsedMB: 12000}, SMI: true, DriverVersion: "566.36"}}
 	offered := func(wslVersion string) bool {
 		m := model.Machine{Name: "win-pc", OS: "windows", Online: true, Features: []string{"windows", "linux-vm"}, Docker: &model.DockerEngine{Platform: "linux/amd64"}}
-		offerContainerGPU(&m, gpus, wslVersion, false, false, now)
+		offerContainerGPU(&m, gpus, saidWSL(wslVersion), false, false, now)
 		return m.Docker.HasGPUCap("cuda") && len(m.Readiness) == 0
 	}
 	passed := wslGPUCheck{Caps: []string{"cuda"}}
@@ -314,5 +314,32 @@ func TestAnUnknownWSLVersionIsNoNewOne(t *testing.T) {
 	recordLinuxVMGPU(passed, "driver 552.12, WSL ", now)
 	if offered("2.6.1.0") {
 		t.Error("offered with another driver, WSL's version new")
+	}
+}
+
+func saidWSL(version string) func() string { return func() string { return version } }
+
+// Reading WSL's version starts PowerShell and wsl.exe. A machine with no
+// containers to give a card, such as a Windows job's own VM, or no NVIDIA
+// card never does it for this.
+func TestWSLIsAskedOnlyForACardAndALinuxVM(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	card := []hostGPU{{GPU: model.GPU{Vendor: "nvidia", MemMB: 12288}, SMI: true, DriverVersion: "566.36"}}
+	for _, tc := range []struct {
+		name     string
+		gpus     []hostGPU
+		features []string
+		asked    bool
+	}{
+		{"no card", nil, []string{"windows", "linux-vm"}, false},
+		{"no Linux VM", card, []string{"windows"}, false},
+		{"both", card, []string{"windows", "linux-vm"}, true},
+	} {
+		asked := false
+		m := model.Machine{Name: "win-pc", OS: "windows", Features: tc.features, Docker: &model.DockerEngine{}}
+		offerContainerGPU(&m, tc.gpus, func() string { asked = true; return "2.6.1.0" }, false, false, time.Now())
+		if asked != tc.asked {
+			t.Errorf("%s: asked %v", tc.name, asked)
+		}
 	}
 }

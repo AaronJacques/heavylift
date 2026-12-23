@@ -245,7 +245,7 @@ var linuxVMGPUChecking atomic.Bool
 // one in the distro computed with it, and checks that when it is due
 // (wslgpu.go).
 func probeContainerGPU(m *model.Machine, gpus []hostGPU, fresh bool) {
-	key, start := offerContainerGPU(m, gpus, detectWSLHost().Version, linuxVMGPUChecking.Load(), fresh, time.Now())
+	key, start := offerContainerGPU(m, gpus, func() string { return detectWSLHost().Version }, linuxVMGPUChecking.Load(), fresh, time.Now())
 	if !start || !linuxVMGPUChecking.CompareAndSwap(false, true) {
 		return
 	}

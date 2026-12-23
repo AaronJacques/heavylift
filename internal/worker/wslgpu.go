@@ -255,14 +255,18 @@ func wslGPUCardsFull(gpus []hostGPU) bool {
 	})
 }
 
-// offerContainerGPU puts on m, a Windows machine with these cards and this
-// WSL, what containers in its Linux VM have proven to use, or the note
-// that says why nothing yet. start asks the caller to check now, with key.
-func offerContainerGPU(m *model.Machine, gpus []hostGPU, wslVersion string, running, fresh bool, now time.Time) (key string, start bool) {
+// offerContainerGPU puts on m, a Windows machine with these cards, what
+// containers in its Linux VM have proven to use, or the note that says why
+// nothing yet. start asks the caller to check now, with key. wsl reads
+// WSL's version, which can take PowerShell half a minute: it is asked only
+// with an NVIDIA card and the Linux VM ready, so never in a Windows job's
+// own VM.
+func offerContainerGPU(m *model.Machine, gpus []hostGPU, wsl func() string, running, fresh bool, now time.Time) (key string, start bool) {
 	cards := nvidiaCards(gpus)
 	if len(cards) == 0 || m.Docker == nil || !m.HasFeature("linux-vm") {
 		return "", false
 	}
+	wslVersion := wsl()
 	st := loadLinuxVMGPU()
 	driver, checkedWSL, _ := strings.Cut(st.Key, wslKeyPart)
 	if wslVersion == "" {
