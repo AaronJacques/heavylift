@@ -160,6 +160,8 @@ A machine set to `--fallback on` (a laptop someone works on) stands in for the o
 | shut down, its lid closed, or asleep with no way to wake it | yes |
 | offline without a word | after 2 minutes |
 
+A machine that is away or asleep counts with what it could do when it last had Docker: Docker and WSL 2 often go a moment before the link when a machine shuts down. One that is online with its Docker down is there, and container jobs wait for it.
+
 A job that uses a GPU (a GPU feature, `--gpu-mem`, or a devcontainer that requires one) never goes to a fallback machine, and neither does one no regular machine could ever run. `--machine` and `--here` still send work there, GPU jobs with `--machine` excepted. Overflow workers come first. The job's log and `takt status` say what happened: *on the fallback machine laptop: win-pc is offline since 14:02*.
 
 ## Learned sizing

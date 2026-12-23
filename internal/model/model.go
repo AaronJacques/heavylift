@@ -288,7 +288,8 @@ type Machine struct {
 	// stored.
 	Linked      bool          `json:"-"`
 	LastProbeAt time.Time     `json:"last_probe_at"`
-	Docker      *DockerEngine `json:"docker,omitempty"` // Reachable Docker daemon, if any
+	Docker      *DockerEngine `json:"docker,omitempty"`      // Reachable Docker daemon, if any
+	WithDocker  *WithDocker   `json:"with_docker,omitempty"` // what it could do when it last had Docker, while it has none
 	// VMJobsMeasured says JobsMemMB holds what each container job uses in
 	// the machine's Docker VM (a Mac), as Docker reports it.
 	VMJobsMeasured bool `json:"vm_jobs_measured,omitempty"`

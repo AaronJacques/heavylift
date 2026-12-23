@@ -648,6 +648,7 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 			updated.AsleepSince = cur.AsleepSince
 		}
 		updated.PausedSince, updated.DrainingSince, updated.RemoveWhenDrained = cur.PausedSince, cur.DrainingSince, cur.RemoveWhenDrained
+		updated.KeepWithDocker(cur)
 		woke := false
 		if c.linkDroppedAt[m.Name].After(linkUp) {
 			updated.Online, updated.OfflineSince = false, c.linkDroppedAt[m.Name]
@@ -676,10 +677,15 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 }
 
 // fleet is the machines as jobs are placed on them: as stored, with
-// whether each one's link is up now.
+// whether each one's link is up now. One that doesn't answer, asleep or
+// away, shows what it could do when it last had Docker: that says whether a
+// job is worth waking it for, or may go to a fallback machine meanwhile.
 func (c *Coordinator) fleet() ([]model.Machine, error) {
 	ms, err := c.store.ListMachines()
 	for i := range ms {
+		if !ms[i].Online || ms[i].Asleep() {
+			ms[i] = ms[i].LastWithDocker()
+		}
 		ms[i].Linked = c.hub.Connected(ms[i].Name)
 	}
 	return ms, err
