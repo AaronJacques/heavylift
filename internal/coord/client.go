@@ -379,41 +379,38 @@ func (c *Client) currentToken() string {
 
 // retryWithNewToken sends req again when the machine's config holds
 // another token than the one just refused, and the request can be sent
-// twice. nil means it can't help.
-func (c *Client) retryWithNewToken(req *http.Request) *http.Response {
+// twice. No response and no error means it can't help; an error is the
+// second call's, which may have reached the coordinator.
+func (c *Client) retryWithNewToken(req *http.Request) (*http.Response, error) {
 	if c.reloadToken == nil {
-		return nil
+		return nil, nil
 	}
 	fresh := c.reloadToken()
 	if fresh == "" || fresh == c.currentToken() {
-		return nil
+		return nil, nil
 	}
 	again := req.Clone(req.Context())
 	if req.Body != nil && req.Body != http.NoBody {
 		if req.GetBody == nil {
-			return nil
+			return nil, nil
 		}
 		body, err := req.GetBody()
 		if err != nil {
-			return nil
+			return nil, nil
 		}
 		again.Body = body
 	}
 	c.reloaded.Store(&fresh)
 	again.Header.Set("Authorization", "Bearer "+fresh)
-	resp, err := c.http.Do(again)
-	if err != nil {
-		return nil
-	}
-	return resp
+	return c.http.Do(again)
 }
 
 func (c *Client) do(req *http.Request) (*http.Response, error) {
 	resp, err := c.http.Do(req)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized && c.Remote() {
-		if again := c.retryWithNewToken(req); again != nil {
+		if again, againErr := c.retryWithNewToken(req); again != nil || againErr != nil {
 			resp.Body.Close()
-			resp = again
+			resp, err = again, againErr
 		}
 	}
 	if err != nil {

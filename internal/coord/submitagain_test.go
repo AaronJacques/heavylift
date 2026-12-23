@@ -102,6 +102,32 @@ func TestSubmitDoesNotRetryAnOlderCoordinator(t *testing.T) {
 	}
 }
 
+// The coordinator refused the token, the submit went out again with the
+// machine's new one, and that answer got lost: it is asked for like any
+// other, not told as a refused token.
+func TestALostAnswerToTheNewTokenIsAskedForAgain(t *testing.T) {
+	c := submitCoordinator(t)
+	cut, submits := cutSubmits(t, c.routes(), 1)
+	inner := cut.Config.Handler
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer new" {
+			http.Error(w, "unknown token", http.StatusUnauthorized)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	cl := clientOf(srv)
+	cl.token, cl.reloadToken = "old", func() string { return "new" }
+	j, err := cl.Submit(context.Background(), hereJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued, _ := c.store.ListJobsByStates(model.StateQueued); len(queued) != 1 || queued[0].ID != j.ID || submits.Load() != 2 {
+		t.Fatalf("%d jobs after %d submits, want 1 after 2", len(queued), submits.Load())
+	}
+}
+
 // A submit that never left this machine can't have made a job.
 func TestAnUnsentSubmitSaysSo(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
