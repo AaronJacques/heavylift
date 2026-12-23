@@ -29,8 +29,8 @@ import (
 // one person that is theirs, and the test runs in their own window. On a
 // whole-machine install it is Takt's account, whose distros nobody else's
 // wsl.exe sees: run the test as a job there, which runs as that account.
-// From this repository, on any machine of the fleet whose only Windows
-// machine it is (the job gets the file with the checkout, untracked as it
+// From this repository, on any machine of a fleet where this is the one
+// Windows machine (the job gets the file with the checkout, untracked as it
 // is):
 //
 //	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o wslgpu.exe ./internal/worker
