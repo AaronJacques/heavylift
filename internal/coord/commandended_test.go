@@ -27,7 +27,11 @@ func aloneCoordinator(t *testing.T, stateDir string) *Coordinator {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(c.Close)
+	t.Cleanup(func() {
+		if !c.isStopping() {
+			c.Close()
+		}
+	})
 	c.probeFn = linuxProbe
 	c.StartLoops()
 	return c
