@@ -30,6 +30,7 @@ func run(args []string) error {
 		return simfleet.ServeWorker(ctx, args[1], func() { fmt.Fprintln(events, "sleep") })
 	}
 	if len(args) == 2 && args[0] == "guard" {
+		syscall.CloseOnExec(3) // the fleet's marker is the guard's to hold, not its ps's
 		return simfleet.Guard(args[1], os.Stdin)
 	}
 	return simfleet.Command(ctx, args, os.Stdout)

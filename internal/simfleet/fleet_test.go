@@ -239,6 +239,7 @@ func TestFleetTouchesNothingOutside(t *testing.T) {
 	f := Start(t, WinPC(), Laptop())
 	r := submit(t, f, "laptop", "outside", 1)
 	ranOnce(t, f, r, "outside", 1)
+	left := leftBehind(t, f)
 	ps, err := listProcesses()
 	must(t, err)
 	mine := 0
@@ -254,7 +255,7 @@ func TestFleetTouchesNothingOutside(t *testing.T) {
 	eventually(t, patience, "end of every process of the fleet", func() bool {
 		ps, err := listProcesses()
 		must(t, err)
-		return !slices.ContainsFunc(ps, func(p process) bool { return strings.Contains(p.args, f.cfg.Dir) })
+		return !slices.ContainsFunc(ps, func(p process) bool { return strings.Contains(p.args, f.cfg.Dir) || slices.Contains(left, p.pid) })
 	})
 	must(t, f.Close())
 	for _, d := range real {
@@ -268,6 +269,43 @@ func TestFleetTouchesNothingOutside(t *testing.T) {
 	if st, err := os.Stat(linkConfig(computerDir(f.cfg.Dir, "laptop") + "/home")); err != nil || st.Mode().Perm() != 0o600 {
 		t.Errorf("others can read a machine's token: %v", err)
 	}
+}
+
+// leftBehind runs a job on the PC that ends and leaves processes behind: one
+// in its session but in no folder of the fleet's, one the other way round.
+// It returns their ids once their runner is gone.
+func leftBehind(t testing.TB, f *Fleet) []int {
+	t.Helper()
+	dir, err := f.Project("laptop", "leaves")
+	must(t, err)
+	ids := f.CountFile("left")
+	cmd := f.CLI("laptop", "run", "--name", "leaves", "--", "sh", "-c", `
+		(cd / && exec sleep 600) >/dev/null 2>&1 & echo $! >>"$0"
+		perl -MPOSIX -e 'exit if fork; setsid; open F, ">>", shift; print F "$$\n"; close F; exec "sleep", "600"' "$0" >/dev/null 2>&1
+		until [ "$(wc -l <"$0")" -eq 2 ]; do sleep 0.1; done`, ids)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	eventually(t, patience, "end of the job's runner", func() bool {
+		ps, err := listProcesses()
+		must(t, err)
+		return !slices.ContainsFunc(ps, func(p process) bool {
+			return strings.HasPrefix(p.args, f.cfg.Dir) && strings.Contains(p.args, " run-detached ")
+		})
+	})
+	raw, err := os.ReadFile(ids)
+	must(t, err)
+	var pids []int
+	for id := range strings.FieldsSeq(string(raw)) {
+		pid, err := strconv.Atoi(id)
+		must(t, err)
+		if !alive(pid) {
+			t.Fatalf("process %d ended with its job: nothing is left to look for", pid)
+		}
+		pids = append(pids, pid)
+	}
+	return pids
 }
 
 // realTaktDirs are the folders this computer's own Takt uses, there or not.

@@ -1,3 +1,5 @@
+//go:build !windows
+
 package simfleet
 
 import (
@@ -79,6 +81,7 @@ func ServeWorker(ctx context.Context, dir string, asleep func()) error {
 		cfg.Token = token
 		return writeLinkConfig(home, cfg)
 	}
+	go forgetEndedSessions(ctx, dir)
 	hello := link.Hello{Machine: m.Name, Version: m.now().Version, OS: m.Probe.OS, Arch: m.Probe.Arch}
 	for {
 		err := link.Serve(ctx, cfg, hello, link.Handler(simCalls(dir, m, asleep)), logf)
@@ -114,7 +117,14 @@ func simCalls(dir string, m Machine, asleep func()) map[string]link.Command {
 			return nil, fmt.Errorf("the request: %w", err)
 		}
 		logf("start %s r%d container=%v features=%v", req.JobID, req.Attempt, req.Container != nil, req.Features)
-		return nil, worker.StartDetached(onThisHost(req))
+		if err := worker.StartDetached(onThisHost(req)); err != nil {
+			return nil, err
+		}
+		// The job runs, whatever comes of this: never an error to its start.
+		if err := noteRunner(dir, filepath.Join(worker.JobRuntimeDir(req.JobID, req.Attempt), "pid")); err != nil {
+			logf("what %s leaves behind may outlive this machine: %v", req.JobID, err)
+		}
+		return nil, nil
 	}
 	calls["sleep"] = func(context.Context, []string, io.Reader, io.Writer) (any, error) {
 		logf("sleep")

@@ -42,6 +42,7 @@ type Fleet struct {
 
 	linkAddr string // the coordinator's, the same after a restart
 
+	hold     *os.File // its folder's marker, locked: see holdFolder
 	guard    *exec.Cmd
 	guardPin io.Closer // the guard ends the fleet once this closes
 	once     sync.Once
@@ -81,10 +82,11 @@ func Run(ctx context.Context, cfg Config, machines ...Machine) (f *Fleet, err er
 	if err := untried(); err != nil {
 		return nil, err
 	}
-	if cfg.Dir, err = prepareDir(cfg.Dir); err != nil {
+	var hold *os.File
+	if cfg.Dir, hold, err = prepareDir(cfg.Dir); err != nil {
 		return nil, err
 	}
-	f = &Fleet{cfg: cfg, nodes: map[string]*node{}, coord: &node{dir: filepath.Join(cfg.Dir, "c"), state: off}}
+	f = &Fleet{cfg: cfg, hold: hold, nodes: map[string]*node{}, coord: &node{dir: filepath.Join(cfg.Dir, "c"), state: off}}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, f.Close())
@@ -123,35 +125,67 @@ func untried() error {
 }
 
 // prepareDir makes dir an empty folder for a fleet, and returns its real
-// path. It empties only a folder a fleet left behind.
-func prepareDir(dir string) (string, error) {
+// path and its marker, held. It empties only a folder a fleet left behind.
+func prepareDir(dir string) (string, *os.File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if dir, err = filepath.Abs(dir); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if sock := filepath.Join(dir, "c", "state", "coord.sock"); len(sock) > maxSocketPath {
-		return "", fmt.Errorf("%s is too long a path for the coordinator's socket: use a folder at most %d bytes long", dir, maxSocketPath-len("/c/state/coord.sock"))
+		return "", nil, fmt.Errorf("%s is too long a path for the coordinator's socket: use a folder at most %d bytes long", dir, maxSocketPath-len("/c/state/coord.sock"))
 	}
 	// The runner looks at the real disk, whatever the simulated one says.
 	if free, size, ok := paths.DiskSpace(dir); ok && free*100 < size*paths.MinFreePercent {
-		return "", fmt.Errorf("the disk of %s has less than %d%% free: Takt starts no job on it, simulated or not", dir, paths.MinFreePercent)
+		return "", nil, fmt.Errorf("the disk of %s has less than %d%% free: Takt starts no job on it, simulated or not", dir, paths.MinFreePercent)
 	}
 	if err := removeFleet(dir); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return dir, os.WriteFile(filepath.Join(dir, marker), nil, 0o600)
+	hold, err := holdFolder(dir, os.O_CREATE)
+	if err != nil {
+		return "", nil, err
+	}
+	_, err = fmt.Fprintln(hold, os.Getpid())
+	return dir, hold, err
+}
+
+// errHeld is holdFolder's answer while a fleet has the folder.
+var errHeld = errors.New("end it first")
+
+// holdFolder opens and locks the marker of the fleet folder dir. A fleet
+// holds it as long as the process that runs it or its guard lives, so its
+// folder is taken even when every machine in it is off.
+func holdFolder(dir string, create int) (*os.File, error) {
+	path := filepath.Join(dir, marker)
+	hold, err := os.OpenFile(path, os.O_RDWR|create, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	err = syscall.Flock(int(hold.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err == nil {
+		// The lock of a marker someone removed meanwhile holds nothing.
+		var mine, there os.FileInfo
+		if mine, err = hold.Stat(); err == nil {
+			if there, err = os.Stat(path); err == nil && os.SameFile(mine, there) {
+				return hold, nil
+			}
+		}
+	}
+	pid, _ := io.ReadAll(hold)
+	hold.Close()
+	return nil, fmt.Errorf("the fleet in %s still runs (process %s): %w", dir, strings.TrimSpace(string(pid)), errHeld)
 }
 
 // removeFleet removes the folder of a fleet that has ended. An empty folder
@@ -167,8 +201,17 @@ func removeFleet(dir string) error {
 	if _, err := os.Stat(filepath.Join(dir, marker)); err != nil {
 		return fmt.Errorf("%s isn't empty, and no simulated fleet made it", dir)
 	}
-	for _, bin := range fleetBins(dir) {
-		pids, err := machineProcs(bin)
+	hold, err := holdFolder(dir, 0)
+	if err != nil {
+		return err
+	}
+	defer hold.Close()
+	computers, err := computerDirs(dir)
+	if err != nil {
+		return err
+	}
+	for _, c := range computers {
+		pids, _, err := machineProcs(c)
 		if err != nil {
 			return err
 		}
@@ -179,19 +222,27 @@ func removeFleet(dir string) error {
 	return os.RemoveAll(dir)
 }
 
-// fleetBins are the program folders of the fleet in dir, one a computer.
-func fleetBins(dir string) []string {
-	machines, _ := filepath.Glob(filepath.Join(dir, "m", "*", "bin"))
-	return append(machines, filepath.Join(dir, "c", "bin"))
+// computerDirs are the folders of the computers of the fleet in dir, the
+// coordinator's first.
+func computerDirs(dir string) ([]string, error) {
+	dirs := []string{computerDir(dir, "")}
+	machines, err := os.ReadDir(filepath.Join(dir, "m"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	for _, m := range machines {
+		dirs = append(dirs, computerDir(dir, m.Name()))
+	}
+	return dirs, nil
 }
 
 // EndProcesses ends every process of the fleet in dir, whoever started it.
+// The coordinator goes first: it does nothing about the others' end.
 func EndProcesses(dir string) error {
-	var errs []error
-	for _, bin := range fleetBins(dir) {
-		if err := powerCut(bin); err != nil {
-			errs = append(errs, err)
-		}
+	computers, err := computerDirs(dir)
+	errs := []error{err}
+	for _, c := range computers {
+		errs = append(errs, powerCut(c))
 	}
 	return errors.Join(errs...)
 }
@@ -206,6 +257,7 @@ func Guard(dir string, in io.Reader) error {
 func (f *Fleet) startGuard() error {
 	cmd := exec.Command(f.cfg.Sim, "guard", f.cfg.Dir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // a Ctrl-C isn't for it
+	cmd.ExtraFiles = []*os.File{f.hold}                  // the folder is taken until it is done
 	pin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -316,7 +368,7 @@ func (n *node) start(cmd *exec.Cmd) error {
 	}
 	defer log.Close()
 	cmd.Stdout, cmd.Stderr = log, log
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // what it leaves behind is in its session
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -589,7 +641,7 @@ func (f *Fleet) PowerOff(machine string) error {
 	if n.proxy != nil {
 		n.proxy.Set(Hole)
 	}
-	if err := powerCut(filepath.Join(n.dir, "bin")); err != nil {
+	if err := powerCut(n.dir); err != nil {
 		return err
 	}
 	<-n.ended
@@ -638,7 +690,7 @@ func (f *Fleet) doze(machine string) error {
 		return fmt.Errorf("%s is %s", machine, n.state)
 	}
 	n.proxy.Set(Hole)
-	if _, err := freeze(filepath.Join(n.dir, "bin")); err != nil {
+	if _, err := freeze(n.dir); err != nil {
 		return err
 	}
 	n.state = asleep
@@ -657,7 +709,7 @@ func (f *Fleet) Wake(machine string) error {
 	if n.state != asleep {
 		return fmt.Errorf("%s is %s", computer(machine), n.state)
 	}
-	if err := thaw(filepath.Join(n.dir, "bin")); err != nil {
+	if err := thaw(n.dir); err != nil {
 		return err
 	}
 	n.state = on
@@ -754,11 +806,11 @@ func (f *Fleet) Counter(name string) (Counter, error) { return readCounter(f.Cou
 // Close ends every process of the fleet. Its folder stays, for a look.
 func (f *Fleet) Close() error {
 	f.once.Do(func() {
+		defer f.hold.Close()
 		if f.guard == nil {
 			return
 		}
-		// The coordinator first: it does nothing about the others' end.
-		f.closeErr = errors.Join(powerCut(filepath.Join(f.coord.dir, "bin")), EndProcesses(f.cfg.Dir))
+		f.closeErr = EndProcesses(f.cfg.Dir)
 		f.guardPin.Close()
 		f.closeErr = errors.Join(f.closeErr, f.guard.Wait())
 		for _, n := range f.nodes {

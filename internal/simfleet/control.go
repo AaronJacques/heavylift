@@ -326,6 +326,9 @@ func ask(dir string, args []string) (r reply, err error) {
 	return r, nil
 }
 
+// letGo is how long down waits for the process that runs the fleet.
+var letGo = 10 * time.Second
+
 // down ends the fleet in dir, one whose own process is gone too, and removes
 // its folder.
 func down(dir string, out io.Writer) error {
@@ -337,7 +340,7 @@ func down(dir string, out io.Writer) error {
 		return errNotUp
 	}
 	if r, err := ask(dir, []string{"down"}); err == nil {
-		for end := time.Now().Add(10 * time.Second); alive(r.PID) && time.Now().Before(end); {
+		for end := time.Now().Add(letGo); alive(r.PID) && time.Now().Before(end); {
 			time.Sleep(20 * time.Millisecond)
 		}
 		if r.Err != "" {
@@ -347,7 +350,13 @@ func down(dir string, out io.Writer) error {
 	if err := EndProcesses(dir); err != nil {
 		return err
 	}
-	if err := removeFleet(dir); err != nil {
+	// Its own process and its guard may take a moment longer.
+	for end := time.Now().Add(letGo); ; time.Sleep(20 * time.Millisecond) {
+		if err = removeFleet(dir); !errors.Is(err, errHeld) || time.Now().After(end) {
+			break
+		}
+	}
+	if err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "The fleet is gone.")
