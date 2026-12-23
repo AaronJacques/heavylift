@@ -31,14 +31,14 @@ script/simfleet help     # the rest
 script/simfleet down
 ```
 
-Every machine has its own home in the fleet's folder and listens on
-127.0.0.1 only. Your own Takt, its settings and your network are left alone,
-and wake packets go to the fleet, never to a real machine. On its machines
-`tart`, `docker`, `launchctl` and `sudo` are stand-ins that refuse, so nothing
-there reaches your VMs, containers or services, and each reports a disk of its
-own, however full yours is. Jobs do run on your computer, as you: a container job without its container, a Windows job in a
-POSIX shell. There is no WSL, no Job Object and no GPU behind the figures, so
-those still need a real machine.
+Every machine has its own home in the fleet's folder and listens on 127.0.0.1
+only. Your own Takt, its settings and your network are left alone, and wake
+packets go to the fleet, never to a real machine. On its machines `tart`,
+`docker`, `launchctl` and `sudo` are stand-ins that refuse, so nothing there
+reaches your VMs, containers or services, and each reports a disk of its own,
+however full yours is. Jobs do run on your computer, as you: a container job
+without its container, a Windows job in a POSIX shell. There is no WSL, no Job
+Object and no GPU behind the figures, so those still need a real machine.
 
 To look at a panel, use the dashboard's address, or
 `script/simfleet takt "" panel fleet` for the terminal one. For the Orca panel,
