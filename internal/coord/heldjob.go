@@ -1,0 +1,131 @@
+package coord
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"time"
+
+	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/sched"
+)
+
+// A machine that drops off without a word may still run its job. When no
+// other regular machine can take the job, it is held: it stays with its
+// machine and goes on once that is back, rather than run a second time on
+// a fallback machine, or there from the start.
+
+// staysPut says whether j, running on host, stays there while Takt can't reach
+// host: not when host said it was shutting down or going to sleep, which
+// ended the run or stopped it, nor when another regular machine can take
+// it. A --here job runs nowhere else.
+func (c *Coordinator) staysPut(j model.Job, host model.Machine, now time.Time) bool {
+	if host.Online || c.hub.Connected(host.Name) || !host.ShutDownAt.IsZero() || host.Asleep() {
+		return false
+	}
+	if j.Here {
+		return true
+	}
+	machines, err := c.store.ListMachines()
+	if err != nil {
+		return true
+	}
+	probe := []model.Job{j} // only where a box of its secrets is
+	c.mu.Lock()
+	c.sealedForLocked(probe)
+	c.mu.Unlock()
+	return !sched.RunsElsewhere(machines, host.Name, probe[0], sched.EffectiveNeeds(j, nil), now)
+}
+
+// offlineSince says since when Takt can't reach m: "win-pc is offline since
+// 14:02".
+func offlineSince(m model.Machine, now time.Time) string {
+	since := m.OfflineSince
+	if since.IsZero() {
+		since = now
+	}
+	return m.Name + " is offline since " + sched.SinceClock(since, now)
+}
+
+// heldWords says why held job j doesn't run elsewhere, and how to end it.
+func heldWords(j model.Job, host model.Machine, now time.Time) string {
+	return fmt.Sprintf("%s; the job may still run there, so Takt doesn't start it twice. takt cancel %s gives it up", offlineSince(host, now), j.ID)
+}
+
+// waitForRun waits until m, whose link dropped under j, is linked again. It
+// says false when that didn't happen, and over when j is settled then: back
+// in the queue to run elsewhere, with no failure or retry counted, since
+// nothing it did failed (the reaper stops its run on m if m comes back), or
+// lost, its time having run out while it was held. A held job that may never
+// have started waits for m to say, whatever the clock says: it can neither
+// run elsewhere nor be started again unasked.
+func (c *Coordinator) waitForRun(ctx context.Context, j model.Job, m model.Machine, logFile io.Writer) (linked, over bool) {
+	said, until := false, time.Now().Add(AbandonedAfter)
+	for wait := LinkReattachWait; !c.waitLinked(ctx, m.Name, wait); {
+		if ctx.Err() != nil || c.isStopping() {
+			return false, false
+		}
+		if c.hub.Connected(m.Name) {
+			return true, false // just now
+		}
+		host, now := c.hostNow(m), time.Now()
+		_, joined, _ := c.store.GetMachine(m.Name)
+		stays := c.staysPut(j, host, now)
+		switch {
+		case j.Starting && joined && (stays || j.Here) && now.Before(until):
+		case stays && pastLimit(j):
+			c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, outOfTimeWords(j, host, now), "infra", host)
+			return false, true
+		case stays:
+		case j.Here:
+			return false, false // never run again by itself (handleInfraFailure says why)
+		default:
+			return false, c.requeue(j.ID, host, host.Name+" went offline and didn't reconnect; back to the queue to run elsewhere", LidStopWait)
+		}
+		if stays && !said {
+			said = true
+			_, _ = fmt.Fprintf(logFile, "\ntakt: %s\n", heldWords(j, host, now))
+		}
+		wait = LinkReattachWait
+		if left := time.Until(j.Deadline()); left > 0 && left < wait {
+			wait = left
+		}
+	}
+	return true, false
+}
+
+// hostNow is the machine m runs on (itself, unless it is a Windows job's
+// VM) as it is stored now, not as it was when its job started.
+func (c *Coordinator) hostNow(m model.Machine) model.Machine {
+	m = c.hostOf(m)
+	if cur, ok, _ := c.store.GetMachine(m.Name); ok {
+		return cur
+	}
+	return m
+}
+
+// outOfTimeWords says why nobody knows how held job j ended: its time ran
+// out while its machine was out of reach.
+func outOfTimeWords(j model.Job, host model.Machine, now time.Time) string {
+	return fmt.Sprintf("%s, and the job's %ds ran out meanwhile; it may have ended there, and Takt stops what is left of it once %s is back", offlineSince(host, now), j.TimeoutSec, host.Name)
+}
+
+// goneFor says whether m has been offline for longer than a running job
+// waits for its link.
+func goneFor(m model.Machine, now time.Time) bool {
+	return !m.Online && !m.OfflineSince.IsZero() && now.Sub(m.OfflineSince) >= LinkReattachWait
+}
+
+// heldThere is a job running on m, which has been gone for so long that it
+// may have fallen asleep under the job and only a wake brings it back, or nil.
+func heldThere(m model.Machine, running []model.Job, now time.Time) *model.Job {
+	if m.CommandPower || !goneFor(m, now) {
+		return nil
+	}
+	for i := range running {
+		if running[i].Machine == m.Name {
+			return &running[i]
+		}
+	}
+	return nil
+}

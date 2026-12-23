@@ -58,7 +58,7 @@ Closing the lid always wins over Takt's jobs. A Windows worker keeps the machine
 
 The jobs running there go back to the queue at once under the same ID, uncounted as failures or retries, and run elsewhere. The machine shows **asleep since 14:05 (lid closed)**, takes no jobs, and Takt doesn't wake it until the lid opens again. A lid action of "Do nothing" (a laptop docked with its lid shut) keeps its jobs running. Linux and macOS workers never hold a closed lid open, so those laptops sleep as they always do.
 
-A Linux worker tells the coordinator just before its machine sleeps, for any reason (systemd 257 or later), so its jobs move to another machine at once and it shows **asleep** until it wakes. A machine that sleeps without a word, such as a Mac, drops off the network: its jobs move once it has been gone for 2 minutes.
+A Linux worker tells the coordinator just before its machine sleeps, for any reason (systemd 257 or later), so its jobs move to another machine at once and it shows **asleep** until it wakes. A machine that sleeps without a word, such as a Mac, drops off the network: its jobs move once it has been gone for 2 minutes, if another machine can take them.
 
 ## Interactive mode
 

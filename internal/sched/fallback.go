@@ -64,6 +64,18 @@ func FallbackFor(machines []model.Machine, gaveUp map[string]bool, j model.Job, 
 	return !why.GPU && len(why.Able) > 0 && len(why.Waiting) == 0, why
 }
 
+// RunsElsewhere says whether a regular machine other than the one named gone
+// can take j, sized n: it is there or can be woken, and has the size.
+func RunsElsewhere(machines []model.Machine, gone string, j model.Job, n model.Needs, now time.Time) bool {
+	return slices.ContainsFunc(machines, func(m model.Machine) bool {
+		if m.Name == gone || m.Fallback || m.Paused() || m.Draining() || !couldRun(m, j, n, now) {
+			return false
+		}
+		away, at := awayAt(m, false, now)
+		return !away && at.IsZero()
+	})
+}
+
 // UsesGPU says whether j asks for a GPU in any way: a capability, GPU
 // memory, or a devcontainer that requires one.
 func UsesGPU(j model.Job, n model.Needs) bool {

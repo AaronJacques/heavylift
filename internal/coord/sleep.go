@@ -489,13 +489,17 @@ func (c *Coordinator) powerTickForLocked(machines []model.Machine, running, unpl
 		}
 		awake := m
 		awake.Online, awake.AsleepSince = true, time.Time{}
-		for _, j := range unplaced {
+		waiting := unplaced
+		if held := heldThere(m, running, now); held != nil {
+			waiting = append([]model.Job{*held}, unplaced...)
+		}
+		for _, j := range waiting {
 			// A provider command may spend money. Wake only the specific
 			// overflow worker the planner selected after trying local capacity.
 			if m.CommandPower && targets[j.ID] != m.Name {
 				continue
 			}
-			if targets[j.ID] == m.Name || sched.FitsOnceAwake(machines, sched.OnceGPUChecked(awake, now), j, sched.EffectiveNeeds(j, history), now) {
+			if j.Machine == m.Name || targets[j.ID] == m.Name || sched.FitsOnceAwake(machines, sched.OnceGPUChecked(awake, now), j, sched.EffectiveNeeds(j, history), now) {
 				name := m.Name
 				if c.wokeAt == nil {
 					c.wokeAt = map[string]time.Time{}
@@ -511,7 +515,7 @@ func (c *Coordinator) powerTickForLocked(machines []model.Machine, running, unpl
 					c.wokeFor[name] = map[string]time.Time{}
 				}
 				c.wokeFor[name][j.ID] = now
-				fmt.Fprintf(os.Stderr, "takt: waking %s for queued job %s\n", name, j.ID)
+				fmt.Fprintf(os.Stderr, "takt: waking %s for job %s\n", name, j.ID)
 				wake := c.Wake
 				if c.wakeFn != nil {
 					wake = c.wakeFn

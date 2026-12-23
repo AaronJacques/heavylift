@@ -184,7 +184,7 @@ From then on the machine's package manager offers the newest build of either kin
 
 To go back to stable releases only, remove the beta repository (`/etc/apt/sources.list.d/plenty-beta.sources`, `/etc/yum.repos.d/plenty-beta.repo`, or the `[plenty-beta]` section of `/etc/pacman.conf`). The machine keeps its build until the next stable release.
 
-Running jobs keep running and reconnect. Any still away after two minutes go back to the queue. Each worker checks the coordinator's version every minute and moves to the coordinator's build. A machine that is only a worker follows its coordinator, so update the coordinator, not the worker.
+Running jobs keep running and reconnect. Any still away after two minutes go back to the queue if another machine can take them. Each worker checks the coordinator's version every minute and moves to the coordinator's build. A machine that is only a worker follows its coordinator, so update the coordinator, not the worker.
 
 ## Nix
 
