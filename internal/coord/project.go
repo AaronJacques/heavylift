@@ -115,38 +115,27 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 	if shallow {
 		note(ctx, "%s is a shallow clone, so the job gets its working tree without the git history (git fetch --unshallow there ships the history too)", filepath.Base(repoRoot))
 	}
-	snapSHA, err := gitship.SnapshotCommit(repoRoot)
+	ships, err := takeSnapshots(repoRoot, cfg, j)
 	if err != nil {
-		return nil, fmt.Errorf("snapshot %s: %w", filepath.Base(repoRoot), err)
+		return nil, err
 	}
-	repoID := gitship.RepoID(repoRoot)
-	snapRef := fmt.Sprintf("refs/takt/snap-%d", time.Now().UnixNano())
-	if err := cl.PushSnapshot(ctx, repoRoot, repoID, snapRef, snapSHA); err != nil {
-		return nil, fmt.Errorf("ship git snapshot: %w", err)
+	for _, s := range ships.list {
+		if err := cl.PushSnapshot(ctx, s.root, s.repoID, s.ref, s.sha); err != nil {
+			return nil, fmt.Errorf("ship %s: %w", s.what, err)
+		}
 	}
-	j.RepoID = repoID
-	j.SnapshotRef = snapRef
-	j.GitCommit = snapSHA
+	own := ships.list[0]
+	j.RepoID, j.SnapshotRef, j.GitCommit = own.repoID, own.ref, own.sha
 	// The default branch goes along, so checkouts have origin/main for tools
 	// that compare against it (undercover, changed-files lint).
 	// A shallow clone's default branch has no history to ship either.
 	if branch, baseSHA := gitship.DefaultBranch(repoRoot); branch != "" && !shallow {
-		if err := cl.PushSnapshot(ctx, repoRoot, repoID, snapRef+"-base", baseSHA); err == nil {
-			j.BaseRef, j.BaseBranch = snapRef+"-base", branch
+		if err := cl.PushSnapshot(ctx, repoRoot, own.repoID, own.ref+"-base", baseSHA); err == nil {
+			j.BaseRef, j.BaseBranch = own.ref+"-base", branch
 		}
 	}
 	if rel, relErr := filepath.Rel(repoRoot, j.WorkDir); relErr == nil && rel != "." && !strings.HasPrefix(rel, "..") {
 		j.WorkSubdir = rel
-	}
-	var withDirs []string
-	if cfg != nil {
-		withDirs = cfg.With
-	}
-	if err := shipWith(ctx, cl, repoRoot, snapRef, append(slices.Clone(withDirs), j.WithDirs...), j); err != nil {
-		return nil, err
-	}
-	if err := shipSubmodules(ctx, cl, repoRoot, snapRef, j); err != nil {
-		return nil, err
 	}
 
 	if spec != nil {
@@ -197,13 +186,52 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 	return sealSecrets(ctx, cfg, repoRoot, machines, j), nil
 }
 
-// shipWith snapshots each repository in dirs (takt.yml's with: and takt
-// run --with; relative ones are from j.WorkDir) exactly as it ships the
-// job's own, uncommitted and untracked files included, and ships it beside
-// it in its repository's mirror, under a ref of its own next to snapRef. It records them on j, with where
+// shipment is a snapshot that was taken and not sent yet.
+type shipment struct {
+	root, repoID, ref, sha string
+	what                   string // for messages
+}
+
+// shipments are a job's snapshots, its own repository's first.
+type shipments struct{ list []shipment }
+
+// take snapshots the repository at root, to be sent as ref.
+func (s *shipments) take(root, ref, what string) (shipment, error) {
+	sha, err := gitship.SnapshotCommit(root)
+	if err != nil {
+		return shipment{}, err
+	}
+	sh := shipment{root: root, repoID: gitship.RepoID(root), ref: ref, sha: sha, what: what}
+	s.list = append(s.list, sh)
+	return sh, nil
+}
+
+// takeSnapshots snapshots everything j ships and sends none of it: when
+// one of them fails, nothing has left this machine. It records the
+// repositories beside and inside the job's own on j.
+func takeSnapshots(repoRoot string, cfg *config.Config, j *model.Job) (*shipments, error) {
+	s := &shipments{}
+	own, err := s.take(repoRoot, fmt.Sprintf("refs/takt/snap-%d", time.Now().UnixNano()), "git snapshot")
+	if err != nil {
+		return nil, fmt.Errorf("snapshot %s: %w", filepath.Base(repoRoot), err)
+	}
+	var withDirs []string
+	if cfg != nil {
+		withDirs = cfg.With
+	}
+	if err := s.takeWith(repoRoot, own.ref, append(slices.Clone(withDirs), j.WithDirs...), j); err != nil {
+		return nil, err
+	}
+	return s, s.takeSubmodules(repoRoot, own.ref, j)
+}
+
+// takeWith snapshots each repository in dirs (takt.yml's with: and takt
+// run --with; relative ones are from j.WorkDir) exactly as the job's own,
+// uncommitted and untracked files included, for its repository's mirror,
+// under a ref of its own next to snapRef. It records them on j, with where
 // each sits under the job's root (gitship.Layout): there the worker checks
 // each one out.
-func shipWith(ctx context.Context, cl *Client, repoRoot, snapRef string, dirs []string, j *model.Job) error {
+func (s *shipments) takeWith(repoRoot, snapRef string, dirs []string, j *model.Job) error {
 	if len(dirs) == 0 {
 		return nil
 	}
@@ -235,19 +263,15 @@ func shipWith(ctx context.Context, cl *Client, repoRoot, snapRef string, dirs []
 	}
 	j.WithDirs, j.With = roots, nil
 	for i, root := range roots {
-		sha, err := gitship.SnapshotCommit(root)
-		if err != nil {
-			return fmt.Errorf("snapshot --with %s: %w", root, err)
-		}
 		// Each gets a ref of its own: another worktree of the job's own
 		// repository (or of another --with) shares its RepoID, so its
 		// mirror, and under one ref the last snapshot pushed would be
 		// every checkout's.
-		id, ref := gitship.RepoID(root), fmt.Sprintf("%s-with-%d", snapRef, i+1)
-		if err := cl.PushSnapshot(ctx, root, id, ref, sha); err != nil {
-			return fmt.Errorf("ship --with %s: %w", root, err)
+		sh, err := s.take(root, fmt.Sprintf("%s-with-%d", snapRef, i+1), "--with "+root)
+		if err != nil {
+			return fmt.Errorf("snapshot --with %s: %w", root, err)
 		}
-		j.With = append(j.With, model.WithRepo{Dir: root, Path: places[i], RepoID: id, SnapshotRef: ref, Commit: sha})
+		j.With = append(j.With, model.WithRepo{Dir: root, Path: places[i], RepoID: sh.repoID, SnapshotRef: sh.ref, Commit: sh.sha})
 	}
 	j.RepoPath = repoPath
 	return nil
@@ -284,27 +308,23 @@ func notAProject(dir string) bool {
 	return dir == home || strings.HasPrefix(home, dir+string(filepath.Separator))
 }
 
-// shipSubmodules ships each submodule checked out in repoRoot as it is there,
-// like a --with repository, and records it on j at its place inside the job's
-// own checkout: the snapshot of the checkout holds only the commit each one
-// points to, not its files.
-func shipSubmodules(ctx context.Context, cl *Client, repoRoot, snapRef string, j *model.Job) error {
+// takeSubmodules snapshots each submodule checked out in repoRoot as it is
+// there, like a --with repository, and records it on j at its place inside
+// the job's own checkout: the snapshot of the checkout holds only the commit
+// each one points to, not its files.
+func (s *shipments) takeSubmodules(repoRoot, snapRef string, j *model.Job) error {
 	paths, err := gitship.Submodules(repoRoot)
 	if err != nil {
 		return err
 	}
 	for i, p := range paths {
 		dir := filepath.Join(repoRoot, filepath.FromSlash(p))
-		sha, err := gitship.SnapshotCommit(dir)
+		sh, err := s.take(dir, fmt.Sprintf("%s-sub-%d", snapRef, i+1), "submodule "+p)
 		if err != nil {
 			return fmt.Errorf("snapshot submodule %s: %w", p, err)
 		}
-		id, ref := gitship.RepoID(dir), fmt.Sprintf("%s-sub-%d", snapRef, i+1)
-		if err := cl.PushSnapshot(ctx, dir, id, ref, sha); err != nil {
-			return fmt.Errorf("ship submodule %s: %w", p, err)
-		}
 		j.With = append(j.With, model.WithRepo{
-			Dir: dir, Path: path.Join(j.RepoPath, p), RepoID: id, SnapshotRef: ref, Commit: sha, Submodule: true,
+			Dir: dir, Path: path.Join(j.RepoPath, p), RepoID: sh.repoID, SnapshotRef: sh.ref, Commit: sh.sha, Submodule: true,
 		})
 	}
 	return nil

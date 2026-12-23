@@ -338,3 +338,21 @@ func realTempDir(t *testing.T) string {
 	}
 	return dir
 }
+
+// Every snapshot a job needs is taken before the first is sent: one that
+// fails leaves nothing of the others on the coordinator.
+func TestNothingIsSentUnlessEverySnapshotWorks(t *testing.T) {
+	app, lib := withFixture(t)
+	// A nested, unborn repository can't be added to a snapshot.
+	if out, err := exec.Command("git", "-C", lib, "init", "-q", "unborn").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	state := t.TempDir()
+	j := model.Job{Command: "sh run.sh", WorkDir: app, WithDirs: []string{"../lib"}}
+	if _, err := ShipProject(context.Background(), NewClient(state), nil, &j); err == nil || !strings.Contains(err.Error(), "snapshot --with "+lib) {
+		t.Fatalf("err = %v", err)
+	}
+	if sent, _ := filepath.Glob(filepath.Join(state, "repos", "*")); len(sent) > 0 {
+		t.Fatalf("sent %v", sent)
+	}
+}
