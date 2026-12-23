@@ -1595,13 +1595,16 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		c.requeue(j.ID, m, "the coordinator restarted before this job started on "+m.Name+"; back to the queue", RequeueStopWait)
 		return
 	}
-	// A run found gone on attaching went while it was out of sight; one that
-	// ends later ended under a machine that was there.
-	if unseen && time.Since(attached) < 30*time.Second && res.InfraError == worker.RunnerGone && res.OOMKills == 0 && c.requeueRunnerLost(j, m) {
+	if unseen && time.Since(attached) < RunnerLostWithin && res.InfraError == worker.RunnerGone && res.OOMKills == 0 && c.requeueRunnerLost(j, m) {
 		return
 	}
 	c.completeJobExecution(ctx, j, m, res, capMem, logFile)
 }
+
+// RunnerLostWithin is how soon after attaching to a run its machine says it
+// lost it, when that was while nobody followed it. One that ends later
+// ended under a machine that was there.
+var RunnerLostWithin = 30 * time.Second
 
 // RunnerLostRequeues caps how often a job goes back to the queue because
 // its machine restarted under it: one that brings its machine down must not

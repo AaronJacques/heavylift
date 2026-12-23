@@ -2,6 +2,8 @@ package coord
 
 import (
 	"context"
+	"io"
+	"os"
 	"testing"
 	"time"
 
@@ -101,5 +103,55 @@ func TestARunnerLostOtherwiseIsNotRunAgain(t *testing.T) {
 				t.Fatalf("started %v: %+v", f.starts(), got)
 			}
 		})
+	}
+}
+
+// A run that ends without a result a while after the coordinator attached
+// to it again ended under a machine that was there: that is a failure, not
+// a restart of the machine.
+func TestARunnerLostLongAfterTheLinkCameBackIsAFailure(t *testing.T) {
+	setFor(t, &RunnerLostWithin, 300*time.Millisecond)
+	f := newFakeWorker()
+	c, drop := fakeFleet(t, t.TempDir(), "win-pc", f)
+	j, err := c.Submit(shippedJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedTimes(t, f, 1)
+	drop()
+	waitFor(t, "the link to go", 20*time.Second, func() bool { return !c.hub.Connected("win-pc") })
+	attached := make(chan struct{}, 9)
+	calls := f.calls("win-pc")
+	attach := calls["attach"]
+	calls["attach"] = func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+		attached <- struct{}{}
+		return attach(ctx, args, in, out)
+	}
+	linkWorkerCalls(t, c, "win-pc", false, calls)
+	select {
+	case <-attached:
+	case <-time.After(20 * time.Second):
+		t.Fatal("nobody attached again")
+	}
+	time.Sleep(600 * time.Millisecond)
+	f.reboot()
+	if got := jobIn(t, c, j.ID, model.StateLost, 20*time.Second); got.RunnerLost != 0 || len(f.starts()) != 1 {
+		t.Fatalf("started %v: %+v", f.starts(), got)
+	}
+}
+
+// A run that put something out did start, though the answer to its start
+// was never noted: its machine restarting under it is counted.
+func TestARunWithOutputIsNotOneThatNeverStarted(t *testing.T) {
+	stateDir, j := runPastItsLimit(t, true)
+	if err := os.WriteFile(attachOffsetPath(j.LogPath), []byte("5"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeWorker()
+	f.old = true // it can't say whether it took the start
+	f.end(j.ID+"#1", worker.ExecResult{})
+	c, _ := fakeFleet(t, stateDir, "win-pc", f)
+	if done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second); done.RunnerLost != 1 {
+		t.Fatalf("got %+v", done)
 	}
 }

@@ -148,6 +148,83 @@ func TestARestartWhileArtifactsComeBackCollectsThemAgain(t *testing.T) {
 	}
 }
 
+// stopping marks c as stopping with its database still open, as it is while
+// Close waits its turn.
+func stopping(c *Coordinator) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopping = true
+}
+
+// What breaks off while the coordinator stops says nothing about the job:
+// it stays running, for the next coordinator to pick up.
+func TestAStoppingCoordinatorEndsNoJob(t *testing.T) {
+	t.Run("a start its worker refused", func(t *testing.T) {
+		f := newFakeWorker()
+		var c *Coordinator
+		refused := make(chan struct{})
+		f.onStart = func(context.Context) error {
+			stopping(c)
+			close(refused)
+			return errors.New("no")
+		}
+		c, _ = fakeFleet(t, t.TempDir(), "win-pc", f)
+		defer c.Close()
+		j, err := c.Submit(shippedJob())
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-refused
+		time.Sleep(300 * time.Millisecond)
+		if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateRunning || !got.Starting {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	for name, res := range map[string]worker.ExecResult{"artifacts of a passed job": {}, "artifacts of a failed job": {ExitCode: 3}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeWorker()
+			var c atomic.Pointer[Coordinator]
+			ready, collected := make(chan struct{}), make(chan struct{})
+			_, co, _, j := passedRun(t, f, time.Hour, func(context.Context, int) ([]byte, error) {
+				<-ready
+				stopping(c.Load())
+				close(collected)
+				return nil, errors.New("cut off")
+			}, res)
+			defer co.Close()
+			c.Store(co)
+			close(ready)
+			<-collected
+			time.Sleep(300 * time.Millisecond)
+			if got, _, _ := co.store.GetJob(j.ID); got.State != model.StateRunning || got.ArtifactsMissing != "" {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+}
+
+// The time a job waits for its artifacts isn't time it ran: its history
+// keeps how long its command took.
+func TestARunsDurationLeavesOutTheWaitForItsArtifacts(t *testing.T) {
+	c := submitCoordinator(t)
+	ended := time.Now().Add(-5 * time.Minute)
+	j := model.Job{ID: "20261201-190411-d0c5fd09", Kind: "render", State: model.StateRunning, Machine: "win-pc",
+		StartedAt: ended.Add(-time.Minute), CommandEndedAt: ended, LogPath: filepath.Join(c.logsDir, "x.log")}
+	if err := c.store.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	c.finishJob(j.ID, model.StateDone, 0, 300, 1, 1, "", "", model.Machine{Name: "win-pc"})
+	hist, err := c.store.LoadHistoryStats()
+	if err != nil || len(hist) == 0 {
+		t.Fatalf("history %+v %v", hist, err)
+	}
+	for _, h := range hist {
+		if h.P50Sec < 55 || h.P50Sec > 65 {
+			t.Errorf("ran %.0fs in its history, want 60", h.P50Sec)
+		}
+	}
+}
+
 // The client asks again for a result a dropped connection cut off, whether
 // before the answer or within it.
 func TestAResultCutOffIsFetchedAgain(t *testing.T) {

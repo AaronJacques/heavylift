@@ -87,16 +87,25 @@ func TestARepeatedSubmitReturnsTheSameJob(t *testing.T) {
 	in := model.Job{ID: "20261201-190411-d0c5fd09", Command: "true", Here: true, WorkDir: "/srv/app"}
 
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	made := map[time.Time]int{} // a second job under the id would have a time of its own
 	for range 20 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			if code, j, text := postSubmit(t, c, "laptop", in); code != http.StatusOK || j.ID != in.ID {
 				t.Errorf("%d %s", code, text)
+			} else {
+				mu.Lock()
+				made[j.CreatedAt.UTC()]++
+				mu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
+	if len(made) != 1 {
+		t.Errorf("the answers name jobs made at %d times, want one", len(made))
+	}
 	queued, _ := c.store.ListJobsByStates(model.StateQueued)
 	if len(queued) != 1 {
 		t.Fatalf("%d jobs, want 1", len(queued))
