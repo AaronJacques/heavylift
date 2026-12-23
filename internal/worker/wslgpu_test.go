@@ -271,3 +271,48 @@ func TestWSLGPUCheckWaitsForMemory(t *testing.T) {
 		}
 	}
 }
+
+// A WSL that didn't say its version, slow under load, is no other WSL: what
+// containers proved holds. Nor is one that says it for the first time. One
+// that says another is checked again.
+func TestAnUnknownWSLVersionIsNoNewOne(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	now := time.Now()
+	// A job fills the card: a check would have to wait for it.
+	gpus := []hostGPU{{GPU: model.GPU{Vendor: "nvidia", MemMB: 12288, MemUsedMB: 12000}, SMI: true, DriverVersion: "566.36"}}
+	offered := func(wslVersion string) bool {
+		m := model.Machine{Name: "win-pc", OS: "windows", Online: true, Features: []string{"windows", "linux-vm"}, Docker: &model.DockerEngine{Platform: "linux/amd64"}}
+		offerContainerGPU(&m, gpus, wslVersion, false, false, now)
+		return m.Docker.HasGPUCap("cuda") && len(m.Readiness) == 0
+	}
+	passed := wslGPUCheck{Caps: []string{"cuda"}}
+	recordLinuxVMGPU(passed, "driver 566.36, WSL 2.6.1.0", now)
+	for _, step := range []struct {
+		wsl  string
+		want bool
+	}{{"2.6.1.0", true}, {"", true}, {"2.6.1.0", true}, {"2.7.0.0", false}} {
+		if offered(step.wsl) != step.want {
+			t.Errorf("checked with 2.6.1.0, now %q: offered %v", step.wsl, !step.want)
+		}
+	}
+	// Checked while WSL didn't say it: the first version it says is taken for
+	// the one it was checked with, so the next one is new.
+	recordLinuxVMGPU(passed, "driver 566.36, WSL ", now)
+	for _, step := range []struct {
+		wsl  string
+		want bool
+	}{{"", true}, {"2.6.1.0", true}, {"", true}, {"2.7.0.0", false}} {
+		if offered(step.wsl) != step.want {
+			t.Errorf("checked without a version, now %q: offered %v", step.wsl, !step.want)
+		}
+	}
+	// A new driver is one, whatever WSL says.
+	recordLinuxVMGPU(passed, "driver 552.12, WSL 2.6.1.0", now)
+	if offered("") || offered("2.6.1.0") {
+		t.Error("offered with another driver")
+	}
+	recordLinuxVMGPU(passed, "driver 552.12, WSL ", now)
+	if offered("2.6.1.0") {
+		t.Error("offered with another driver, WSL's version new")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -260,16 +261,14 @@ func decodeWSLOutput(b []byte) string {
 	return strings.ReplaceAll(s, "\r", "")
 }
 
-// parseWSLVersion reads `wsl --version`: the WSL version from its first
-// line ("WSL version: 2.3.26.0"), or "".
+// dottedVersion is a version as WSL prints them: 2.3.26.0.
+var dottedVersion = regexp.MustCompile(`\d+(\.\d+){2,}`)
+
+// parseWSLVersion reads `wsl --version`: the WSL version, or "". WSL says it
+// in Windows' language ("WSL version: 2.3.26.0", "WSL-Version: 2.3.26.0"),
+// always first, before the kernel's and WSLg's.
 func parseWSLVersion(out string) string {
-	for _, l := range strings.Split(out, "\n") {
-		l = strings.TrimSpace(l)
-		if k, v, ok := strings.Cut(l, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "WSL version") {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
+	return dottedVersion.FindString(out)
 }
 
 // parseWSLStatus reads `wsl --status` for what keeps WSL 2 from running:

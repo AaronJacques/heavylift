@@ -46,6 +46,16 @@ func TestParseWhatWSLSays(t *testing.T) {
 	if v := parseWSLVersion(version); v != "2.3.26.0" {
 		t.Errorf("version %q", v)
 	}
+	// WSL answers in Windows' language.
+	for _, other := range []string{
+		"WSL-Version: 2.3.26.0\nKernelversion: 5.15.167.4-1\nWSLg-Version: 1.0.65\nWindows-Version: 10.0.26100.2605\n",
+		"Version WSL\u00a0: 2.3.26.0\nVersion du noyau\u00a0: 5.15.167.4-1\n",
+		"WSL \u7248\u672c\uff1a 2.3.26.0\n\u5185\u6838\u7248\u672c\uff1a 5.15.167.4-1\n",
+	} {
+		if v := parseWSLVersion(other); v != "2.3.26.0" {
+			t.Errorf("version %q in %q", v, other)
+		}
+	}
 	if v := parseWSLVersion(wslStubOutput); v != "" {
 		t.Errorf("the stub has no version: %q", v)
 	}

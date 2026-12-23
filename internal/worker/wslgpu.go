@@ -151,6 +151,10 @@ type linuxVMGPU struct {
 	Version string    `json:"version"` // the worker's build: another tries a failure again at once
 }
 
+// wslKeyPart comes before WSL's version in linuxVMGPU.Key, "" while WSL
+// didn't say it.
+const wslKeyPart = ", WSL "
+
 func linuxVMGPUPath() string { return filepath.Join(linuxVMStateDir(), "gpu.json") }
 
 func loadLinuxVMGPU() linuxVMGPU {
@@ -163,8 +167,12 @@ func loadLinuxVMGPU() linuxVMGPU {
 
 // recordLinuxVMGPU remembers how a check with key went.
 func recordLinuxVMGPU(c wslGPUCheck, key string, now time.Time) {
-	raw, _ := json.Marshal(linuxVMGPU{Caps: c.Caps, Card: c.Card, Error: strings.TrimSpace(c.Error), Fix: c.Fix, Full: c.Full,
+	saveLinuxVMGPU(linuxVMGPU{Caps: c.Caps, Card: c.Card, Error: strings.TrimSpace(c.Error), Fix: c.Fix, Full: c.Full,
 		At: now, Key: key, Version: model.BuildVersion})
+}
+
+func saveLinuxVMGPU(st linuxVMGPU) {
+	raw, _ := json.Marshal(st)
 	p := linuxVMGPUPath()
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	tmp := p + ".tmp"
@@ -255,8 +263,19 @@ func offerContainerGPU(m *model.Machine, gpus []hostGPU, wslVersion string, runn
 	if len(cards) == 0 || m.Docker == nil || !m.HasFeature("linux-vm") {
 		return "", false
 	}
-	key = "driver " + cards[0].DriverVersion + ", WSL " + wslVersion
-	p := planLinuxVMGPU(loadLinuxVMGPU(), key, running, fresh, wslGPUCardsFull(gpus), now)
+	st := loadLinuxVMGPU()
+	driver, checkedWSL, _ := strings.Cut(st.Key, wslKeyPart)
+	if wslVersion == "" {
+		// WSL didn't say, busy perhaps: that is no other WSL.
+		wslVersion = checkedWSL
+	}
+	key = "driver " + cards[0].DriverVersion + wslKeyPart + wslVersion
+	if checkedWSL == "" && st.Key != "" && st.Key != key && "driver "+cards[0].DriverVersion == driver && !running {
+		// Nor is one that says its version for the first time.
+		st.Key = key
+		saveLinuxVMGPU(st)
+	}
+	p := planLinuxVMGPU(st, key, running, fresh, wslGPUCardsFull(gpus), now)
 	if len(p.Caps) > 0 {
 		d := *m.Docker // the static probe's, which other probes read
 		d.GPUCaps = p.Caps
