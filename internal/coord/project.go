@@ -133,7 +133,7 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 			return nil, fmt.Errorf("ship %s: %w", s.what, err)
 		}
 	}
-	j.Excluded, j.ExcludeUnused, j.ExcludeBack = len(ships.kept), len(ships.unused()), firstOf(ships.back, 20)
+	j.Excluded, j.ExcludeUnused, j.ExcludeBack = len(ships.kept), len(ships.unused()), config.FirstOf(ships.back, 20)
 	j.RepoID, j.SnapshotRef, j.GitCommit = own.repoID, own.ref, own.sha
 	// The default branch goes along, so checkouts have origin/main for tools
 	// that compare against it (undercover, changed-files lint).
@@ -333,7 +333,7 @@ func (s *shipments) notes() []string {
 		out = append(out, "warning: "+UnusedExclude(p))
 	}
 	if len(s.back) > 0 {
-		out = append(out, "warning: "+TakenBack(firstOf(s.back, 20)))
+		out = append(out, "warning: "+config.TakenBack(config.FirstOf(s.back, 20)))
 	}
 	switch {
 	case s.list[0].filtered:
@@ -347,20 +347,6 @@ func (s *shipments) notes() []string {
 // UnusedExclude is what the submitter reads of a pattern that matches nothing.
 func UnusedExclude(pattern string) string {
 	return "exclude " + pattern + " matches no file, so nothing is left out for it: check its spelling"
-}
-
-// TakenBack is what the submitter and the job's log read of files that go
-// along because takt.yml takes back another list's entry with !.
-func TakenBack(files []string) string {
-	return "takt.yml takes back with ! what exclude in another branch or worktree keeps on the submitting machine, so this is sent: " + strings.Join(files, ", ")
-}
-
-// firstOf are the first n of files, and how many more there are.
-func firstOf(files []string, n int) []string {
-	if len(files) <= n {
-		return files
-	}
-	return append(slices.Clone(files[:n]), fmt.Sprintf("and %d more (takt doctor in the project names them all)", len(files)-n))
 }
 
 // FilesStay says how many files exclude keeps here.
@@ -391,7 +377,7 @@ func excludeLines(stateDir string, j model.Job) []string {
 		out = append(out, fmt.Sprintf("warning: %d of the exclude patterns in takt.yml match no file, so nothing was left out for them: takt doctor in the project names them", j.ExcludeUnused))
 	}
 	if len(j.ExcludeBack) > 0 {
-		out = append(out, "warning: "+TakenBack(j.ExcludeBack))
+		out = append(out, "warning: "+config.TakenBack(j.ExcludeBack))
 	}
 	seen := map[string]bool{}
 	for _, r := range append([]model.WithRepo{{RepoID: j.RepoID}}, j.With...) {

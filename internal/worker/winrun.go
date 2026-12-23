@@ -108,6 +108,9 @@ func shipWindowsRun(repoRoot string, req *ExecRequest) error {
 	for _, p := range ex.Unused(snap.Used) {
 		fmt.Fprintf(os.Stderr, "takt worker windows-run: warning: exclude %s matches no file, so nothing is left out for it: check its spelling\n", p)
 	}
+	if len(snap.Back) > 0 {
+		fmt.Fprintln(os.Stderr, "takt worker windows-run: warning:", config.TakenBack(config.FirstOf(snap.Back, 20)))
+	}
 	req.RepoID = ex.StoreID("windows-run")
 	req.SnapshotRef = "refs/takt/windows-run"
 	if snap.Base != "" {

@@ -65,6 +65,20 @@ func (s *Lists) Take(root string) (gitship.Excludes, gitship.Snapshot, error) {
 	return ex, snap, nil
 }
 
+// TakenBack is what the submitter and the job's log read of files that go
+// along because takt.yml takes back another list's entry with !.
+func TakenBack(files []string) string {
+	return "takt.yml takes back with ! what exclude in another branch or worktree keeps on the submitting machine, so this is sent: " + strings.Join(files, ", ")
+}
+
+// FirstOf are the first n of files, and how many more there are.
+func FirstOf(files []string, n int) []string {
+	if len(files) <= n {
+		return files
+	}
+	return append(slices.Clone(files[:n]), fmt.Sprintf("and %d more (takt doctor in the project names them all)", len(files)-n))
+}
+
 // covered refuses snap when a list elsewhere keeps one of its files
 // here, and names those that l's own lists take back from there.
 func (s *Lists) covered(l []level, ex gitship.Excludes, snap gitship.Snapshot) (sent []string, err error) {

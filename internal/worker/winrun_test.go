@@ -60,6 +60,24 @@ func TestWindowsRunLeavesExcludedFilesOut(t *testing.T) {
 	if req.BaseRef != "" || !gitship.ValidRepoID.MatchString(req.RepoID) || req.RepoID == whole.RepoID {
 		t.Errorf("%+v", req)
 	}
+	// What goes though a list elsewhere keeps it is said, as takt run says it.
+	git("checkout", "-qb", "listed")
+	git("add", "-A")
+	git("commit", "-qm", "list")
+	git("checkout", "-q", "--detach", "HEAD~1")
+	put("takt.yml", "exclude: ['!prod.json']\n")
+	said, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = said
+	_, all = ship()
+	os.Stderr = stderr
+	said.Close()
+	if text, err := os.ReadFile(said.Name()); err != nil || !bytes.Contains(text, []byte("so this is sent: prod.json")) || !bytes.Contains(all, []byte("MARK")) {
+		t.Errorf("said %q (%v), and the VM is given:\n%s", text, err, all)
+	}
 	for _, yml := range []string{"exclude:\n", "exclude: prdo.json\n"} {
 		put("takt.yml", yml)
 		if err := shipWindowsRun(dir, &ExecRequest{RemoteGitURL: filepath.Join(t.TempDir(), "repo.git")}); err == nil {
