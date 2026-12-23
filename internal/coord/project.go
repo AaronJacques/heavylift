@@ -139,7 +139,7 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 			return nil, fmt.Errorf("ship %s: %w", s.what, err)
 		}
 	}
-	j.Excluded = len(ships.kept)
+	j.Excluded, j.ExcludeUnused = len(ships.kept), len(ships.unused())
 	j.RepoID, j.SnapshotRef, j.GitCommit = own.repoID, own.ref, own.sha
 	// The default branch goes along, so checkouts have origin/main for tools
 	// that compare against it (undercover, changed-files lint).
@@ -296,6 +296,36 @@ func filesStay(n int) string {
 		return "1 file stays"
 	}
 	return fmt.Sprintf("%d files stay", n)
+}
+
+// excludeLines are what j's log says of takt.yml's exclude, whoever
+// submitted it and wherever their stderr went: how much stayed behind, but
+// no names, and the coordinator's older copies, from before the list.
+func excludeLines(stateDir string, j model.Job) []string {
+	var out []string
+	if j.Excluded > 0 || gitship.Filtered(j.RepoID) {
+		line := fmt.Sprintf("%d files stayed on the submitting machine (exclude in takt.yml)", j.Excluded)
+		if j.Excluded == 1 {
+			line = "1 file stayed on the submitting machine (exclude in takt.yml)"
+		}
+		if gitship.Filtered(j.RepoID) {
+			line += ", and so did the git history"
+		}
+		out = append(out, line)
+	}
+	if j.ExcludeUnused > 0 {
+		out = append(out, fmt.Sprintf("warning: %d of the exclude patterns in takt.yml match no file, so nothing was left out for them: takt doctor in the project names them", j.ExcludeUnused))
+	}
+	seen := map[string]bool{}
+	for _, r := range append([]model.WithRepo{{RepoID: j.RepoID}}, j.With...) {
+		for _, store := range gitship.OtherStores(filepath.Join(stateDir, "repos"), r.RepoID) {
+			if !seen[store] {
+				seen[store] = true
+				out = append(out, gitship.OldCopyLine("the coordinator", store))
+			}
+		}
+	}
+	return out
 }
 
 func sameDir(a, b string) bool {

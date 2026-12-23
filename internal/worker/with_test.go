@@ -57,6 +57,46 @@ func TestCheckoutJobWithoutWithReposIsTheRoot(t *testing.T) {
 	}
 }
 
+// A job under takt.yml's exclude says in its log where this machine still
+// has the project from before the list, on the Windows side of a WSL distro
+// too, each place once; a job without a list says nothing.
+func TestCheckoutJobSaysWhereOldCopiesAre(t *testing.T) {
+	req, remote := withJob(t)
+	req.With, req.RepoPath = nil, ""
+	cache := t.TempDir()
+	run := func() string {
+		t.Helper()
+		var out bytes.Buffer
+		if _, _, _, err := checkoutJob(cache, req, remote, true, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if said := run(); strings.Contains(said, "exclude") {
+		t.Fatalf("without a list: %s", said)
+	}
+	whole := req.RepoID
+	req.RepoID = gitship.Excludes{{Patterns: []string{"prod.json"}}}.StoreID(whole)
+	filtered := filepath.Join(filepath.Dir(remote), req.RepoID+".git")
+	if err := os.Rename(remote, filtered); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(remote, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	remote = filtered
+	said := run()
+	mirror, checkouts := gitship.MirrorDir(cache, whole), filepath.Join(cache, "worktrees", whole)
+	for _, want := range []string{"rm -rf '" + mirror + "' '" + checkouts + "'\n", "rm -rf '" + filepath.Join(filepath.Dir(remote), whole+".git") + "'\n"} {
+		if strings.Count(said, want) != 1 {
+			t.Errorf("no %q in\n%s", want, said)
+		}
+	}
+	if n := strings.Count(said, "still holds this project"); n != 2 {
+		t.Errorf("%d places:\n%s", n, said)
+	}
+}
+
 func TestWindowsVMGetsEachCheckoutInItsPlace(t *testing.T) {
 	app, lib := t.TempDir(), t.TempDir()
 	_ = os.WriteFile(filepath.Join(app, "run.cmd"), []byte("type ..\\lib\\version"), 0o644)

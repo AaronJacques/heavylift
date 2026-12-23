@@ -1203,6 +1203,9 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 	if j.PlaceNote != "" {
 		_, _ = fmt.Fprintln(logFile, "takt: "+j.PlaceNote)
 	}
+	for _, line := range excludeLines(c.stateDir, j) {
+		_, _ = fmt.Fprintln(logFile, "takt: "+line)
+	}
 	memOrigin, memAsked := memCapOrigin(j, capMem, history)
 	req := worker.ExecRequest{
 		NativeMac:     sched.MacHostJob(m, j.Needs) && j.VM == "" && j.SnapshotRef != "" && j.Container == nil && j.Needs.Mac(),

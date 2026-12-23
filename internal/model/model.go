@@ -986,9 +986,12 @@ type Job struct {
 	GitCommit   string   `json:"git_commit,omitempty"`
 	RepoID      string   `json:"repo_id,omitempty"`
 	SnapshotRef string   `json:"snapshot_ref,omitempty"`
-	Excluded    int      `json:"excluded,omitempty"`    // files takt.yml's exclude kept on the submitting machine
 	BaseRef     string   `json:"base_ref,omitempty"`    // the default branch's commit, shipped beside the snapshot
 	BaseBranch  string   `json:"base_branch,omitempty"` // its name, e.g. main: checkouts get origin/<it>
+	// Excluded counts the files takt.yml's exclude kept on the submitting
+	// machine, and ExcludeUnused its patterns that match no file.
+	Excluded      int `json:"excluded,omitempty"`
+	ExcludeUnused int `json:"exclude_unused,omitempty"`
 	// WithDirs are the other local repositories the job builds against, as
 	// the submitter asked for them (takt run --with, takt.yml with:):
 	// absolute paths on the submitting machine. ShipProject ships each one

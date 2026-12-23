@@ -82,6 +82,42 @@ func TestClaimStore(t *testing.T) {
 	}
 }
 
+// The stores that may hold what the list keeps out: the whole project's and
+// those of other lists, not this list's own, nor another project's.
+func TestOtherStores(t *testing.T) {
+	one, two := Excludes{{Patterns: []string{"prod.json"}}}, Excludes{{Patterns: []string{"*.p12"}}}
+	for _, n := range []int{6, 119} {
+		dir, id := t.TempDir(), strings.Repeat("a", n)+"-0123abcd"
+		for _, name := range []string{id + ".git", one.StoreID(id) + ".git", two.StoreID(id) + ".git", id[1:] + "2.git", "b" + id[1:] + ".git", id + ".bak"} {
+			if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = os.WriteFile(filepath.Join(dir, id+".git.lock"), nil, 0o644)
+		got := OtherStores(dir, one.StoreID(id))
+		want := []string{filepath.Join(dir, id+".git"), filepath.Join(dir, two.StoreID(id)+".git")}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%d characters: %v, want %v", n, got, want)
+		}
+		if got := OtherStores(dir, id); len(got) > 0 {
+			t.Errorf("without a list: %v", got)
+		}
+	}
+}
+
+func TestOldCopyLineCanBePasted(t *testing.T) {
+	unix := oldCopyLine(false, "laptop", "/srv/it's here/a.git", "/srv/b")
+	if want := `laptop still holds this project as it was sent under another exclude list or none: /srv/it's here/a.git. When none of its jobs run: rm -rf '/srv/it'\''s here/a.git' '/srv/b'`; unix != want {
+		t.Errorf("%s", unix)
+	}
+	windows := oldCopyLine(true, "win-pc", `C:\it's\a.git`, `C:\b`)
+	if want := `Remove-Item -Recurse -Force 'C:\it''s\a.git', 'C:\b'`; !strings.HasSuffix(windows, want) {
+		t.Errorf("%s", windows)
+	}
+}
+
 func excludeRepo(t *testing.T, files map[string]string) (dir string, git func(...string) string, put func(name, body string)) {
 	t.Helper()
 	dir = t.TempDir()

@@ -365,3 +365,29 @@ func TestExcludeNamesAnotherImage(t *testing.T) {
 		t.Errorf("the worker names it %s, the client %s", got, after.ImageHash)
 	}
 }
+
+// The job's log says how much stayed behind, never which files, and where
+// the coordinator has the project from before the list.
+func TestExcludeInTheJobsLog(t *testing.T) {
+	state := t.TempDir()
+	whole := "webapp-0123abcd"
+	id := gitship.Excludes{{Patterns: []string{"prod.json"}}}.StoreID(whole)
+	lines := func(j model.Job) string { return strings.Join(excludeLines(state, j), "\n") }
+	if err := os.MkdirAll(filepath.Join(state, "repos", whole+".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := lines(model.Job{RepoID: whole, With: []model.WithRepo{{RepoID: whole}}}); got != "" {
+		t.Errorf("without a list: %s", got)
+	}
+	old := filepath.Join(state, "repos", whole+".git")
+	got := lines(model.Job{RepoID: id, Excluded: 4, With: []model.WithRepo{{RepoID: id}}})
+	if !strings.HasPrefix(got, "4 files stayed on the submitting machine (exclude in takt.yml), and so did the git history\n") ||
+		strings.Count(got, "the coordinator still holds this project") != 1 || !strings.Contains(got, "'"+old+"'") {
+		t.Errorf("%s", got)
+	}
+	// Only a repository beside the job's own has a list: its history stayed, this one's didn't.
+	got = lines(model.Job{RepoID: "other-0123abcd", Excluded: 1, ExcludeUnused: 2, With: []model.WithRepo{{RepoID: "lib-0123abcd-x01234567"}}})
+	if !strings.HasPrefix(got, "1 file stayed on the submitting machine (exclude in takt.yml)\n") || !strings.Contains(got, "warning: 2 of the exclude patterns") {
+		t.Errorf("%s", got)
+	}
+}

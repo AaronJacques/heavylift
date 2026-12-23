@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -167,6 +168,54 @@ func ClaimStore(dir, repoID string) error {
 		return err
 	}
 	return nil
+}
+
+// Filtered says whether repoID is a store of snapshots under exclude.
+func Filtered(repoID string) bool { return filteredStore.MatchString(repoID) }
+
+// OtherStores are the stores in dir of repoID's repository under another
+// exclude list or none: they may hold what the list now keeps out. None
+// when repoID's own snapshots are of the whole project.
+func OtherStores(dir, repoID string) []string {
+	m := filteredStore.FindStringSubmatch(repoID)
+	if m == nil {
+		return nil
+	}
+	entries, _ := os.ReadDir(dir)
+	var out []string
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".git")
+		if !ok || !e.IsDir() || id == repoID {
+			continue
+		}
+		base := storeBase(id)
+		if f := filteredStore.FindStringSubmatch(id); f != nil {
+			base = f[1]
+		}
+		if base == m[1] {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	return out
+}
+
+// OldCopyLine is what a job's log says of one of OtherStores on machine:
+// Takt leaves it, as a running job may borrow its objects, so it says how
+// to remove it, with what else goes (paths).
+func OldCopyLine(machine, store string, paths ...string) string {
+	return oldCopyLine(runtime.GOOS == "windows", machine, store, paths...)
+}
+
+func oldCopyLine(windows bool, machine, store string, paths ...string) string {
+	rm, sep, apostrophe := "rm -rf ", " ", `'\''`
+	if windows {
+		rm, sep, apostrophe = "Remove-Item -Recurse -Force ", ", ", "''"
+	}
+	var quoted []string
+	for _, p := range append([]string{store}, paths...) {
+		quoted = append(quoted, "'"+strings.ReplaceAll(p, "'", apostrophe)+"'")
+	}
+	return fmt.Sprintf("%s still holds this project as it was sent under another exclude list or none: %s. When none of its jobs run: %s%s", machine, store, rm, strings.Join(quoted, sep))
 }
 
 // Snapshot is a commit of repoRoot's working tree (SnapshotCommit) without

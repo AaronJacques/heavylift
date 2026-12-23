@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"takt.now/takt/internal/gitship"
+	"takt.now/takt/internal/model"
 )
 
 // A job that builds against other repositories (takt run --with) has a job
@@ -77,7 +78,40 @@ func checkoutJob(cacheBase string, req ExecRequest, remote string, clone bool, o
 			fmt.Fprintf(out, "takt: with %d submodules as they are on the submitting machine\n", subs)
 		}
 	}
+	if out != nil {
+		sayOldCopies(out, cacheBase, req, remote)
+	}
 	return root, repoRoot, objects, nil
+}
+
+// sayOldCopies tells, in the log of a job under takt.yml's exclude, where
+// this machine still has the project from before that list. A job in WSL
+// comes from the mirror on the Windows side (remote), so it looks there too.
+func sayOldCopies(out io.Writer, cacheBase string, req ExecRequest, remote string) {
+	seen := map[string]bool{}
+	for _, w := range append([]model.WithRepo{{RepoID: req.RepoID}}, req.With...) {
+		dirs := []string{filepath.Dir(gitship.MirrorDir(cacheBase, w.RepoID))}
+		if remote != "" {
+			dirs = append(dirs, filepath.Dir(remote))
+		}
+		for _, dir := range dirs {
+			for _, store := range gitship.OtherStores(dir, w.RepoID) {
+				if seen[store] {
+					continue
+				}
+				seen[store] = true
+				// Checkouts of a mirror sit beside the mirrors' folder.
+				var also []string
+				id := strings.TrimSuffix(filepath.Base(store), ".git")
+				if c := filepath.Join(filepath.Dir(dir), "worktrees", id); filepath.Base(dir) == "mirrors" {
+					if st, err := os.Stat(c); err == nil && st.IsDir() {
+						also = append(also, c)
+					}
+				}
+				fmt.Fprintln(out, "takt: "+gitship.OldCopyLine(tidyMachineName(), store, also...))
+			}
+		}
+	}
 }
 
 // jobRepoRoot is where the job's own checkout is under root.
