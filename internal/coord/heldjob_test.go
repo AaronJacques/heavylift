@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -262,7 +263,9 @@ func TestAHeldJobStaysWhateverIsSetMeanwhile(t *testing.T) {
 // starts nowhere else until the laptop is back and stopped it.
 func TestAStopThatNeverArrivedHoldsTheJob(t *testing.T) {
 	shortReattachWait(t)
-	shortStopWait(t)
+	oldStop, oldLid := RequeueStopWait, LidStopWait
+	RequeueStopWait, LidStopWait = 5*time.Second, 300*time.Millisecond
+	t.Cleanup(func() { RequeueStopWait, LidStopWait = oldStop, oldLid })
 	c, winPC, laptop, drop, j := standInFleet(t, shippedJob())
 	laptop.mu.Lock()
 	laptop.onStop = func(ctx context.Context) error {
@@ -278,14 +281,27 @@ func TestAStopThatNeverArrivedHoldsTheJob(t *testing.T) {
 		return err == nil && len(st.Queued) == 1 && strings.HasPrefix(st.Queued[0].WaitReason, "laptop is offline since ") &&
 			strings.Contains(st.Queued[0].WaitReason, "Takt doesn't start it twice")
 	})
-	time.Sleep(RequeueStopWait + 5*LinkReattachWait)
+	time.Sleep(5 * LinkReattachWait)
 	if s := winPC.starts(); len(s) != 0 {
 		t.Fatalf("win-pc started %v while the laptop may still run it", s)
+	}
+	// Back, it takes a while to answer: asked once, it was given up.
+	var asked atomic.Int32
+	laptop.mu.Lock()
+	laptop.onStop = func(ctx context.Context) error {
+		asked.Add(1)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	laptop.mu.Unlock()
+	linkWorkerCalls(t, c, "laptop", false, laptop.calls("laptop"))
+	waitFor(t, "a third try to stop it", 20*time.Second, func() bool { return asked.Load() >= 3 })
+	if s := winPC.starts(); len(s) != 0 {
+		t.Fatalf("win-pc started %v before the laptop answered", s)
 	}
 	laptop.mu.Lock()
 	laptop.onStop = nil
 	laptop.mu.Unlock()
-	linkWorkerCalls(t, c, "laptop", false, laptop.calls("laptop"))
 	startedTimes(t, winPC, 1)
 	if s := laptop.stops(); len(s) == 0 || s[0] != j.ID {
 		t.Fatalf("the laptop was told to stop %v", s)
