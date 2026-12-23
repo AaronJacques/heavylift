@@ -823,8 +823,8 @@ func (c *Coordinator) RemoveMachine(name string) error {
 
 // ServeLink listens for workers: their links, the installer, and binaries.
 func (c *Coordinator) ServeLink(ctx context.Context, addr string) error {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
+	ln, err := c.listenLink(ctx, addr)
+	if ln == nil {
 		return err
 	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())

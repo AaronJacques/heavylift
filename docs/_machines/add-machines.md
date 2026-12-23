@@ -107,6 +107,7 @@ It holds the queue, serves the dashboard on the Mac itself, and wakes sleeping m
 
 - The Mac gets no worker, so the fleet doesn't list it. `--here` and `--machine` jobs for it are refused, and `takt run` there never falls back to running a job in place. Jobs you send from it run on the other machines.
 - It installs no Tart, no VM, no sudo rule and nothing for coding agents. It changes no power setting, and leaves other services, Docker and VMs alone. While the coordinator runs, it keeps the Mac from idle sleep.
+- Its port, TCP 7743, answers the local network and your tailnet only (`takt serve --link-peers local`). To let machines dial in from anywhere, set `"link_peers": "any"` in `/etc/takt/system.json` and run `sudo takt setup` again.
 - The coordinator starts at boot with nobody logged in. With FileVault on, that waits until someone unlocks the disk after each restart or power cut: at the Mac's screen, or from macOS 26 on over SSH with a password when Remote Login is on. Setup says so. It also says when the Mac would stay off after a power cut.
 - `sudo takt setup` keeps the role, and so does an update. `sudo takt setup --whole-machine` gives the Mac a worker.
 - `sudo takt uninstall` removes what setup added and nothing else. Apple's Command Line Tools stay.

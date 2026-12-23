@@ -46,6 +46,10 @@ sudo firewall-cmd --permanent --add-port=7743/tcp && sudo firewall-cmd --reload 
 sudo ufw allow 7743/tcp                                                            # ufw
 ```
 
+When something else on the coordinator's machine has that port, `takt status` there says so. The coordinator tries again every 5 seconds until the port is free; `sudo lsof -nP -iTCP:7743 -sTCP:LISTEN` shows who has it.
+
+A coordinator-only Mac answers its local network and the tailnet only. A machine elsewhere reaches it once both are on your tailnet, or through `takt join <host> --tunnel`. The coordinator's log names each address it turned away.
+
 ## Takt says this session isn't in its group
 
 Takt's people are in its group, `takt`, and a session gets a new group only when it starts. Right after installing or joining, log out and back in, or run `newgrp takt` in that terminal.

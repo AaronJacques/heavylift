@@ -47,7 +47,7 @@ func TestDaemonPlist(t *testing.T) {
 // A coordinator-only Mac has the coordinator's daemon and no worker's, one
 // that an earlier install wrote included; every other Mac is as before.
 func TestDaemonsForACoordinatorOnlyMac(t *testing.T) {
-	worker, serve := []string{"worker", "serve"}, []string{"serve"}
+	worker, serve := []string{"worker", "serve"}, []string{"serve", "--link-peers", "local"}
 	for _, c := range []struct {
 		role        string
 		coordinator bool
@@ -55,11 +55,13 @@ func TestDaemonsForACoordinatorOnlyMac(t *testing.T) {
 		gone        []string
 	}{
 		{paths.RoleCoordinator, true, map[string][]string{CoordinatorLabel: serve}, []string{WorkerLabel}},
-		{"", true, map[string][]string{WorkerLabel: worker, CoordinatorLabel: serve}, nil},
+		{"", true, map[string][]string{WorkerLabel: worker, CoordinatorLabel: {"serve"}}, nil},
 		{"", false, map[string][]string{WorkerLabel: worker}, nil},
 	} {
 		sys := paths.SystemLayout("darwin")
-		sys.Role = c.role
+		if err := (Options{CoordinatorOnly: c.role != ""}).setRole(&sys); err != nil || sys.Role != c.role {
+			t.Fatalf("role %q, %v", sys.Role, err)
+		}
 		if has, gone := daemons(sys, c.coordinator); !reflect.DeepEqual(has, c.has) || !slices.Equal(gone, c.gone) {
 			t.Errorf("role %q, coordinator %v: %v, without %v", c.role, c.coordinator, has, gone)
 		}
@@ -80,12 +82,21 @@ func TestInstallKeepsTheRole(t *testing.T) {
 		{only, Options{}, only, nil},
 		{only, Options{Coordinator: true}, only, nil},
 		{only, Options{RunsJobs: true}, "", nil},
-		{only, Options{WorkerOnly: true}, "", ErrCoordinatorOnly},
+		{only, Options{WorkerOnly: true}, only, ErrCoordinatorOnly},
 		{"", Options{WorkerOnly: true}, "", nil},
 	} {
-		if got, err := c.o.role(c.now); got != c.want || !errors.Is(err, c.err) {
-			t.Errorf("%q with %+v: %q, %v", c.now, c.o, got, err)
+		sys := paths.System{Role: c.now}
+		if err := c.o.setRole(&sys); sys.Role != c.want || !errors.Is(err, c.err) {
+			t.Errorf("%q with %+v: %q, %v", c.now, c.o, sys.Role, err)
 		}
+	}
+	// So does who may dial in, once someone changed it in system.json.
+	sys := paths.System{Role: only, LinkPeers: "any"}
+	if err := (Options{CoordinatorOnly: true}).setRole(&sys); err != nil || sys.LinkPeers != "any" {
+		t.Errorf("setup again: who may dial in is %q, %v", sys.LinkPeers, err)
+	}
+	if err := (Options{RunsJobs: true}).setRole(&sys); err != nil || sys.LinkPeers != "" {
+		t.Errorf("with a worker again: who may dial in is %q, %v", sys.LinkPeers, err)
 	}
 }
 

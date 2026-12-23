@@ -286,6 +286,9 @@ func runServe(stateDir string, args []string) {
 		fatal(err)
 	}
 	defer c.Close()
+	if err := c.LimitLinkPeers(*o.linkPeers); err != nil {
+		fatal(usageErr("serve", err.Error()))
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

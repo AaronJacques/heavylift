@@ -34,6 +34,9 @@ type System struct {
 	// Role is RoleCoordinator on a machine that runs the coordinator and
 	// never a job, "" on every other.
 	Role string `json:"role,omitempty"`
+	// LinkPeers is the coordinator's takt serve --link-peers, "" for its
+	// default.
+	LinkPeers string `json:"link_peers,omitempty"`
 }
 
 // RoleCoordinator is the Role of a machine that is a coordinator only

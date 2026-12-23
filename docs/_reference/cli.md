@@ -1137,13 +1137,15 @@ Takt's service runs this. Run it yourself only where no service manager starts i
 
 ```text
 Usage:
-  takt serve [--web ADDRESS] [--link ADDRESS]
+  takt serve [--web ADDRESS] [--link ADDRESS] [--link-peers WHO]
 
 Where it listens:
   --web ADDRESS       Serve the dashboard on this address. Empty turns it
                       off; 0.0.0.0:7742 shares it
   --link ADDRESS      Let workers dial in, and fetch the installer, on this
                       address. Empty turns it off
+  --link-peers WHO    Who may dial in: any, or local for the local network
+                      and the tailnet only
 
 Global options:
   -h, --help          Print this help

@@ -236,6 +236,9 @@ func machineChecks(stateDir string) []check {
 	if c, ok := coordinatorGitCheck(st); ok {
 		out = append(out, c)
 	}
+	if st.LinkProblem != "" {
+		out = append(out, mk("coordinator port", checkProblem, "No other machine reaches the coordinator ("+st.LinkProblem+"). It keeps trying.", "Stop what else uses that port."))
+	}
 
 	var me *model.MachineStatus
 	for _, name := range thisMachineNames() {

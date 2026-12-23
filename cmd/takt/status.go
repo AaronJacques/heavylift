@@ -243,6 +243,9 @@ func writeMachines(w io.Writer, st model.StatusSummary, verbose bool) {
 	if st.CoordinatorGitFix != "" {
 		fmt.Fprintln(w, "  ! The coordinator has no git, so no job from a project starts: "+st.CoordinatorGitFix)
 	}
+	if st.LinkProblem != "" {
+		fmt.Fprintf(w, "  ! No other machine reaches the coordinator (%s). It keeps trying.\n", st.LinkProblem)
+	}
 	if overbooked {
 		fmt.Fprintln(w, "  * More cores booked than the machine has: cores are a share, not a cap.")
 	}

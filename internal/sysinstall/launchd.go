@@ -26,6 +26,9 @@ const (
 // runs, and the labels of those a coordinator-only Mac must not have.
 func daemons(sys paths.System, coordinator bool) (has map[string][]string, gone []string) {
 	worker, serve := []string{"worker", "serve"}, []string{"serve"}
+	if sys.LinkPeers != "" {
+		serve = append(serve, "--link-peers", sys.LinkPeers)
+	}
 	switch {
 	case sys.CoordinatorOnly():
 		return map[string][]string{CoordinatorLabel: serve}, []string{WorkerLabel}

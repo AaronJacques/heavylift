@@ -16,7 +16,7 @@ Everything else it sends goes between your own machines, or fetches something a 
 | Connection | When | Where | Turn off or change |
 | :--- | :--- | :--- | :--- |
 | Workers to the coordinator | Always, one connection kept open | TCP 7743 on the coordinator, TLS pinned to the coordinator's key at join time | |
-| The coordinator listens | While it runs | TCP 7743 on every interface: workers, joining, its image registry | `takt serve --link <addr>` |
+| The coordinator listens | While it runs | TCP 7743 on every interface: workers, joining, its image registry | `takt serve --link <addr>`, and `--link-peers local` for the local network and the tailnet only |
 | The dashboard | While the coordinator runs | `http://127.0.0.1:7742`, this machine only | `TAKT_WEB_ADDR`, or `--web` |
 | The CLI and MCP server | Each command | A local socket on the coordinator's machine, pinned TLS on port 7743 from other machines | |
 | Fleet discovery | The coordinator advertises; the installer listens for about 3 seconds | mDNS (`_takt._tcp.local`, UDP 5353) on your LAN | `TAKT_NO_ADVERTISE=1` on the coordinator |
@@ -26,6 +26,8 @@ Everything else it sends goes between your own machines, or fetches something a 
 | `takt join --tunnel` | While the machine is in the fleet | `ssh -R` from the coordinator to the host, with a key that may only listen on the host's `127.0.0.1:7743` | `takt remove <machine>` |
 | Worker updates | Each minute, the worker asks the coordinator's version | The coordinator, over the pinned connection. A worker never installs a build its coordinator didn't serve. | |
 | Project images | When a machine needs an image another one built, or builds a new version and reads the last one's step cache | The coordinator's registry, over the pinned connection | |
+
+With `--link-peers local`, the coordinator closes a connection from any other address before TLS starts. Local means this machine, private and link-local addresses, Tailscale's (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`), and public IPv6 addresses in the coordinator's own /64. It comes on top of the token and the pinned key, which every worker needs either way. A [coordinator-only Mac](/add-machines/#a-mac-that-only-coordinates) runs so. The default is `any`, for machines that dial in over a public address.
 
 Workers open no ports. A worker's only listeners are local to its own machine.
 

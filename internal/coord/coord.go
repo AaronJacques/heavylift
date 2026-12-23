@@ -105,6 +105,7 @@ type Coordinator struct {
 	linkCert            tls.Certificate
 	linkPin             string
 	linkPort            string
+	linkIn              linkListener
 	registry            *registry.Server
 	wokeAt              map[string]time.Time // when Takt last sent a machine a wake packet
 	lidReportAt         map[string]time.Time // when a machine's worker last reported its lid (lid.go)
@@ -2430,6 +2431,7 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 		Draining:           draining,
 		AgentsTaught:       agentsTaught(),
 		CoordinatorGitFix:  coordinatorGitFix(),
+		LinkProblem:        c.linkProblem(),
 		Machines:           ms,
 		Order:              order,
 		Running:            running,

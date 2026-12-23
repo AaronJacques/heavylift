@@ -64,13 +64,12 @@ func Install(o Options) (paths.System, Result, error) {
 	if !had {
 		sys = paths.SystemLayout("darwin")
 	}
-	var err error
 	if o.Builds != "" {
 		if err := CheckBuilds(o.Builds); err != nil {
 			return sys, res, err
 		}
 	}
-	if sys.Role, err = o.role(sys.Role); err != nil {
+	if err := o.setRole(&sys); err != nil {
 		return sys, res, err
 	}
 	if sys.CoordinatorOnly() {

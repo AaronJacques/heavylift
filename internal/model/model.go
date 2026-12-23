@@ -1518,6 +1518,9 @@ type StatusSummary struct {
 	// when it has none: it takes no project's snapshot without it, so no
 	// job from a project starts. Empty when it has git.
 	CoordinatorGitFix string `json:"coordinator_git_fix,omitempty"`
+	// LinkProblem is why no other machine can dial the coordinator now, as
+	// when something else has its port. Empty when they can.
+	LinkProblem string `json:"link_problem,omitempty"`
 }
 
 // PairPending is a machine asking to join, as status shows it.

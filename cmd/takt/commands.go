@@ -120,7 +120,7 @@ func defineSetupFlags(fs *flag.FlagSet) *setupOptions {
 	return o
 }
 
-type serveOptions struct{ web, link *string }
+type serveOptions struct{ web, link, linkPeers *string }
 
 func defineServeFlags(fs *flag.FlagSet) *serveOptions {
 	defaultWeb := coord.DefaultWebAddr
@@ -128,8 +128,9 @@ func defineServeFlags(fs *flag.FlagSet) *serveOptions {
 		defaultWeb = envWeb
 	}
 	return &serveOptions{
-		web:  fs.String("web", defaultWeb, "Serve the dashboard on this address. Empty turns it off; 0.0.0.0:7742 shares it"),
-		link: fs.String("link", coord.DefaultLinkAddr, "Let workers dial in, and fetch the installer, on this address. Empty turns it off"),
+		web:       fs.String("web", defaultWeb, "Serve the dashboard on this address. Empty turns it off; 0.0.0.0:7742 shares it"),
+		link:      fs.String("link", coord.DefaultLinkAddr, "Let workers dial in, and fetch the installer, on this address. Empty turns it off"),
+		linkPeers: fs.String("link-peers", coord.LinkPeersAny, "Who may dial in: any, or local for the local network and the tailnet only"),
 	}
 }
 
@@ -682,9 +683,9 @@ var commands = []*command{
 		summary: "Run the coordinator in the foreground",
 		about:   "Run the coordinator in the foreground.",
 		details: "Takt's service runs this. Run it yourself only where no service manager starts it, such as in a container.",
-		usage:   []string{"takt serve [--web ADDRESS] [--link ADDRESS]"},
+		usage:   []string{"takt serve [--web ADDRESS] [--link ADDRESS] [--link-peers WHO]"},
 		flags:   func(fs *flag.FlagSet) { defineServeFlags(fs) },
-		options: []optionGroup{{"Where it listens", []string{"web ADDRESS", "link ADDRESS"}}},
+		options: []optionGroup{{"Where it listens", []string{"web ADDRESS", "link ADDRESS", "link-peers WHO"}}},
 	},
 	{
 		name: "mcp", group: "Service",

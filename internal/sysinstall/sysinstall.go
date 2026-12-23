@@ -90,18 +90,21 @@ func (o Options) printf(f string, a ...any) {
 	}
 }
 
-// role is the machine's Role once o is installed over the one it has.
-func (o Options) role(now string) (string, error) {
+// setRole gives sys the role it has once o is installed over it. A new
+// coordinator-only machine serves its own networks only; what system.json
+// says since then stays.
+func (o Options) setRole(sys *paths.System) error {
+	was := sys.CoordinatorOnly()
+	only := o.CoordinatorOnly || was && !o.RunsJobs
 	switch {
-	case o.CoordinatorOnly:
-		now = paths.RoleCoordinator
-	case o.RunsJobs:
-		now = ""
+	case only && o.WorkerOnly:
+		return ErrCoordinatorOnly
+	case only && !was:
+		sys.Role, sys.LinkPeers = paths.RoleCoordinator, "local"
+	case !only && was:
+		sys.Role, sys.LinkPeers = "", ""
 	}
-	if now == paths.RoleCoordinator && o.WorkerOnly {
-		return "", ErrCoordinatorOnly
-	}
-	return now, nil
+	return nil
 }
 
 // ErrCoordinatorOnly refuses whatever would have a coordinator-only machine
