@@ -174,7 +174,7 @@ func Probe(name string, freshPower bool) model.Machine {
 	gpus := probeHostGPUs()
 	m.GPUs = publicGPUs(gpus)
 	if len(m.GPUs) > 0 {
-		m.JobsGPUMemMB, m.GPUMemMeasured = jobsGPUMemHere()
+		m.JobsGPUMemMB, m.GPUMemMeasured = jobsGPUMemHere(gpus)
 	}
 	m.Telemetry = probeTelemetry(m.MemTotalMB, m.MemAvailMB, m.GPUs)
 	m.CPUUsePct = m.Telemetry.CPUUserPct + m.Telemetry.CPUSysPct

@@ -45,6 +45,7 @@ type hostGPU struct {
 	SMI        bool   // nvidia-smi answered for it: the driver works
 	// DriverVersion is NVIDIA's driver's, from nvidia-smi: 566.36.
 	DriverVersion string
+	MemKnown      bool // nvidia-smi said its memory, and how much is in use
 }
 
 // gpuHost is where detection looks, so tests can point it at a fake tree.
@@ -260,6 +261,7 @@ func publicGPUs(h []hostGPU) []model.GPU {
 type smiGPU struct {
 	BusID         string
 	DriverVersion string
+	MemKnown      bool
 	model.GPU
 }
 
@@ -278,14 +280,14 @@ func mergeNVIDIASMI(gpus []hostGPU, smi []smiGPU) []hostGPU {
 				drv := gpus[i].Driver
 				gpus[i].GPU = s.GPU
 				gpus[i].Driver = drv
-				gpus[i].SMI, gpus[i].DriverVersion = true, s.DriverVersion
+				gpus[i].SMI, gpus[i].DriverVersion, gpus[i].MemKnown = true, s.DriverVersion, s.MemKnown
 				break
 			}
 		}
 	}
 	for k, s := range smi {
 		if !used[k] {
-			g := hostGPU{GPU: s.GPU, Slot: s.BusID, SMI: true, DriverVersion: s.DriverVersion}
+			g := hostGPU{GPU: s.GPU, Slot: s.BusID, SMI: true, DriverVersion: s.DriverVersion, MemKnown: s.MemKnown}
 			g.Driver = "nvidia"
 			gpus = append(gpus, g)
 		}
@@ -330,22 +332,24 @@ func parseNVIDIASMI(out string) []smiGPU {
 		}
 		return int(f + 0.5)
 	}
+	known := func(parts []string, i int) bool {
+		if i >= len(parts) {
+			return false
+		}
+		_, err := strconv.ParseFloat(strings.TrimSpace(parts[i]), 64)
+		return err == nil
+	}
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		parts := strings.Split(line, ",")
 		if len(parts) < 3 {
 			continue
 		}
-		utilKnown := false
-		if len(parts) > 4 {
-			_, err := strconv.ParseFloat(strings.TrimSpace(parts[4]), 64)
-			utilKnown = err == nil
-		}
 		driver := ""
 		if len(parts) > 8 { // the last column: a line without it still counts
 			driver = strings.TrimSpace(parts[8])
 		}
-		gpus = append(gpus, smiGPU{BusID: strings.TrimSpace(parts[0]), DriverVersion: driver, GPU: model.GPU{
-			UtilKnown: utilKnown,
+		gpus = append(gpus, smiGPU{BusID: strings.TrimSpace(parts[0]), DriverVersion: driver, MemKnown: known(parts, 2) && known(parts, 3), GPU: model.GPU{
+			UtilKnown: known(parts, 4),
 			Vendor:    "nvidia",
 			Model:     strings.TrimSpace(parts[1]),
 			Driver:    "nvidia",

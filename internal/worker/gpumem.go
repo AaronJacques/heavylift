@@ -13,7 +13,9 @@ import (
 // GPU memory by job: nvidia-smi lists what each process holds on the
 // NVIDIA cards, and a process's cgroup says which job it belongs to. The
 // coordinator starts GPU jobs by what a card really has free, and keeps
-// each job's peak to forecast its next run.
+// each job's peak to forecast its next run. On Windows only the card is
+// measured: its driver doesn't say what a process holds, and everything in
+// the WSL 2 VM looks like one process.
 
 // gpuAppsEvery is the least time between two readings of the processes'
 // GPU memory: the probe runs every second, and this needn't.
@@ -74,14 +76,35 @@ type gpuPeak struct {
 }
 
 // jobsGPUMemHere is the GPU memory each running job's processes hold on
-// this machine's NVIDIA cards, by job id, and whether it is measured here
-// (Linux with nvidia-smi). It reads at most every gpuAppsEvery, and keeps
-// each job's peak for its result.
-func jobsGPUMemHere() (map[string]int, bool) {
-	if runtime.GOOS != "linux" {
-		return nil, false
+// this machine's NVIDIA cards, by job id, and whether what those cards have
+// free is measured here: on Linux with nvidia-smi, and on Windows, by the
+// cards alone, where nvidia-smi gives the memory of each (gpus, as just
+// probed). It reads at most every gpuAppsEvery, and keeps each job's peak
+// for its result.
+func jobsGPUMemHere(gpus []hostGPU) (map[string]int, bool) {
+	switch runtime.GOOS {
+	case "linux":
+		return jobsGPUMemAt(time.Now(), "/proc")
+	case "windows":
+		return nil, nvidiaMemKnown(gpus)
 	}
-	return jobsGPUMemAt(time.Now(), "/proc")
+	return nil, false
+}
+
+// nvidiaMemKnown says whether nvidia-smi gives the memory of every NVIDIA
+// card here, size and use, and there is one.
+func nvidiaMemKnown(gpus []hostGPU) bool {
+	found := false
+	for _, g := range gpus {
+		if g.Vendor != "nvidia" {
+			continue
+		}
+		if !g.SMI || !g.MemKnown || g.MemMB <= 0 {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 func jobsGPUMemAt(now time.Time, procRoot string) (map[string]int, bool) {

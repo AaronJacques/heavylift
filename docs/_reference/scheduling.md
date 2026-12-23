@@ -60,7 +60,7 @@ A job starts on a machine when the machine has room for it now. Where Takt can m
 | Native macOS and Windows | measured when every running job is native and has a reading | the host's measured load with room for new jobs |
 | Windows Linux VM (WSL 2) | reserved sizes | reserved cores, as above |
 
-GPU memory is measured on NVIDIA cards under Linux ([below](#gpu-memory)). On other cards it is reserved, from `--gpu-mem`.
+GPU memory is measured on NVIDIA cards under Linux and Windows ([below](#gpu-memory)). On other cards it is reserved, from `--gpu-mem`.
 
 ### Memory by measurement
 
@@ -102,7 +102,7 @@ A macOS or Windows machine running measured native jobs checks host CPU load plu
 
 The [dashboard’s VRAM bars]({{ '/dashboard/#why-is-a-job-waiting-for-gpu-memory-when-the-gpu-is-idle' | relative_url }}) show each card’s usage and, where measured, how much room is left for new jobs.
 
-A GPU's memory can't be taken back from a job. A job that asks a full card for more fails, or goes on and writes garbage. So on NVIDIA cards under Linux, Takt starts GPU jobs by what the card really has free. Its worker reads what each process holds on the card (`nvidia-smi`), and tells jobs apart by their cgroups.
+A GPU's memory can't be taken back from a job. A job that asks a full card for more fails, or goes on and writes garbage. So on NVIDIA cards under Linux and Windows, Takt starts GPU jobs by what the card really has free, which its worker reads with `nvidia-smi`. Under Linux it also reads what each process holds on the card, and tells jobs apart by their cgroups.
 
 Every job that passes `--gpu-mem` or asks for a GPU capability the card offers (`cuda`, `nvenc`, `vulkan`, `opengl`) has a **forecast**, the GPU memory it is expected to take:
 
@@ -119,9 +119,11 @@ The job starts when its forecast fits in the card's memory, less:
 
 A forecast is never more than the card less that headroom, so a job alone on a card starts. A job that waits says so: *4 GB of 24 GB GPU memory free, after 3 GB kept for jobs still loading, needs about 6 GB, as its past runs*. On a machine with several such cards, the one with the most room counts.
 
-Each run records the most GPU memory its processes held, and its result says it: *used 3.1G of 4G reserved, 2.6G GPU memory*. Takt only decides when the job starts. It sets no limit on a job's GPU memory, so pass `--gpu-mem` for a job whose first run needs more than 4 GB.
+On a Windows machine, Windows jobs and containers in its Linux VM share the card, and both count, as the desktop does. NVIDIA's driver doesn't say there what each process holds, so a job counts for its whole forecast in its first 10 minutes, besides what the card has in use. A job may wait a little longer than it had to, and says why.
 
-On other cards (AMD, Intel, a Windows machine's) Takt can't see what each job holds. There GPU memory is reserved: jobs that pass `--gpu-mem` start while their sum fits the cards' memory, and a job without it counts for none.
+Where each job's use is measured (Linux), a run records the most GPU memory its processes held, and its result says it: *used 3.1G of 4G reserved, 2.6G GPU memory*. Takt only decides when the job starts. It sets no limit on a job's GPU memory, so pass `--gpu-mem` for a job whose first run needs more than 4 GB.
+
+On other cards (AMD, Intel) GPU memory is reserved: jobs that pass `--gpu-mem` start while their sum fits the cards' memory, and a job without it counts for none.
 
 ### When memory runs short
 

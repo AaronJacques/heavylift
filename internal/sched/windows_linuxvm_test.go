@@ -276,3 +276,68 @@ func TestNativeGPUJobsIgnoreContainerCaps(t *testing.T) {
 		}
 	}
 }
+
+// windowsGPUCard is a Windows machine with an 11 GB card, usedMB of it in
+// use, whose worker measures it but can't say what each job holds there.
+func windowsGPUCard(usedMB int) model.Machine {
+	m := windowsWithGPU("win-pc", "cuda")
+	m.GPUs[0].MemMB, m.GPUs[0].MemUsedMB = 11264, usedMB
+	m.GPUMemMeasured = true
+	return m
+}
+
+func windowsGPUJob(id string, gpuMB int) model.Job {
+	return model.Job{ID: id, State: model.StateQueued, CreatedAt: time.Now(), SnapshotRef: "refs/takt/snap-1", WorkDir: "/w",
+		Needs: model.Needs{Cores: 2, MemMB: 2048, GPUMemMB: gpuMB, Features: []string{"windows", "cuda"}}}
+}
+
+// Windows jobs and containers in its Linux VM share the one card: either
+// waits for what the other really holds, and starts when it is free.
+func TestNativeAndContainerJobsShareAWindowsCard(t *testing.T) {
+	now := time.Now()
+	container := func(id string, gpuMB int) model.Job {
+		j := containerJob(id, 2, 2048, "cuda")
+		j.Needs.GPUMemMB = gpuMB
+		return j
+	}
+	for _, c := range []struct {
+		name          string
+		holds, queued model.Job
+	}{
+		{"a container behind a Windows job", windowsGPUJob("holds", 8000), container("next", 4000)},
+		{"a Windows job behind a container", container("holds", 8000), windowsGPUJob("next", 4000)},
+	} {
+		c.holds.State, c.holds.Machine, c.holds.StartedAt = model.StateRunning, "win-pc", now.Add(-time.Hour)
+		full := windowsGPUCard(8900)
+		snap := Snapshot{Now: now, Machines: []model.Machine{full}, Running: []model.Job{c.holds}, Queued: []model.Job{c.queued}}
+		if startedIn(snap)["next"] {
+			t.Errorf("%s: started on a card with too little free", c.name)
+		}
+		u := UsageOf(snap.Machines, snap.Running, nil, now)["win-pc"]
+		r := Refuse(full, u, c.queued, EffectiveNeeds(c.queued, nil), now)
+		if !r.Busy || !strings.Contains(r.State, "GPU memory free") || !strings.Contains(r.Need, "3.9 GB") {
+			t.Errorf("%s: refusal %q (busy %v)", c.name, r.String(), r.Busy)
+		}
+		if !startedIn(Snapshot{Now: now, Machines: []model.Machine{windowsGPUCard(900)}, Queued: []model.Job{c.queued}})["next"] {
+			t.Errorf("%s: did not start once the card was free", c.name)
+		}
+	}
+}
+
+// Without a reading of its own a job that just started counts for its whole
+// forecast besides what the card has in use: never too little.
+func TestAYoungJobWithoutItsOwnReadingCountsItsForecast(t *testing.T) {
+	now := time.Now()
+	young := windowsGPUJob("young", 6000)
+	young.State, young.Machine, young.StartedAt = model.StateRunning, "win-pc", now.Add(-time.Minute)
+	next := windowsGPUJob("next", 5000)
+	for _, used := range []int{900, 3900, 6900} { // before, while and after it takes its 6 GB
+		snap := Snapshot{Now: now, Machines: []model.Machine{windowsGPUCard(used)}, Running: []model.Job{young}, Queued: []model.Job{next}}
+		if u := UsageOf(snap.Machines, snap.Running, nil, now)["win-pc"]; u.GPUCushionMB != 6000 {
+			t.Errorf("%d MB in use: %d MB kept for the young job, want its 6000", used, u.GPUCushionMB)
+		}
+		if startedIn(snap)["next"] {
+			t.Errorf("%d MB in use: started a job in the memory a young one is still to take", used)
+		}
+	}
+}

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"takt.now/takt/internal/model"
 )
 
 func TestParseGPUApps(t *testing.T) {
@@ -104,5 +106,37 @@ func TestGPUMemoryReadingsAndPeaks(t *testing.T) {
 	ok = false
 	if _, measured := jobsGPUMemAt(now.Add(3*gpuAppsEvery), root); measured {
 		t.Fatal("measured without nvidia-smi")
+	}
+}
+
+// A Windows machine's card is measured when nvidia-smi gives every NVIDIA
+// card's memory: jobs there then start by what the card has free.
+func TestWindowsCardsAreMeasuredByNVIDIASMI(t *testing.T) {
+	const (
+		first   = "00000000:01:00.0, NVIDIA GeForce RTX 4070, 12282, 900, 3, 41, 12.50, 30, 566.36\n"
+		second  = "00000000:02:00.0, NVIDIA GeForce RTX 4070, 12282, 0, 0, 38, 9.10, 30, 566.36\n"
+		noUsed  = "00000000:02:00.0, NVIDIA GeForce RTX 4070, 12282, [N/A], 0, 38, 9.10, 30, 566.36\n"
+		noTotal = "00000000:02:00.0, NVIDIA GeForce RTX 4070, [N/A], 100, 0, 38, 9.10, 30, 566.36\n"
+	)
+	smi := func(rows string) []hostGPU { return mergeNVIDIASMI(nil, parseNVIDIASMI(rows)) }
+	amd := hostGPU{GPU: model.GPU{Vendor: "amd", Model: "AMD Radeon", MemMB: 8192, MemUsedMB: 500}}
+	silent := hostGPU{GPU: model.GPU{Vendor: "nvidia", Model: "NVIDIA GeForce RTX 4070", MemMB: 12282}}
+	for _, c := range []struct {
+		name string
+		gpus []hostGPU
+		want bool
+	}{
+		{"one card", smi(first), true},
+		{"two cards, one with nothing in use", smi(first + second), true},
+		{"an NVIDIA card beside an AMD one", append(smi(first), amd), true},
+		{"a card that doesn't say what is in use", smi(first + noUsed), false},
+		{"a card that doesn't say its size", smi(first + noTotal), false},
+		{"a card nvidia-smi doesn't answer for", append(smi(first), silent), false},
+		{"only an AMD card", []hostGPU{amd}, false},
+		{"no card", nil, false},
+	} {
+		if got := nvidiaMemKnown(c.gpus); got != c.want {
+			t.Errorf("%s: measured %v, want %v", c.name, got, c.want)
+		}
 	}
 }
