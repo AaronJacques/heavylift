@@ -1968,6 +1968,22 @@ func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitC
 	c.triggerTick()
 }
 
+// Detach keeps job jobID when the takt run that submitted it goes, as if it
+// had been submitted with --detach.
+func (c *Coordinator) Detach(jobID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	j, ok, err := c.store.GetJob(jobID)
+	if err != nil || !ok {
+		return fmt.Errorf("job %s not found", jobID)
+	}
+	if j.State.Terminal() || j.Detached {
+		return nil
+	}
+	j.Detached = true
+	return c.store.SaveJob(j)
+}
+
 // failGroupLocked cancels the jobs of failed's group that still have work
 // to do.
 func (c *Coordinator) failGroupLocked(failed model.Job) {
@@ -2652,6 +2668,12 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			return
 		}
 		writeJSON(w, map[string]string{"status": "cancelled"}, c.Cancel(r.PathValue("id"), reason))
+	}))
+	mux.HandleFunc("POST /jobs/{id}/detach", withVersion(func(w http.ResponseWriter, r *http.Request) {
+		if forbidden(w, c.refuseOthersJob(clientMachine(r), r.PathValue("id"), "detach")) {
+			return
+		}
+		writeJSON(w, map[string]string{"status": "detached"}, c.Detach(r.PathValue("id")))
 	}))
 	mux.HandleFunc("POST /groups/{id}/cancel", withVersion(func(w http.ResponseWriter, r *http.Request) {
 		jobs, _ := c.store.ListGroupJobs(r.PathValue("id"))

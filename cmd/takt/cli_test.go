@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"takt.now/takt/internal/coord"
 	"takt.now/takt/internal/model"
@@ -27,6 +28,9 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 		os.Args = append([]string{"takt"}, a...)
+		if os.Getenv("TAKT_TEST_HAND_BACK") != "" {
+			sayWaitEvery, handBackAfter = 20*time.Millisecond, 50*time.Millisecond
+		}
 		main()
 		os.Exit(0)
 	}

@@ -684,6 +684,11 @@ func (c *Client) Cancel(ctx context.Context, jobID string) error {
 	return c.doJSON(ctx, "POST", "/jobs/"+jobID+"/cancel", nil, nil)
 }
 
+// Detach keeps a job this command submitted when the command ends before it.
+func (c *Client) Detach(ctx context.Context, jobID string) error {
+	return c.doJSON(ctx, "POST", "/jobs/"+jobID+"/detach", nil, nil)
+}
+
 // CancelInterrupted cancels a job its takt run waited for, because someone
 // pressed Ctrl+C there, so the job says so (ReasonInterrupted).
 func (c *Client) CancelInterrupted(ctx context.Context, jobID string) error {

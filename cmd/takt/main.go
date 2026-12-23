@@ -1006,7 +1006,7 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		}
 		return
 	}
-	stopSaying := sayWhyItWaits(stateDir, j.ID, noOneWatches())
+	stopSaying := sayWhyItWaits(stateDir, j.ID, noOneWatches(), true)
 	stopCtrlC := cancelOnCtrlC(stateDir, j.ID)
 	done, err := coord.NewClient(stateDir).Wait(context.Background(), j.ID)
 	stopCtrlC()
@@ -1075,13 +1075,13 @@ func deliverArtifacts(stateDir string, j model.Job) int {
 // agent that ran this, often behind a pipe that holds the line above back,
 // would wait out its whole timeout. With handBack, after handBackAfter of
 // such a wait the command says so and exits exitNeedsPerson; the job stays
-// queued.
-func sayWhyItWaits(stateDir, id string, handBack bool) (stop func()) {
+// queued. own says this command submitted the job.
+func sayWhyItWaits(stateDir, id string, handBack, own bool) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		said := ""
 		var stuckSince time.Time
-		t := time.NewTicker(10 * time.Second)
+		t := time.NewTicker(sayWaitEvery)
 		defer t.Stop()
 		for {
 			select {
@@ -1110,6 +1110,9 @@ func sayWhyItWaits(stateDir, id string, handBack bool) (stop func()) {
 			case stuckSince.IsZero():
 				stuckSince = time.Now()
 			case handBack && time.Since(stuckSince) >= handBackAfter && ctx.Err() == nil:
+				if own {
+					keepQueued(coord.NewClient(stateDir), id, os.Stderr)
+				}
 				fmt.Fprint(os.Stderr, handBackText(id, said))
 				os.Exit(exitNeedsPerson)
 			}
@@ -1120,12 +1123,26 @@ func sayWhyItWaits(stateDir, id string, handBack bool) (stop func()) {
 
 // handBackAfter is how long a job may wait on a person before a takt run
 // or takt wait that no one watches stops waiting for it.
-const handBackAfter = 30 * time.Second
+var handBackAfter = 30 * time.Second
+
+// sayWaitEvery is how often sayWhyItWaits looks at why a job waits.
+var sayWaitEvery = 10 * time.Second
 
 // noOneWatches says this command prints to no terminal: an agent or a
 // script ran it. A person who only redirects stdout still reads stderr.
 func noOneWatches() bool {
 	return !term.IsTerminal(int(os.Stdout.Fd())) && !term.IsTerminal(int(os.Stderr.Fd()))
+}
+
+// keepQueued has the coordinator keep job id, which this command submitted,
+// once the command ends: a job whose takt run went is cancelled otherwise.
+// It says so on w when that failed.
+func keepQueued(client *coord.Client, id string, w io.Writer) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Detach(ctx, id); err != nil {
+		fmt.Fprintf(w, "takt: couldn't tell the coordinator to keep %s, so it may cancel it now that this command ends: %v\n", id, err)
+	}
 }
 
 // handBackText is what a command that stops waiting says: why, that the
@@ -1179,7 +1196,7 @@ func runWait(stateDir string, args []string) {
 	asJSON := defineJSONFlag(fs)
 	parseFlags("wait", fs, args)
 	id := oneArg("wait", fs.Args(), "give the job's ID")
-	stopSaying := sayWhyItWaits(stateDir, id, noOneWatches())
+	stopSaying := sayWhyItWaits(stateDir, id, noOneWatches(), false)
 	j, err := coord.NewClient(stateDir).Wait(context.Background(), id)
 	stopSaying()
 	if err != nil {

@@ -2,6 +2,9 @@ package coord
 
 import (
 	"context"
+	"net/http/httptest"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -101,5 +104,46 @@ func TestAnAbandonedQueuedJobEndsAfterItsGrace(t *testing.T) {
 	defer c.mu.Unlock()
 	if len(c.waiterLeft) != 0 {
 		t.Errorf("it is still remembered: %v", c.waiterLeft)
+	}
+}
+
+// A takt run that stops waiting for a job only a person can start (exit 75)
+// detaches it first: the job keeps its place though the command ended, on
+// the coordinator's own machine too.
+func TestADetachedJobOutlivesTheRunThatGaveItBack(t *testing.T) {
+	gone := exec.Command(os.Args[0], "-test.run=^$")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for name, detach := range map[string]bool{"detached": true, "not": false} {
+		t.Run(name, func(t *testing.T) {
+			c := submitCoordinator(t)
+			m, _ := linuxProbe(context.Background(), model.Machine{Name: "coordinator", Coordinator: true})
+			m.Online, m.PausedSince = true, time.Now() // jobs off: only a person turns them on again
+			if err := c.store.UpsertMachine(m); err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(c.routes())
+			t.Cleanup(srv.Close)
+			cl := clientOf(srv)
+			j, err := cl.Submit(context.Background(), model.Job{Command: "true", Here: true, WorkDir: "/srv/app", SubmitterPID: gone.Process.Pid})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if detach {
+				if err := cl.Detach(context.Background(), j.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.scheduleTick()
+			got, _, _ := c.store.GetJob(j.ID)
+			if want := map[bool]model.JobState{true: model.StateQueued, false: model.StateCancelled}[detach]; got.State != want {
+				t.Fatalf("its takt run ended, and the job is %s: %s", got.State, got.Reason)
+			}
+		})
+	}
+	c := submitCoordinator(t)
+	if err := c.Detach("20261201-190411-d0c5fd09"); err == nil {
+		t.Error("detached a job there isn't")
 	}
 }
