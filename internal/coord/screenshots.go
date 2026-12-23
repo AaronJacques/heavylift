@@ -101,7 +101,9 @@ func (c *Coordinator) commandEnded(ctx context.Context, j model.Job) (context.Co
 		cur.Result = j.Result
 	})
 	if !ok {
-		cancel()
+		if cur.ID != "" { // over, or on its next attempt
+			cancel()
+		}
 		return ctx, cancel
 	}
 	c.cancels[j.ID] = cancel
