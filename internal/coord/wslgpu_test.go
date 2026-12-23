@@ -322,6 +322,41 @@ func TestAJobWhoseWSLGPUIsGoneWaitsInTheQueue(t *testing.T) {
 	}
 }
 
+// A job cancelled just as its container found the GPU gone stays cancelled,
+// and one already on its next attempt goes on. The machine's offer is gone
+// all the same.
+func TestAJobThatIsOverIsNotRequeuedWithoutItsGPU(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		now  func(j *model.Job) // what came first
+	}{
+		{"cancelled", func(j *model.Job) { j.State, j.Reason = model.StateCancelled, "you cancelled it" }},
+		{"on its next attempt", func(j *model.Job) { j.Requeues++ }},
+	} {
+		c, _, _ := powerCoord(t)
+		m := sleepyWindowsGPU("")
+		m.Docker.GPUCaps = []string{"cuda"}
+		if err := c.store.UpsertMachine(m); err != nil {
+			t.Fatal(err)
+		}
+		ran := cudaContainerJob()
+		ran.State, ran.Machine, ran.StartedAt, ran.LogPath = model.StateRunning, "win-pc", time.Now(), t.TempDir()+"/log"
+		cur := ran
+		tc.now(&cur)
+		if err := c.store.SaveJob(cur); err != nil {
+			t.Fatal(err)
+		}
+		// handleInfraFailure read the job before that, and passes it on.
+		c.requeueWithoutGPU(ran, "win-pc", "/dev/dxg is missing")
+		if got, _, _ := c.store.GetJob(ran.ID); got.State != cur.State || got.Reason != cur.Reason || got.Attempt() != cur.Attempt() {
+			t.Errorf("%s: became %s on attempt %d: %q", tc.name, got.State, got.Attempt(), got.Reason)
+		}
+		if m, _, _ := c.store.GetMachine("win-pc"); m.Docker.HasGPUCap("cuda") {
+			t.Errorf("%s: win-pc still offers its GPU", tc.name)
+		}
+	}
+}
+
 // The queue's one sentence says a job waits for the check of a machine's
 // containers' GPU, whatever the check itself waits for: not for an image,
 // nor for room.
