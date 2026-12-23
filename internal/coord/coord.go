@@ -1922,10 +1922,7 @@ func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitC
 		}
 	} else if state == model.StateFailed {
 		_ = c.store.RecordRun(store.Run{Project: j.Project, Kind: j.Kind, Family: j.Family, Machine: m.Name, DurationSec: dur, PeakMemMB: sizedMem, PeakGPUMemMB: j.PeakGPUMemMB, SidecarPeakMB: j.SidecarPeakMB, AvgCores: sizedAvg, PeakCores: sizedPeak, Outcome: "failed", At: now})
-		active, _ := c.store.ListJobsByStates(model.StateQueued, model.StateRunning)
-		for _, act := range sched.GroupFailFast(j, active) {
-			c.cancelLocked(act.JobID, act.Reason, "fail_fast")
-		}
+		c.failGroupLocked(j)
 	}
 	_ = c.store.SaveJob(j)
 
@@ -1966,6 +1963,15 @@ func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitC
 		c.notifyWaiters(aj)
 	}
 	c.triggerTick()
+}
+
+// failGroupLocked cancels the jobs of failed's group that still have work
+// to do.
+func (c *Coordinator) failGroupLocked(failed model.Job) {
+	active, _ := c.store.ListJobsByStates(model.StateQueued, model.StateRunning)
+	for _, act := range sched.GroupFailFast(failed, active) {
+		_ = c.cancelLocked(act.JobID, act.Reason, "fail_fast")
+	}
 }
 
 func (c *Coordinator) Cancel(jobID, reason string) error {

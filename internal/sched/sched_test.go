@@ -2,6 +2,7 @@ package sched
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -109,6 +110,25 @@ func TestGroupFailFastAndDedupe(t *testing.T) {
 	}
 	if _, ok := FindInFlightDuplicate(model.Job{ID: "dup-3", DedupeKey: "abc123", Canary: "v2"}, active); ok {
 		t.Fatalf("a canary job must never attach to another")
+	}
+}
+
+// A sibling whose command has ended waits only for its artifacts: it, and a
+// job that shares its run, keep the result they have.
+func TestGroupFailFastSparesAJobWhoseCommandEnded(t *testing.T) {
+	active := []model.Job{
+		{ID: "failed", GroupID: "g1", State: model.StateRunning, CommandEndedAt: time.Now()},
+		{ID: "passed", GroupID: "g1", State: model.StateRunning, CommandEndedAt: time.Now()},
+		{ID: "shares", GroupID: "g1", State: model.StateRunning, AttachedTo: "passed"},
+		{ID: "running", GroupID: "g1", State: model.StateRunning},
+		{ID: "queued", GroupID: "g1", State: model.StateQueued},
+	}
+	var got []string
+	for _, a := range GroupFailFast(active[0], active) {
+		got = append(got, a.JobID)
+	}
+	if !slices.Equal(got, []string{"running", "queued"}) {
+		t.Fatalf("cancels %v", got)
 	}
 }
 

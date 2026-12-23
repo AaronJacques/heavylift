@@ -99,6 +99,9 @@ func (c *Coordinator) commandEnded(ctx context.Context, j model.Job) (context.Co
 	}
 	cur.Result = j.Result
 	_ = c.store.SaveJob(cur)
+	if cur.Result != nil && cur.Result.ExitCode != 0 {
+		c.failGroupLocked(cur) // now, not once its artifacts are here
+	}
 	return ctx, cancel
 }
 

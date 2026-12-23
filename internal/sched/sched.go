@@ -860,14 +860,19 @@ func wakeFor(snap Snapshot, j model.Job, n model.Needs, waking map[string]Usage,
 
 // GroupFailFast returns Cancel actions for the active siblings of a failed
 // job: a group fails as one, so nothing keeps running for a result that
-// can no longer pass.
+// can no longer pass. One whose command has ended, or that shares the run
+// of one, keeps its result: only its artifacts are still to come.
 func GroupFailFast(failed model.Job, active []model.Job) []Action {
 	if failed.GroupID == "" {
 		return nil
 	}
+	ended := map[string]bool{}
+	for _, j := range active {
+		ended[j.ID] = !j.CommandEndedAt.IsZero()
+	}
 	var actions []Action
 	for _, j := range active {
-		if j.ID == failed.ID || j.GroupID != failed.GroupID || j.State.Terminal() {
+		if j.ID == failed.ID || j.GroupID != failed.GroupID || j.State.Terminal() || ended[j.ID] || ended[j.AttachedTo] {
 			continue
 		}
 		actions = append(actions, Action{

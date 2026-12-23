@@ -177,3 +177,31 @@ func TestANewAttemptForgetsHowTheLastEnded(t *testing.T) {
 		t.Fatalf("got %+v", j)
 	}
 }
+
+// A failed job's group stops as soon as its command failed, not only once
+// its artifacts are here or given up.
+func TestAFailedCommandStopsItsGroupBeforeItsArtifactsAreHere(t *testing.T) {
+	f := newFakeWorker()
+	stateDir, j := stopWhileCollecting(t, f, worker.ExecResult{ExitCode: 3})
+	c, err := New(Config{StateDir: stateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _, _ = c.store.GetJob(j.ID)
+	j.GroupID = "pr-88"
+	sibling := shippedJob()
+	sibling.ID, sibling.GroupID, sibling.State, sibling.CreatedAt = "20261201-190412-d0c5fd09", "pr-88", model.StateQueued, time.Now()
+	for _, j := range []model.Job{j, sibling} {
+		if err := c.store.SaveJob(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.Close()
+	c = aloneCoordinator(t, stateDir) // its artifacts can't come
+	if got := jobIn(t, c, sibling.ID, model.StateCancelled, 10*time.Second); !strings.Contains(got.Reason, "fail-fast") {
+		t.Fatalf("got %+v", got)
+	}
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateRunning {
+		t.Fatalf("the failed job is %s before its artifacts were given up", got.State)
+	}
+}
