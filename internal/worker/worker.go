@@ -108,6 +108,10 @@ type ExecResult struct {
 	RunSec        float64 `json:"run_sec,omitempty"`
 	InfraError    string  `json:"infra_error,omitempty"`
 	FailReason    string  `json:"fail_reason,omitempty"`
+	// NoRun says, with RunnerGone, that this machine never took a start of
+	// the attempt, so nothing of it ran here. A worker from before it says
+	// nothing either way.
+	NoRun bool `json:"no_run,omitempty"`
 	// OOMKills is how many of the job's processes the kernel killed at its
 	// memory cap while the job went on (memory.events' oom_kill).
 	OOMKills int `json:"oom_kills,omitempty"`

@@ -304,7 +304,7 @@ func (c *Coordinator) reattachRunningJobs(machine string) {
 		followed := c.followRun(j) // before the first tick
 		go func() {
 			defer followed()
-			c.attachAndFinish(j, m, readAttachOffset(j.LogPath), jobCapMem(j), true)
+			c.attachAndFinish(j, m, readAttachOffset(j.LogPath), jobCapMem(j), errRestarted)
 		}()
 	}
 }
@@ -1278,23 +1278,28 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		req.RemoteGitURL = ""
 	}
 	if j.LinkRequeues > 0 {
-		// Its start went out over a link that broke before the answer came
-		// back; the request may have reached the worker and left a run there
-		// (a dev server holding its port). Stop that one before this attempt
-		// starts, rather than wait for the reaper to find it.
+		// Its last start went out over a link that broke, and that machine
+		// said it had no run of it. One that reached it since (a dev server
+		// holding its port) stops before this attempt starts, rather than
+		// when the reaper finds it.
 		c.stopAttemptOn(ctx, m, j)
 	}
 	if err := c.remoteFor(m).StartDetachedJob(ctx, req); err != nil {
-		if link.LinkFailed(err) {
-			c.requeueForLink(j, m, logFile, err)
-			return
+		switch {
+		case !link.LinkFailed(err):
+			c.handleInfraFailure(j, m, err.Error(), 0)
+		case errors.Is(err, link.ErrNotConnected):
+			c.requeueForLink(j, m, logFile, err) // the start never went out
+		default:
+			// Only the answer may be lost: m is asked before it starts again.
+			_ = logFile.Close()
+			c.attachAndFinish(j, m, 0, capMem, err)
 		}
-		c.handleInfraFailure(j, m, err.Error(), 0)
 		return
 	}
 	j = c.noteStarted(j)
 	_ = logFile.Close()
-	c.attachAndFinish(j, m, 0, capMem, false)
+	c.attachAndFinish(j, m, 0, capMem, nil)
 }
 
 // noteStarted records that j's machine took its start.
@@ -1309,11 +1314,14 @@ func (c *Coordinator) noteStarted(j model.Job) model.Job {
 	return j
 }
 
-// neverStarted says whether a run that ended for reason never began: its
-// machine knows nothing of it, no answer to its start was noted (the
-// coordinator stopped in between), and no output of it ever came.
-func neverStarted(j model.Job, reason string) bool {
-	return j.Starting && reason == worker.RunnerGone && readAttachOffset(j.LogPath) == 0
+// neverStarted says whether j's run, which ended with res, never began: no
+// answer to its start was noted (the coordinator stopped or the link broke
+// in between), and its machine says it took none. From a worker that can't
+// say so, a run it doesn't have and that put nothing out counts as one, but
+// not a --here job's: it may have run in silence, and must not run twice.
+func neverStarted(j model.Job, res worker.ExecResult) bool {
+	return j.Starting && res.InfraError == worker.RunnerGone &&
+		(res.NoRun || !j.Here && readAttachOffset(j.LogPath) == 0)
 }
 
 // LinkReattachWait is how long a running job waits for its worker's link to
@@ -1328,11 +1336,9 @@ var LinkStartRequeues = 3
 
 // requeueForLink sends j back to the queue when the link to m failed as j
 // was starting there (the worker restarting to update, a link that's going
-// away): the job never started, so nothing it did failed. It keeps its id
-// and its place in the queue, uses up no retry, and waits for m to
-// reconnect, unless another machine can take it first. A start whose
-// request reached the worker before the link broke may have left a run
-// there; that attempt is no longer the job's, so the reaper stops it.
+// away) and the job never started, so nothing it did failed. It keeps its
+// id and its place in the queue, uses up no retry, and waits for m to
+// reconnect, unless another machine can take it first.
 // Past LinkStartRequeues trips within LinkReattachWait, the job is lost.
 func (c *Coordinator) requeueForLink(j model.Job, m model.Machine, logFile io.Writer, err error) {
 	host := c.hostOf(m)
@@ -1468,12 +1474,34 @@ func untilLimit(ctx context.Context, j model.Job, unseen bool) (context.Context,
 	return context.WithDeadline(ctx, limit)
 }
 
+// errRestarted is why nobody followed a run the coordinator found going
+// when it started.
+var errRestarted = errors.New("the coordinator restarted")
+
+// awaitLink waits for the link to m, where j runs, to come back, and says
+// whether it did. A job that may run elsewhere waits LinkReattachWait. A
+// --here job that may never have started can neither run elsewhere nor be
+// started again unasked: it waits for m to say, as it would in the queue.
+func (c *Coordinator) awaitLink(ctx context.Context, j model.Job, m model.Machine) bool {
+	for until := time.Now().Add(AbandonedAfter); ; {
+		if c.waitLinked(ctx, m.Name, LinkReattachWait) {
+			return true
+		}
+		_, joined, _ := c.store.GetMachine(m.Name)
+		if !j.Here || !j.Starting || !joined || ctx.Err() != nil || c.isStopping() || time.Now().After(until) {
+			return false
+		}
+	}
+}
+
 // attachAndFinish follows j's run on m from offset until it ends, and ends
-// the job as it did. unseen says there was a time nobody followed the run
-// (a coordinator restart), in which m may have restarted. The run's time
-// limit ends it only while it is in sight: after that time, its machine is
-// asked first how it ended.
-func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64, capMem int, unseen bool) {
+// the job as it did. missed is why there was a time nobody followed the
+// run, in which m may have restarted: errRestarted, or the link's error
+// when it broke as j was starting, so that m may have taken the start or
+// not. nil: followed since it started. The run's time limit ends it only
+// while it is in sight: after that time, its machine is asked first how it
+// ended.
+func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64, capMem int, missed error) {
 	defer c.trackRun(j)()
 	defer c.followRun(j)()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1505,25 +1533,15 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 
 	var res worker.ExecResult
 	var attached time.Time
-	timedOut := false
+	timedOut, dropped, unseen := false, false, missed != nil
+	atStart := unseen && missed != errRestarted
+	if atStart {
+		dropped = true
+		res = worker.ExecResult{ExitCode: 1, InfraError: "link: " + missed.Error()}
+		fmt.Fprintf(logFile, "takt: the link to %s failed as the job was starting (%v); once it reconnects, Takt asks it whether the job started\n", c.hostOf(m).Name, missed)
+	}
 	for {
-		attached = time.Now()
-		cw := &countingWriter{w: logFile, base: offset, path: attachOffsetPath(j.LogPath)}
-		actx, done := untilLimit(ctx, j, unseen)
-		res = c.remoteFor(m).AttachJob(actx, j.ID, j.Attempt(), offset, cw)
-		dropped := strings.HasPrefix(res.InfraError, "link:")
-		timedOut = dropped && actx.Err() == context.DeadlineExceeded
-		done()
-		offset += cw.n
-		// A dropped link (the worker restarting to update, a network blip)
-		// leaves the job running on the worker: attach again once the
-		// worker is back, rather than run the job a second time elsewhere.
-		if !dropped || timedOut || ctx.Err() != nil || c.isStopping() {
-			break
-		}
-		unseen = true
-		fmt.Fprintf(logFile, "\ntakt: the link to %s dropped (its worker may be restarting to update); the job keeps running there, and its output follows once it reconnects\n", c.hostOf(m).Name)
-		if !c.waitLinked(ctx, m.Name, LinkReattachWait) {
+		if dropped && !c.awaitLink(ctx, j, m) {
 			if ctx.Err() == nil && !c.isStopping() && !j.Here {
 				// Its machine is gone: the job goes back to the queue, with
 				// no failure or retry counted (nothing it did failed), and
@@ -1537,6 +1555,25 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 			}
 			break
 		}
+		attached = time.Now()
+		cw := &countingWriter{w: logFile, base: offset, path: attachOffsetPath(j.LogPath)}
+		actx, done := untilLimit(ctx, j, unseen)
+		res = c.remoteFor(m).AttachJob(actx, j.ID, j.Attempt(), offset, cw)
+		dropped = strings.HasPrefix(res.InfraError, "link:")
+		timedOut = dropped && actx.Err() == context.DeadlineExceeded
+		done()
+		offset += cw.n
+		if cw.n > 0 && j.Starting {
+			j = c.noteStarted(j)
+		}
+		// A dropped link (the worker restarting to update, a network blip)
+		// leaves the job running on the worker: attach again once the
+		// worker is back, rather than run the job a second time elsewhere.
+		if !dropped || timedOut || ctx.Err() != nil || c.isStopping() {
+			break
+		}
+		unseen = true
+		fmt.Fprintf(logFile, "\ntakt: the link to %s dropped (its worker may be restarting to update); the job keeps running there, and its output follows once it reconnects\n", c.hostOf(m).Name)
 	}
 	if c.isStopping() {
 		// Leave StateRunning in SQLite so the next coordinator reattaches on startup.
@@ -1547,6 +1584,15 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 			c.stopOnWorker(m, j.ID)
 		}
 		c.finishJob(j.ID, model.StateFailed, 124, 0, 0, 0, fmt.Sprintf("timeout after %ds", j.TimeoutSec), "timeout", m)
+		return
+	}
+	if neverStarted(j, res) {
+		if atStart {
+			c.requeueForLink(j, m, logFile, missed)
+			return
+		}
+		m = c.hostOf(m)
+		c.requeue(j.ID, m, "the coordinator restarted before this job started on "+m.Name+"; back to the queue", RequeueStopWait)
 		return
 	}
 	// A run found gone on attaching went while it was out of sight; one that
@@ -1572,7 +1618,7 @@ func (c *Coordinator) requeueRunnerLost(j model.Job, m model.Machine) bool {
 	c.mu.Lock()
 	cur, ok, _ := c.store.GetJob(j.ID)
 	if !ok || cur.State != model.StateRunning || cur.Attempt() != j.Attempt() || cur.Here ||
-		cur.RunnerLost >= RunnerLostRequeues || neverStarted(cur, worker.RunnerGone) {
+		cur.RunnerLost >= RunnerLostRequeues {
 		c.mu.Unlock()
 		return false
 	}
@@ -1780,10 +1826,6 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 	}
 	if !j.CommandEndedAt.IsZero() {
 		c.endWithoutArtifacts(j, m, reason)
-		return
-	}
-	if neverStarted(j, reason) {
-		c.requeue(j.ID, m, "the coordinator restarted before this job started on "+m.Name+"; back to the queue", RequeueStopWait)
 		return
 	}
 	now := time.Now()
@@ -2146,6 +2188,9 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 		for _, m := range machines {
 			if m.Name == r.Machine && !m.Online && r.AttachedTo == "" {
 				running[i].WaitReason = offlineRunWords(m, now)
+				if r.Here && r.Starting {
+					running[i].WaitReason = fmt.Sprintf("the link to %s failed as it was starting; Takt asks whether it started once %s reconnects", m.Name, m.Name)
+				}
 				if !r.CommandEndedAt.IsZero() {
 					running[i].WaitReason = fmt.Sprintf("its command ended; its artifacts follow once %s reconnects", m.Name)
 				}

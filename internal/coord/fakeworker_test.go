@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -25,6 +26,7 @@ type fakeWorker struct {
 	started  []string
 	stopped  []string
 	collects int
+	old      bool // from before a worker says that it never took a start
 	// onStart and onStarted run before and after a start is taken; an
 	// error of onStart's is a start that never got there.
 	onStart   func(ctx context.Context) error
@@ -84,10 +86,11 @@ func (f *fakeWorker) calls(name string) map[string]link.Command {
 			f.mu.Lock()
 			res, ended := f.results[key]
 			held := f.running[key]
+			never := !f.old && !slices.Contains(f.started, key)
 			f.mu.Unlock()
 			switch {
 			case !held:
-				return worker.ExecResult{ExitCode: 1, InfraError: worker.RunnerGone}, nil
+				return worker.ExecResult{ExitCode: 1, InfraError: worker.RunnerGone, NoRun: never}, nil
 			case ended:
 				return res, nil
 			}

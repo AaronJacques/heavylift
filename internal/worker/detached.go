@@ -162,7 +162,9 @@ func Attach(ctx context.Context, jobID string, attempt int, offset int64, out io
 						return res, true
 					}
 				}
-				return ExecResult{ExitCode: 1, InfraError: RunnerGone}, true
+				// A start's first act is its directory, which outlives a restart.
+				_, err := os.Stat(dir)
+				return ExecResult{ExitCode: 1, InfraError: RunnerGone, NoRun: os.IsNotExist(err)}, true
 			}
 		} else {
 			deadSince = time.Time{}
