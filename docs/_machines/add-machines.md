@@ -61,7 +61,7 @@ takt machine set laptop --fallback on
 It takes a job only while every regular machine that could run it is away: shut down, offline for two minutes, or asleep and not coming back when Takt wakes it. A machine that is full, has jobs off, is draining or is waking up isn't away, so jobs wait for it. The next job goes to the regular machine again once it is back.
 
 - It never gets a job that uses a GPU. Those wait for the machine that has one.
-- Takt never wakes it for work.
+- Takt never wakes it for work, and a fallback Mac may sleep while it runs no job.
 - It doesn't get jobs no regular machine could ever run, such as macOS jobs in a fleet with no other Mac. Send those there with `--machine laptop`, or run them in your checkout with `--here`.
 - A project with an image runs in the laptop's Linux VM, which is off on a new Mac: `takt machine set laptop --linux-vm on`.
 

@@ -41,7 +41,7 @@ A VM that doesn't boot within 5 minutes is replaced once by a fresh one, and the
 
 macOS VMs run only from a logged-in session, so on a Mac Takt installs for you and starts at your login. With FileVault, the Mac needs a login after a restart. A Mac installed with `--whole-machine` starts at boot instead, and runs Linux container jobs only.
 
-After you enable it, Linux container jobs run in one Linux VM that starts on demand and stops after 15 idle minutes. It gets all of the Mac but what macOS keeps (at least 4 GB or a quarter of its memory, and 2 cores): macOS gives a VM memory only as it uses it, so the Mac lends what its jobs use, not the VM's size. When its disk runs short, Takt grows it by half if the Mac has room, and the dashboard says when it hasn't.
+After you enable it, Linux container jobs run in one Linux VM that starts on demand and stops after 15 idle minutes. It gets all of the Mac but what macOS keeps (at least 4 GB or a quarter of its memory, and 2 cores): macOS gives a VM memory only as it uses it, so the Mac lends what its jobs use, not the VM's size. When its disk runs short, Takt grows it by half if the Mac has room, and the dashboard says when it hasn't. Takt doesn't use Docker Desktop on a Mac, even when it runs: a Mac without the Linux VM offers no container jobs.
 
 ## Windows
 

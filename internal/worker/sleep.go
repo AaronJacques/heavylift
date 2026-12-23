@@ -130,31 +130,93 @@ func watchForWake(ctx context.Context) {
 
 // keepAwake holds an idle-sleep assertion on a Mac for as long as the worker
 // runs (caffeinate -i, tied to the worker's PID), so a Mac in service never
-// dozes off between jobs; Amphetamine isn't needed. Takt's own sleep pauses it.
+// dozes off between jobs; Amphetamine isn't needed. A fallback Mac is
+// someone's laptop, on its battery at times: there it holds only while a
+// job runs. Takt's own sleep pauses it.
 func keepAwake(ctx context.Context) {
-	if runtime.GOOS != "darwin" {
-		return
+	if runtime.GOOS == "darwin" {
+		holdMacAwake(ctx)
 	}
+}
+
+// keepAwakeEvery is how often the worker looks whether to hold idle sleep off.
+var keepAwakeEvery = 10 * time.Second
+
+func holdMacAwake(ctx context.Context) {
 	dir := keepAwakeDir()
 	_ = os.MkdirAll(dir, 0o755)
+	tick := time.NewTicker(keepAwakeEvery)
+	defer tick.Stop()
 	for ctx.Err() == nil {
-		if info, err := os.Stat(filepath.Join(dir, "paused")); err == nil && time.Since(info.ModTime()) < keepAwakePause {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(10 * time.Second):
+		info, err := os.Stat(filepath.Join(dir, "paused"))
+		paused := err == nil && time.Since(info.ModTime()) < keepAwakePause
+		if !paused && wantsAwake() {
+			c := exec.CommandContext(ctx, "caffeinate", "-i", "-w", strconv.Itoa(os.Getpid()))
+			if err := c.Start(); err == nil {
+				_ = os.WriteFile(filepath.Join(dir, "caffeinate.pid"), []byte(strconv.Itoa(c.Process.Pid)), 0o644)
+				ended := make(chan struct{})
+				go func() { _ = c.Wait(); close(ended) }()
+				for held := true; held; {
+					select {
+					case <-ended: // the worker stops, or Takt puts the Mac to sleep
+						held = false
+					case <-tick.C:
+						if !wantsAwake() {
+							_ = c.Process.Kill()
+							<-ended
+							held = false
+						}
+					}
+				}
 			}
-			continue
-		}
-		c := exec.CommandContext(ctx, "caffeinate", "-i", "-w", strconv.Itoa(os.Getpid()))
-		if err := c.Start(); err == nil {
-			_ = os.WriteFile(filepath.Join(dir, "caffeinate.pid"), []byte(strconv.Itoa(c.Process.Pid)), 0o644)
-			_ = c.Wait()
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(5 * time.Second):
+		case <-tick.C:
 		}
 	}
 }
+
+// wantsAwake says whether idle sleep is held off now: always, but on a
+// fallback machine only while a job runs there.
+func wantsAwake() bool {
+	if _, err := os.Stat(fallbackRolePath()); err != nil {
+		return true
+	}
+	attempts, ok := nativeAttempts(func(ExecRequest) bool { return true })
+	for dir, req := range attempts {
+		if isDetachedRunnerAlive(dir, req.JobID, req.Attempt) {
+			return true
+		}
+	}
+	return !ok
+}
+
+// fallbackRolePath is there while this machine is a fallback one, so that a
+// worker that starts knows before its coordinator tells it again.
+func fallbackRolePath() string { return filepath.Join(keepAwakeDir(), "fallback") }
+
+// ApplyRole takes this machine's role in the fleet: RoleFallback or
+// RoleRegular.
+func ApplyRole(role string) error {
+	switch role {
+	case RoleFallback:
+		if err := os.MkdirAll(keepAwakeDir(), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(fallbackRolePath(), nil, 0o644)
+	case RoleRegular:
+		if err := os.Remove(fallbackRolePath()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return fmt.Errorf("no such role: %q", role)
+}
+
+// The roles the coordinator tells a Mac (model.Machine.Fallback).
+const (
+	RoleFallback = "fallback"
+	RoleRegular  = "regular"
+)

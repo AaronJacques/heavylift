@@ -1125,6 +1125,7 @@ func (c *Coordinator) linkConnected(name string, hello link.Hello) {
 	go c.probeRemoteSince(m, false, linkUp) // it is online once it answers
 	// Its worker may have restarted or rebooted: send its Interactive mode again.
 	go c.applyInteractive(name)
+	go c.applyRole(name)
 	go c.applyCapabilities(name, false)
 	go c.reapJustConnected(name)
 	c.mu.Lock()

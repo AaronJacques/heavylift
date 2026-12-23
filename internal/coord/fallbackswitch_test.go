@@ -3,9 +3,11 @@ package coord
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"takt.now/takt/internal/model"
 )
@@ -122,4 +124,49 @@ func TestAMachineIsFallbackOrOverflow(t *testing.T) {
 	if err := c.setPowerCommands("laptop", powerCommands{}); err != nil {
 		t.Errorf("clearing the commands it never had: %v", err)
 	}
+}
+
+// A Mac hears its role when it changes and each time it connects, so its
+// worker holds idle sleep off only for jobs while it is a fallback machine.
+func TestAMacHearsItsRole(t *testing.T) {
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.probeFn = func(ctx context.Context, m model.Machine) (model.Machine, error) {
+		m, err := idleProbe(ctx, m)
+		m.OS = "darwin"
+		return m, err
+	}
+	if err := c.store.UpsertMachine(model.Machine{Name: "laptop", OS: "darwin"}); err != nil {
+		t.Fatal(err)
+	}
+	roles := make(chan string, 8)
+	calls := testWorkerCalls("laptop")
+	calls["role"] = func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+		roles <- strings.Join(args, " ")
+		return nil, nil
+	}
+	hears := func(want string) {
+		t.Helper()
+		select {
+		case got := <-roles:
+			if got != want {
+				t.Fatalf("heard %q, want %q", got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("never heard %q", want)
+		}
+	}
+	drop := linkWorkerCalls(t, c, "laptop", false, calls)
+	hears("regular")
+	if err := c.SetFallback("laptop", true, "a test"); err != nil {
+		t.Fatal(err)
+	}
+	hears("fallback")
+	drop()
+	waitFor(t, "the link to go", 20*time.Second, func() bool { return !c.hub.Connected("laptop") })
+	linkWorkerCalls(t, c, "laptop", false, calls)
+	hears("fallback")
 }

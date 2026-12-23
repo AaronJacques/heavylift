@@ -44,6 +44,10 @@ A per-user install has no administrator, so it changes nothing: the dashboard sh
 
 Where auto-sleep works, a machine has an **Auto-sleep** toggle, and its ⋯ menu says after how long it sleeps, which you can change there. Where something only you can fix stops it, such as the cable in a USB adapter instead of the built-in port, or Wake-on-LAN off in the firmware, the Auto-sleep button is dashed, and opens what to do. Where nothing can make a machine sleep and wake, such as a Mac without built-in Ethernet, a virtual machine or the coordinator's machine, it has no Auto-sleep at all, and its ⋯ menu says why. Such a machine runs jobs either way. Takt never sleeps a machine running jobs.
 
+## A Mac between jobs
+
+A Mac's worker holds off idle sleep for as long as it runs, so the Mac stays in the fleet between jobs. Auto-sleep and closing the lid still put it to sleep. A [fallback](/add-machines/#a-laptop-you-work-on) Mac stays awake only while a job runs there. Between jobs its own energy settings decide, so the laptop doesn't drain its battery for work that may never come.
+
 ## A Windows PC between jobs
 
 A Windows worker keeps the PC awake while it runs any job. Between jobs, Windows' own power plan decides, and out of the box it sleeps a PC after 15 minutes idle, even plugged in, which takes it out of the fleet until someone wakes it. The machine's card then has a note that says so. To keep the PC in the fleet, set sleep when plugged in to Never in Settings, System, Power, or run:

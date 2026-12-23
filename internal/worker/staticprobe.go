@@ -42,11 +42,8 @@ func computeStaticProbe() staticProbe {
 			}
 		}
 	}
-	docker := ProbeDocker()
-	if docker == nil && linuxVMOn() && linuxVMAvailable() {
-		// A Mac runs container jobs in its Linux VM, a Windows machine in its
-		// WSL 2 distro, started on demand.
-		docker = linuxVMDocker()
+	docker, inVM := offeredDocker(runtime.GOOS, ProbeDocker, func() bool { return linuxVMOn() && linuxVMAvailable() }, linuxVMDocker)
+	if inVM {
 		features = append(features, "linux-vm")
 		if runtime.GOOS == "windows" {
 			features = append(slices.DeleteFunc(features, func(f string) bool { return f == "docker" }), "linux")
@@ -57,6 +54,22 @@ func computeStaticProbe() staticProbe {
 	}
 	features = appendHostFeatures(features)
 	return staticProbe{Features: features, Docker: docker}
+}
+
+// offeredDocker is the Docker engine container jobs get on this machine, and
+// whether it is the Linux VM's: a Mac runs them in its Linux VM, a Windows
+// machine in its WSL 2 distro, both started on demand. A Docker Desktop on a
+// Mac runs none of them, so its CPUs and memory say nothing.
+func offeredDocker(goos string, host func() *model.DockerEngine, vmReady func() bool, vm func() *model.DockerEngine) (engine *model.DockerEngine, inVM bool) {
+	if goos != "darwin" {
+		if d := host(); d != nil {
+			return d, false
+		}
+	}
+	if vmReady() {
+		return vm(), true
+	}
+	return nil, false
 }
 
 // loadStaticProbe returns the last static reading, taking the first one

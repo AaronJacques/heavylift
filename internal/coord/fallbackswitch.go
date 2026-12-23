@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"sync"
+
+	"takt.now/takt/internal/worker"
 )
 
 // A fallback machine takes jobs only while no regular machine that could
@@ -45,7 +48,29 @@ func (c *Coordinator) SetFallback(name string, on bool, from string) error {
 	}
 	fmt.Fprintf(os.Stderr, "takt: %s is %s, from %s\n", name, state, from)
 	c.triggerTick()
+	go c.applyRole(name)
 	return nil
+}
+
+// applyRole tells name's worker its role, when it is a Mac: a fallback one
+// stays awake only while a job runs there. One that isn't connected hears
+// it when it connects again. A worker from before roles doesn't know the
+// call and stays awake for good, as it did.
+func (c *Coordinator) applyRole(name string) {
+	mu, _ := c.roleSends.LoadOrStore(name, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+	m, ok, _ := c.store.GetMachine(name)
+	if !ok || m.OS != "darwin" || m.EphemeralJob != "" || !c.hub.Connected(name) {
+		return
+	}
+	role := worker.RoleRegular
+	if m.Fallback {
+		role = worker.RoleFallback
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), InteractiveApplyTimeout)
+	defer cancel()
+	_ = c.hub.Call(ctx, name, []string{"role", role}, nil, nil, nil)
 }
 
 // errOldForFallback: the coordinator ignored the setting, as it does any

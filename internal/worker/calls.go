@@ -171,6 +171,13 @@ func Calls(name string) map[string]link.Command {
 		"stay-awake": func(context.Context, []string, io.Reader, io.Writer) (any, error) {
 			return nil, stayAwake()
 		},
+		// role fallback|regular: a fallback Mac stays awake only for jobs.
+		"role": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+			if len(args) != 1 {
+				return nil, errArgs
+			}
+			return nil, ApplyRole(args[0])
+		},
 		// capabilities key=on|off...: what the machine runs besides
 		// containers; answers what it applied, a line each.
 		"capabilities": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {

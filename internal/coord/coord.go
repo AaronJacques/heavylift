@@ -89,6 +89,7 @@ type Coordinator struct {
 	upgrading         sync.Map   // worker name -> deadline for a package install across a restart
 	capabilitiesSends sync.Map   // machine name -> *sync.Mutex: one settings send at a time
 	interactiveSends  sync.Map   // machine name -> *sync.Mutex: one Interactive update at a time
+	roleSends         sync.Map   // the same for its role (applyRole)
 	shipTurns         sync.Map   // repo ID and machine name -> chan struct{}: one bundle to a machine at a time
 	win               *winLeases // the Windows image's build lease (windows.go)
 	winOnce           sync.Once
