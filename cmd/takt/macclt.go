@@ -127,7 +127,7 @@ func installCommandLineTools(out io.Writer) error {
 	if !commandLineToolsPresent() {
 		return fmt.Errorf("softwareupdate installed %s, but xcode-select still finds no git", label)
 	}
-	fmt.Fprintln(out, "takt: the Command Line Tools are in, so jobs here have git")
+	fmt.Fprintln(out, "takt: the Command Line Tools are in, so Takt has git here")
 	return nil
 }
 
@@ -162,7 +162,7 @@ func ensureCommandLineTools(out io.Writer, terminal bool) {
 	}
 	if os.Geteuid() == 0 {
 		if err := installCommandLineTools(out); err != nil {
-			fmt.Fprintf(out, "takt: couldn't install Apple's Command Line Tools (%v), so jobs here have no git yet. Run %s.\n", err, cltManual)
+			fmt.Fprintf(out, "takt: couldn't install Apple's Command Line Tools (%v), so Takt has no git here yet. Run %s.\n", err, cltManual)
 		}
 		return
 	}

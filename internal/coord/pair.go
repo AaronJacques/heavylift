@@ -383,7 +383,7 @@ func (c *Coordinator) pollPair(id string) pairAnswer {
 // before they have a token.
 func (c *Coordinator) addPairRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /discover", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]string{"name": c.selfName(), "version": model.BuildVersion}, nil)
+		writeJSON(w, map[string]string{"name": c.displayName(), "version": model.BuildVersion}, nil)
 	})
 	mux.HandleFunc("POST /pair", func(w http.ResponseWriter, r *http.Request) {
 		var req PairRequest
@@ -398,7 +398,7 @@ func (c *Coordinator) addPairRoutes(mux *http.ServeMux) {
 			return
 		}
 		// code for an installer that sent no commitment, nonce for one that did.
-		writeJSON(w, map[string]string{"id": out.ID, "code": out.Code, "nonce": out.nonce, "coordinator": c.selfName()}, nil)
+		writeJSON(w, map[string]string{"id": out.ID, "code": out.Code, "nonce": out.nonce, "coordinator": c.displayName()}, nil)
 	})
 	mux.HandleFunc("POST /pair/{id}/reveal", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -438,13 +438,9 @@ func (c *Coordinator) AdvertiseOnLAN(ctx context.Context) {
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	name := c.selfName()
-	if name == "" {
-		name, _ = os.Hostname()
-	}
 	var p int
 	fmt.Sscan(port, &p)
-	ad := discover.Advert{Name: name, Port: p, TXT: map[string]string{"pin": c.linkPin, "version": model.BuildVersion}}
+	ad := discover.Advert{Name: c.displayName(), Port: p, TXT: map[string]string{"pin": c.linkPin, "version": model.BuildVersion}}
 	if err := discover.Advertise(ctx, ad); err != nil && ctx.Err() == nil {
 		fmt.Fprintf(os.Stderr, "takt: not advertising on the local network (%v); machines join with takt join-command's line\n", err)
 	}

@@ -680,6 +680,8 @@ By default Takt runs for the whole machine, from boot, as an account of its own:
 
 On a machine whose worker belongs to another fleet, takt setup moves that worker to the machine-wide install and runs no coordinator here, unless you pass --coordinator.
 
+sudo takt setup --coordinator-only makes a Mac that is always on the fleet's coordinator and nothing else: it holds the queue and wakes sleeping machines, and never runs a job itself. It gets no worker, no Tart, no sudo rule and nothing for agents. takt setup keeps it so until you run sudo takt setup --whole-machine.
+
 Other machines join with takt join HOST, or by running the installer there.
 
 ```text
@@ -693,6 +695,8 @@ Who it runs for:
                       boot, for Linux container jobs only
   --coordinator       Run a coordinator here even though this machine's
                       worker belongs to another fleet
+  --coordinator-only  On a Mac: run the coordinator from boot and never a
+                      job here. --whole-machine has it run jobs again
   --no-agents         Don't install Takt's skill and MCP server for this
                       machine's coding agents
 

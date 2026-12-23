@@ -209,6 +209,9 @@ func ReadTokenFile(path string) (string, error) {
 // Join makes this machine a worker of the coordinator cfg names: it keeps
 // cfg and installs the worker service, which dials in from then on.
 func Join(cfg link.WorkerConfig) error {
+	if sys, ok := paths.SystemInstall(); ok && sys.CoordinatorOnly() {
+		return sysinstall.ErrCoordinatorOnly
+	}
 	data, _ := json.MarshalIndent(cfg, "", "  ")
 	path := linkConfigPath()
 	_ = os.Remove(path + ".next") // an earlier join's half-stored credential is not this one's
@@ -403,6 +406,10 @@ func installService() error {
 // runServe is the worker service: it keeps the link up, updates itself to
 // the coordinator's build, and uninstalls itself when removed.
 func runServe() int {
+	if sys, ok := paths.SystemInstall(); ok && sys.CoordinatorOnly() {
+		fmt.Fprintln(os.Stderr, "takt worker serve:", sysinstall.ErrCoordinatorOnly)
+		return sysinstall.ExitRemoved
+	}
 	finishLinkConfig(linkConfigPath())
 	cfg, err := loadLinkConfig()
 	if err != nil {

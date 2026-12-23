@@ -53,6 +53,9 @@ func placeByNeeds(j *model.Job, self string) error {
 			on = self
 		}
 		if on == "" {
+			if err := refuseOwnWorker(); err != nil {
+				return err
+			}
 			return ErrNoWorkerHere
 		}
 		// An explicit local job can name its submitting machine.

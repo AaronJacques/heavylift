@@ -101,9 +101,9 @@ func defineJoinCommandFlags(fs *flag.FlagSet) *joinCommandOptions {
 }
 
 type setupOptions struct {
-	perUser, noAgents, asCoordinator, whole, dryRun *bool
-	cache                                           *string
-	move                                            moveFlags
+	perUser, noAgents, asCoordinator, coordinatorOnly, whole, dryRun *bool
+	cache                                                            *string
+	move                                                             moveFlags
 }
 
 func defineSetupFlags(fs *flag.FlagSet) *setupOptions {
@@ -111,6 +111,7 @@ func defineSetupFlags(fs *flag.FlagSet) *setupOptions {
 	o.perUser = fs.Bool("user", false, "Set Takt up for you alone, with no administrator. It runs while you are logged in")
 	o.whole = fs.Bool("whole-machine", false, "On a Mac: set Takt up for the whole machine, from boot, for Linux container jobs only")
 	o.asCoordinator = fs.Bool("coordinator", false, "Run a coordinator here even though this machine's worker belongs to another fleet")
+	o.coordinatorOnly = fs.Bool("coordinator-only", false, "On a Mac: run the coordinator from boot and never a job here. --whole-machine has it run jobs again")
 	o.cache = fs.String("cache", "", "For the whole machine: keep Takt's cache (images, build caches, VM images) in this folder")
 	o.noAgents = fs.Bool("no-agents", false, "Don't install Takt's skill and MCP server for this machine's coding agents")
 	o.move = addMoveFlags(fs)
@@ -492,11 +493,12 @@ var commands = []*command{
 		details: "takt setup installs the coordinator, this machine's worker, Takt's slices on Linux, and protection and scratch for supported agents in your login shell. It also installs skills, hooks and MCP servers where supported. The installer runs it for you." +
 			"\n\nBy default Takt runs for the whole machine, from boot, as an account of its own: sudo asks once. --user sets it up for you alone. On a Mac it sets Takt up for you by default, because macOS VMs run only from a login. On a Mac set up for the whole machine, sudo takt setup --user moves Takt back to you, keeping its worker, settings and caches." +
 			"\n\nOn a machine whose worker belongs to another fleet, takt setup moves that worker to the machine-wide install and runs no coordinator here, unless you pass --coordinator." +
+			"\n\nsudo takt setup --coordinator-only makes a Mac that is always on the fleet's coordinator and nothing else: it holds the queue and wakes sleeping machines, and never runs a job itself. It gets no worker, no Tart, no sudo rule and nothing for agents. takt setup keeps it so until you run sudo takt setup --whole-machine." +
 			"\n\nOther machines join with takt join HOST, or by running the installer there.",
 		usage: []string{"takt setup [options]"},
 		flags: func(fs *flag.FlagSet) { defineSetupFlags(fs) },
 		options: []optionGroup{
-			{"Who it runs for", []string{"user", "whole-machine", "coordinator", "no-agents"}},
+			{"Who it runs for", []string{"user", "whole-machine", "coordinator", "coordinator-only", "no-agents"}},
 			{"Before changing anything", []string{"dry-run"}},
 			{"Where it keeps things", []string{"cache DIR"}},
 			{"Moving from a per-user install", []string{"wait DURATION", "running WHAT", "copy-cache"}},

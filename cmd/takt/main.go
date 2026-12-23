@@ -289,6 +289,12 @@ func runServe(stateDir string, args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if sys, ok := paths.SystemInstall(); ok && sys.CoordinatorOnly() && stateDir == "" {
+		if err := c.ForgetOwnWorker(); err != nil {
+			fmt.Fprintln(os.Stderr, "takt: this machine's old worker is still listed:", err)
+		}
+		go worker.HoldAwake(ctx)
+	}
 	if *webAddr != "" {
 		go func() {
 			if err := c.ServeWeb(ctx, *webAddr); err != nil {
@@ -327,17 +333,21 @@ func runMachineSetup(args []string) {
 	parseFlags("setup", fs, args)
 	noArgs("setup", fs.Args())
 	perUser, noAgents, cache, move, asCoordinator, whole := o.perUser, o.noAgents, o.cache, o.move, o.asCoordinator, o.whole
+	sys, systemInstalled := paths.SystemInstall()
+	only, err := o.onlyCoordinator(sys, runtime.GOOS)
+	if err != nil {
+		fatal(err)
+	}
 	if *o.dryRun {
-		setupDryRun(*perUser, *whole, *asCoordinator, *noAgents)
+		setupDryRun(*perUser, *whole, *asCoordinator, *noAgents, only)
 		return
 	}
-	_, systemInstalled := paths.SystemInstall()
 	if *perUser && systemInstalled && runtime.GOOS == "darwin" {
 		moveToUser(*noAgents, args) // back from the system install, keeping the worker
 		return
 	}
-	if !*perUser && sysinstall.Supported() == nil && (runtime.GOOS != "darwin" || *whole || systemInstalled) {
-		systemSetup(*noAgents, *asCoordinator, *cache, move, args)
+	if !*perUser && sysinstall.Supported() == nil && (runtime.GOOS != "darwin" || *whole || only || systemInstalled) {
+		systemSetup(*noAgents, *asCoordinator, only, *cache, move, args)
 		return
 	}
 	if runtime.GOOS == "darwin" && !*perUser {
@@ -682,6 +692,9 @@ func runHereWithoutCoordinator(err error, j model.Job, here []string) bool {
 	if !coord.Unreachable(err) || errors.Is(err, coord.ErrNotJoined) {
 		return false
 	}
+	if sys, ok := paths.SystemInstall(); ok && sys.CoordinatorOnly() {
+		return false
+	}
 	if pin == "" {
 		return true
 	}
@@ -768,6 +781,9 @@ func joinOwnWorker(stateDir string) error {
 
 // joinOwnWorkerAs is joinOwnWorker under name.
 func joinOwnWorkerAs(stateDir, name string) error {
+	if sys, ok := paths.SystemInstall(); ok && sys.CoordinatorOnly() {
+		return sysinstall.ErrCoordinatorOnly
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	client := coord.NewClient(stateDir)

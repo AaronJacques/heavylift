@@ -96,14 +96,19 @@ func elevation(terminal bool, want string, look func(string) string, ask func(st
 
 // systemSetup is takt setup on a machine that can have a system install:
 // the coordinator and this machine's worker as Takt's account, from boot.
-func systemSetup(noAgents, asCoordinator bool, cache string, move moveFlags, args []string) {
+// only leaves this machine the coordinator alone.
+func systemSetup(noAgents, asCoordinator, only bool, cache string, move moveFlags, args []string) {
 	if os.Geteuid() != 0 {
-		systemSetupPlan(asCoordinator, noAgents)
+		systemSetupPlan(asCoordinator, noAgents, only)
 		asAdmin(append([]string{"setup"}, args...))
 		fatal(fmt.Errorf("neither sudo nor pkexec is here: run takt setup as root, or takt setup --user to set Takt up for you alone"))
 	}
 	exe, _ := os.Executable()
 	person := sysinstall.InvokingUser()
+	if only {
+		coordinatorOnlySetup(sysinstall.Options{CoordinatorOnly: true, Person: person, Exe: exe, Cache: cache, CopyCache: *move.copyCache, Ask: askYesNo(), Out: os.Stdout})
+		return
+	}
 	// The machine keeps its role: a worker of another machine's fleet moves
 	// its worker only.
 	workerOf := sysinstall.WorkerOf(person)
@@ -112,7 +117,7 @@ func systemSetup(noAgents, asCoordinator bool, cache string, move moveFlags, arg
 		fmt.Printf("takt: this machine is a worker of %s; moving its worker to the system install (no coordinator here; takt setup --coordinator would make it one)\n", workerOf)
 	}
 	moved, keys, stop := prepareMove(person, move)
-	sys, res, err := sysinstall.Install(sysinstall.Options{Coordinator: coordinator, WorkerOnly: !coordinator, Person: person, Exe: exe, Cache: cache, Moved: moved, MovedKeys: keys, StopJobs: stop, CopyCache: *move.copyCache, Ask: askYesNo(), Out: os.Stdout})
+	sys, res, err := sysinstall.Install(sysinstall.Options{Coordinator: coordinator, WorkerOnly: !coordinator, RunsJobs: true, Person: person, Exe: exe, Cache: cache, Moved: moved, MovedKeys: keys, StopJobs: stop, CopyCache: *move.copyCache, Ask: askYesNo(), Out: os.Stdout})
 	if err != nil {
 		fatal(err)
 	}
@@ -134,13 +139,28 @@ func systemSetup(noAgents, asCoordinator bool, cache string, move moveFlags, arg
 	}
 }
 
+// coordinatorOnlySetup is systemSetup on a Mac that runs no jobs.
+func coordinatorOnlySetup(o sysinstall.Options) {
+	sys, res, err := sysinstall.Install(o)
+	if err != nil {
+		fatal(err)
+	}
+	report(sys, res)
+	ensureCommandLineTools(os.Stdout, false) // the coordinator reads the projects' snapshots with git
+	fmt.Println("\nThis Mac is the fleet's coordinator now and runs no jobs. Join your other machines: takt join <host> over SSH, or run the installer there and approve it here.")
+}
+
 // report prints what an install did.
 func report(sys paths.System, res sysinstall.Result) {
 	for _, m := range res.Migrated {
 		fmt.Println("takt: moved " + m)
 	}
 	fmt.Printf("takt: Takt runs for the whole machine as %s, from boot: state in %s, caches in %s, programs in %s\n", sys.Account, sys.State, sys.Cache, sys.Bin)
-	if len(sys.Users) > 0 {
+	switch {
+	case len(sys.Users) == 0:
+	case sys.CoordinatorOnly():
+		fmt.Printf("takt: %s may use it (group %s)\n", strings.Join(sys.Users, ", "), sys.Account)
+	default:
 		fmt.Printf("takt: %s may use it (group %s): your agents reach it, and --here jobs run as you\n", strings.Join(sys.Users, ", "), sys.Account)
 	}
 	for _, n := range res.Notes {
@@ -233,6 +253,9 @@ func runSystem(args []string) {
 				fatal(err)
 			}
 			*token = tok
+		}
+		if sys, ok := paths.SystemInstall(); ok && sys.CoordinatorOnly() && *token != "" {
+			fatal(sysinstall.ErrCoordinatorOnly)
 		}
 		exe, _ := os.Executable()
 		moved, keys, stop := prepareMove(*person, move)

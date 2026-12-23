@@ -95,6 +95,24 @@ sudo apt install -y systemd-oomd   # optional: Ubuntu Server doesn't run it
 
 **3. Join** it with `takt join vps-1 --tunnel`; add `--not-used` to test it first. The installer puts Takt's own account, `takt`, in the `docker` group. Cloud VMs can't be woken with Wake-on-LAN, and most don't expose KVM, so Windows and macOS VMs stay on your own machines. When you're done, `takt remove <name>`, then delete the VM.
 
+## A Mac that only coordinates
+
+The fleet needs its coordinator whenever someone wants a job run, so it belongs on a machine that is always on. A small Mac with other work to do, such as a home server, can do just that and never run a job itself:
+
+```sh
+sudo takt setup --coordinator-only
+```
+
+It holds the queue, serves the dashboard on the Mac itself, and wakes sleeping machines on its network. Before `sudo` asks for a password, and with `--dry-run`, setup lists all it will add: the account `takt`, one LaunchDaemon (`now.takt.coordinator`), Takt's folders, the command `/usr/local/bin/takt`, and Apple's Command Line Tools where they are missing.
+
+- The Mac gets no worker, so the fleet doesn't list it. `--here` and `--machine` jobs for it are refused, and `takt run` there never falls back to running a job in place. Jobs you send from it run on the other machines.
+- It installs no Tart, no VM, no sudo rule and nothing for coding agents. It changes no power setting, and leaves other services, Docker and VMs alone. While the coordinator runs, it keeps the Mac from idle sleep.
+- The coordinator starts at boot with nobody logged in. With FileVault on, that waits until someone unlocks the disk after each restart or power cut: at the Mac's screen, or from macOS 26 on over SSH with a password when Remote Login is on. Setup says so. It also says when the Mac would stay off after a power cut.
+- `sudo takt setup` keeps the role, and so does an update. `sudo takt setup --whole-machine` gives the Mac a worker.
+- `sudo takt uninstall` removes what setup added and nothing else. Apple's Command Line Tools stay.
+
+A Mac that already is a worker of another fleet, or still runs jobs, is refused until it has left or they have ended.
+
 ## What Takt keeps on a machine
 
 Everything Takt keeps can be rebuilt, and Takt removes it again:

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -58,11 +59,19 @@ type setupPlan struct {
 	// (sysinstall.PowerPlan); "" for nothing. Never on the coordinator's
 	// machine, which never sleeps.
 	power string
+	// only is a Mac that runs the coordinator and no jobs. runsJobs says it
+	// runs them until now, moves that the person's own install becomes this
+	// one, and notes what its owner should know first.
+	only, runsJobs, moves bool
+	notes                 []string
 }
 
 // lines are the plan's items, one thing each, in the words a person
 // reading it before a password prompt needs.
 func (p setupPlan) lines() []string {
+	if p.only {
+		return p.coordinatorOnlyLines()
+	}
 	var out []string
 	if p.system {
 		out = append(out, "an account called takt, which runs Takt and its jobs")
@@ -139,6 +148,31 @@ func (p setupPlan) lines() []string {
 	return out
 }
 
+// coordinatorOnlyLines is lines for a Mac that runs no jobs: everything
+// setup writes there.
+func (p setupPlan) coordinatorOnlyLines() []string {
+	sys := paths.SystemLayout("darwin")
+	out := []string{
+		"an account called takt, hidden, which runs Takt's coordinator",
+		"one LaunchDaemon, " + sysinstall.CoordinatorLabel + ", started at boot with no one logged in",
+		fmt.Sprintf("the folders %s, %s, %s and %s", sys.Home, sys.Cache, sys.Bin, filepath.Dir(paths.SystemMarker())),
+		sys.Program() + ", a link to the takt in " + sys.Bin,
+	}
+	if p.moves {
+		out = append(out, "your own Takt install moved into it, and its LaunchAgents removed")
+	}
+	if p.runsJobs {
+		out = append(out, "this Mac's worker, "+sysinstall.WorkerLabel+", and its sudo rule removed")
+	}
+	if p.person != "" && p.person != "root" {
+		out = append(out, fmt.Sprintf("you (%s) in the group takt, so you reach the coordinator", p.person))
+	}
+	if p.clt {
+		out = append(out, "Apple's Command Line Tools, which the coordinator needs for git")
+	}
+	return out
+}
+
 // print writes the plan: what Takt will set up (would, for a dry run),
 // and who asks for a password.
 func (p setupPlan) print(w func(string, ...any), would bool) {
@@ -168,6 +202,12 @@ func (p setupPlan) print(w func(string, ...any), would bool) {
 		// session, so Windows Firewall has nothing to ask them.
 		w("Windows asks for an administrator once, in one User Account Control prompt.")
 	case p.system || p.clt:
+		if p.only {
+			w("It runs no jobs here: no worker, no Tart or VMs, no sudo rule, nothing for agents. Power settings and everything else on this Mac stay as they are, and sudo takt uninstall takes away what is listed here, except Apple's tools.")
+		}
+		for _, n := range p.notes {
+			w("Note: %s.", n)
+		}
 		w("sudo asks for your password once.")
 	}
 }
@@ -520,6 +560,17 @@ func (w *wizard) plan(system bool, role string) setupPlan {
 	}
 }
 
+// onlyPlan is plan for a Mac that runs no jobs.
+func (w *wizard) onlyPlan() setupPlan {
+	p := w.plan(true, roleNew)
+	p.only, p.notes = true, sysinstall.CoordinatorNotes()
+	sys, ok := paths.SystemInstall()
+	p.runsJobs = ok && !sys.CoordinatorOnly()
+	_, err := os.Stat(worker.LinkConfigPath())
+	p.moves = !ok && (err == nil || coord.IsCoordinatorMachine(coord.DefaultStateDir()))
+	return p
+}
+
 // wouldBeSystem says whether the installer would set Takt up for the whole
 // machine here, as wholeMachine decides, without asking anything.
 func wouldBeSystem(perUser, whole bool) bool {
@@ -599,12 +650,22 @@ func (w *wizard) dryRun(role string, perUser, whole bool) {
 
 // setupDryRun is takt setup --dry-run: what takt setup would set up here,
 // with nothing changed.
-func setupDryRun(perUser, whole, asCoordinator, noAgents bool) {
+func setupDryRun(perUser, whole, asCoordinator, noAgents, only bool) {
 	w := &wizard{out: os.Stdout}
 	if noAgents {
 		w.answers.agents = "off"
 	}
 	w.say("Dry run: nothing on this machine changes.")
+	if only {
+		if url := sysinstall.WorkerOf(currentUser()); url != "" {
+			w.say("This Mac is a worker of %s, so takt setup would refuse: takt uninstall takes it out of that fleet first.", url)
+			return
+		}
+		w.say("")
+		w.onlyPlan().print(w.say, true)
+		w.say("\nNothing changed. Run it without --dry-run to set Takt up.")
+		return
+	}
 	_, systemInstalled := paths.SystemInstall()
 	system := !perUser && sysinstall.Supported() == nil && (runtime.GOOS != "darwin" || whole || systemInstalled)
 	role := roleNew
@@ -618,8 +679,12 @@ func setupDryRun(perUser, whole, asCoordinator, noAgents bool) {
 }
 
 // systemSetupPlan is what takt setup says before it asks for sudo.
-func systemSetupPlan(asCoordinator, noAgents bool) {
+func systemSetupPlan(asCoordinator, noAgents, only bool) {
 	w := &wizard{out: os.Stdout}
+	if only {
+		w.onlyPlan().print(w.say, false)
+		return
+	}
 	if noAgents {
 		w.answers.agents = "off"
 	}
@@ -637,4 +702,20 @@ func currentUser() string {
 		return u.Username
 	}
 	return os.Getenv("USER")
+}
+
+// onlyCoordinator says whether takt setup leaves this machine (sys its
+// install, if any) a coordinator that runs no jobs: when asked to, and
+// where it is one already until --whole-machine.
+func (o *setupOptions) onlyCoordinator(sys paths.System, goos string) (bool, error) {
+	is := sys.CoordinatorOnly()
+	switch {
+	case *o.coordinatorOnly && goos != "darwin":
+		return false, errors.New("--coordinator-only is for a Mac so far")
+	case *o.coordinatorOnly && (*o.perUser || *o.whole || *o.cache != ""):
+		return false, usageErr("setup", "--coordinator-only is a setup of its own, for the whole machine with no cache for jobs: leave out --user, --whole-machine and --cache")
+	case is && *o.perUser:
+		return false, sysinstall.ErrCoordinatorOnly
+	}
+	return *o.coordinatorOnly || is && !*o.whole, nil
 }

@@ -656,6 +656,9 @@ func joinHosts(opts JoinOptions) []string {
 // joinSelf is the worker config that joins this coordinator's own machine
 // as name, over loopback, with a token that marks it the coordinator's.
 func (c *Coordinator) joinSelf(name string) (link.WorkerConfig, error) {
+	if err := refuseOwnWorker(); err != nil {
+		return link.WorkerConfig{}, err
+	}
 	c.mu.Lock()
 	port := c.linkPort
 	c.mu.Unlock()

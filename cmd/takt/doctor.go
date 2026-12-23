@@ -254,7 +254,10 @@ func machineChecks(stateDir string) []check {
 		}
 		cancel()
 	}
+	sys, system := paths.SystemInstall()
 	switch {
+	case me == nil && sys.CoordinatorOnly():
+		return append(out, mk("worker", checkOK, "This machine is a coordinator only, and runs no jobs", ""))
 	case me == nil && onCoordinator:
 		return append(out, mk("worker", checkProblem, "This machine's worker hasn't joined its coordinator, so it runs no jobs.", "takt setup"))
 	case me == nil:
@@ -281,7 +284,6 @@ func machineChecks(stateDir string) []check {
 			out = append(out, mk("worker", checkWarning, "Worker connected, "+state, ""))
 		}
 	}
-	_, system := paths.SystemInstall()
 	return append(out, wslListNote(readinessChecks(me.Readiness), runtime.GOOS == "windows" && system)...)
 }
 

@@ -72,6 +72,10 @@ func Install(o Options) (paths.System, Result, error) {
 		if url := WorkerOf(o.person()); url != "" {
 			return sys, res, fmt.Errorf("this Mac is a worker of %s: takt uninstall takes it out of that fleet first", url)
 		}
+		// No worker is left to follow them.
+		if jobs := append(RunningPersonJobs(o.person()), runningJobsIn(filepath.Join(sys.Cache, "jobs"), runnerAlive)...); len(jobs) > 0 {
+			return sys, res, fmt.Errorf("%d job(s) still run here, %s first: takt setup again once they ended (takt cancel ends one)", len(jobs), jobs[0].JobID)
+		}
 	}
 	sys.Users = addUser(sys.Users, o.person())
 	cache, note, err := applyCacheOption(o.Cache, sys.Cache)
@@ -167,7 +171,9 @@ func Install(o Options) (paths.System, Result, error) {
 	if err := RecordMovedJobs(sys, o.Moved, o.MovedKeys); err != nil {
 		res.Notes = append(res.Notes, "couldn't record the jobs that ran during the move: "+err.Error())
 	}
-	if out, err := exec.Command("fdesetup", "isactive").Output(); err == nil && strings.TrimSpace(string(out)) == "true" {
+	if sys.CoordinatorOnly() {
+		res.Notes = append(res.Notes, CoordinatorNotes()...)
+	} else if fileVaultOn() {
 		res.Notes = append(res.Notes, "FileVault is on: after a restart Takt starts once someone unlocks the disk at the Mac's screen (no login needed); before a planned restart, sudo fdesetup authrestart unlocks it once by itself")
 	}
 	has, gone := daemons(sys, coordinator)

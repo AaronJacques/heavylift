@@ -149,6 +149,9 @@ func runWizard(args []string) {
 			return
 		}
 	}
+	if sys, ok := paths.SystemInstall(); ok && sys.CoordinatorOnly() {
+		fatal(sysinstall.ErrCoordinatorOnly) // whatever comes next has it join a fleet
+	}
 	if !*cont {
 		w.system = w.wholeMachine(*perUser, *elevated, *whole, args, role)
 	} else {
