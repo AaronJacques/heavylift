@@ -74,13 +74,69 @@ func waitWordsFor(j model.Job, machines []model.MachineStatus, used map[string]s
 		if !fallbackOK {
 			machines = slices.DeleteFunc(slices.Clone(machines), func(m model.MachineStatus) bool { return m.Fallback })
 		}
-		w = refusalWords(j, n, machines, used, now)
+		if w, said = dockerWords(j, n, machines, plain, now); !said {
+			w = refusalWords(j, n, machines, used, now)
+		}
 	}
 	w.n = n
 	if clampNote != "" {
 		w.why, w.room = clampNote+"; "+w.why, ""
 	}
 	return w
+}
+
+// dockerWords says that j waits for the Docker of a machine that had one,
+// when no machine that is there, or that jobs are off on, could run it as
+// it is: what to do there, and when Takt looks again by itself. A fallback
+// machine is named only once that Docker counts as gone, not as starting.
+func dockerWords(j model.Job, n model.Needs, takes []model.MachineStatus, all []model.Machine, now time.Time) (waitWords, bool) {
+	var without *model.Machine
+	for _, m := range takes {
+		switch {
+		case (m.Online || sched.StoppedFor(m.Machine, j)) && sched.RunsKind(m.Machine, j, n):
+			return waitWords{}, false
+		case without == nil && m.Docker == nil && m.WithDocker != nil && !m.Paused() && !m.Draining() && sched.RunsKind(m.LastWithDocker(), j, n):
+			without = &m.Machine
+		}
+	}
+	if without == nil {
+		return waitWords{}, false
+	}
+	m, label := *without, machineLabelFor(*without)
+	gone, until := m.DockerGone(now)
+	up := m.Online && !m.Asleep()
+	w := waitWords{short: "Waits for Docker on " + label, person: m.WithDocker.OnlineFor >= model.DockerGoneAfter}
+	needs := ""
+	if asked := askedFeatures(n.Features); len(asked) > 0 {
+		needs = "needs " + strings.Join(asked, ", ") + "; "
+	}
+	w.why = needs + "waits for Docker on " + label + ", which is up without it"
+	if !up {
+		w.why = needs + "waits for " + label + ", which had no Docker when it was last up (" + sched.SinceClock(m.LastProbeAt, now) + ")"
+	}
+	if !w.person {
+		return w, true
+	}
+	w.why += ": start Docker there"
+	if fix := setupFix(m, "Docker"); fix != "" {
+		w.why += " (" + fix + ")"
+	}
+	standIn := ""
+	for _, f := range all {
+		if f.Fallback && !sched.UsesGPU(j, n) && sched.RunsKind(f, j, n) {
+			standIn = machineLabelFor(f)
+			w.why += ", or run the job again with --machine " + standIn
+			break
+		}
+	}
+	switch at := sched.SinceClock(until, now); {
+	case up || !gone:
+	case sched.WakesForWork(m):
+		w.why += ". Takt wakes " + label + " at " + at + " to look again"
+	case standIn != "":
+		w.why += ". " + standIn + ", the fallback machine, takes it at " + at + " unless " + label + " is back"
+	}
+	return w, true
 }
 
 // silentAfter is how long a machine that connected may take to answer before

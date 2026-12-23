@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/sched"
 )
 
 // dockerLess is m as a probe finds it once its Docker is down: with the
@@ -152,10 +153,12 @@ func TestAMachineThatLostDockerBeforeItsSleepIsWoken(t *testing.T) {
 }
 
 // Docker that stays away while the machine is up is gone: someone removed it,
-// or it doesn't start any more. Remembered for good, it had Takt wake the
+// or it doesn't start any more. Counted on for good, it had Takt wake the
 // machine for a container job, find no Docker, let it sleep and wake it
 // again, without an end and without saying why. The time counts across
-// sleeps, since a machine may be set to sleep before it is up.
+// sleeps, since a machine may be set to sleep before it is up. Once an hour
+// Takt looks again: the job would wait for good for a Docker that was only
+// slow to start.
 func TestAMachineWhoseDockerStaysAwayIsNotWokenAgain(t *testing.T) {
 	c, woke := goingDown(t, "windows", false)
 	sleep := func(m *model.Machine) {
@@ -163,7 +166,8 @@ func TestAMachineWhoseDockerStaysAwayIsNotWokenAgain(t *testing.T) {
 	}
 	remembered := func() bool {
 		m, _, _ := c.store.GetMachine("win-pc")
-		return m.WithDocker != nil
+		gone, _ := m.DockerGone(time.Now())
+		return m.WithDocker != nil && !gone
 	}
 	upFor := func(ago time.Duration) { // a probe that long after the last one
 		change(t, c, "win-pc", func(m *model.Machine) {
@@ -192,9 +196,119 @@ func TestAMachineWhoseDockerStaysAwayIsNotWokenAgain(t *testing.T) {
 	if n := got(woke); n != "" {
 		t.Fatalf("woke %q, which has no Docker", n)
 	}
-	if why := statusWait(t, c, waiting.ID); strings.Contains(why, "waking") || !strings.Contains(why, "laptop") {
-		t.Fatalf("the job says %q", why)
+	m, _, _ := c.store.GetMachine("win-pc")
+	last, next := m.LastProbeAt.Local().Format("15:04"), sched.SinceClock(m.LastProbeAt.Add(time.Hour), time.Now())
+	if why, want := statusWait(t, c, waiting.ID), "waits for win-pc, which had no Docker when it was last up ("+last+"): start Docker there, or run the job again with --machine laptop. Takt wakes win-pc at "+next+" to look again"; why != want {
+		t.Fatalf("the job says %q, want %q", why, want)
 	}
+	anHourOn := func() { change(t, c, "win-pc", func(m *model.Machine) { m.LastProbeAt = time.Now().Add(-time.Hour) }) }
+	anHourOn()
+	c.scheduleTick()
+	if n := got(woke); n != "win-pc" {
+		t.Fatalf("an hour later it woke %q", n)
+	}
+	upFor(time.Hour) // still without
+	change(t, c, "win-pc", sleep)
+	c.mu.Lock()
+	c.wokeAt = nil // or it would be too soon for another packet anyway
+	c.mu.Unlock()
+	c.scheduleTick()
+	if n := got(woke); n != "" {
+		t.Fatalf("woke %q again at once", n)
+	}
+}
+
+// goneOn has win-pc's Docker stay away for so long that Takt doesn't count on
+// it any more.
+func goneOn(t *testing.T, c *Coordinator) {
+	t.Helper()
+	change(t, c, "win-pc", func(m *model.Machine) {
+		m.WithDocker.OnlineFor, m.LastProbeAt = model.DockerGoneAfter, time.Now()
+		m.LinuxVMHost = &model.HostCheck{}
+	})
+}
+
+// A PC whose Docker takes its time is no PC without one: up, it takes new
+// jobs, which say what they wait for, and it runs them once Docker is there.
+func TestAJobWaitsForADockerThatIsSlowToStart(t *testing.T) {
+	for _, os := range []string{"linux", "windows"} {
+		t.Run(os, func(t *testing.T) {
+			c, _ := goingDown(t, os, false)
+			goneOn(t, c)
+			waits := map[string]string{}
+			for _, feature := range []string{"", "postgres"} {
+				var features []string
+				needs := ""
+				if feature != "" {
+					features, needs = []string{feature}, "needs "+feature+"; "
+				}
+				waits[submitContainer(t, c, features...).ID] = needs + "waits for Docker on win-pc, which is up without it: start Docker there, or run the job again with --machine laptop"
+			}
+			c.scheduleTick()
+			for id, want := range waits {
+				if why := statusWait(t, c, id); why != want {
+					t.Errorf("it says %q, want %q", why, want)
+				}
+			}
+			if err := c.RemoveMachine("laptop"); err != nil {
+				t.Fatal(err)
+			}
+			alone := submitContainer(t, c, "postgres")
+			if why := statusWait(t, c, alone.ID); why != "needs postgres; waits for Docker on win-pc, which is up without it: start Docker there" {
+				t.Errorf("with no other machine it says %q", why)
+			}
+
+			m, _, _ := c.store.GetMachine("win-pc")
+			back := m.LastWithDocker()
+			c.probeFn = func(context.Context, model.Machine) (model.Machine, error) { return back, nil }
+			if err := c.probeRemote(m, false); err != nil {
+				t.Fatal(err)
+			}
+			c.scheduleTick()
+			waitFor(t, "the start on win-pc", 10*time.Second, func() bool {
+				j, _, _ := c.store.GetJob(alone.ID)
+				return j.LinkWait == "win-pc" // no worker is linked here
+			})
+		})
+	}
+}
+
+// A job with secrets fails at once when no machine they were sealed for can
+// ever run it. One whose Docker isn't up yet can.
+func TestAJobWithSecretsOutlivesADockerThatIsDown(t *testing.T) {
+	c, _ := goingDown(t, "windows", false)
+	goneOn(t, c)
+	j, err := c.Submit(model.Job{Command: "true", Detached: true, SnapshotRef: "refs/takt/snap-1", WorkDir: "/w",
+		Container: &model.Container{Image: "debian"}, Needs: model.Needs{Cores: 2, MemMB: 2048, Features: []string{"postgres"}},
+		SecretNames: []string{"TOKEN"}, SealedSecrets: map[string]string{"win-pc": "a box"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.scheduleTick()
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateQueued {
+		t.Fatalf("%s: %s", got.State, got.Reason)
+	}
+}
+
+// Away for good after it was up without Docker, the PC is stood in for an
+// hour later: nobody could wake it to look again.
+func TestAMachineThatIsAwayWithoutDockerIsStoodInForLater(t *testing.T) {
+	c, _ := goingDown(t, "windows", false)
+	goneOn(t, c)
+	change(t, c, "win-pc", func(m *model.Machine) { m.Online, m.OfflineSince = false, time.Now().Add(-10*time.Minute) })
+	job := submitContainer(t, c)
+	c.scheduleTick()
+	m, _, _ := c.store.GetMachine("win-pc")
+	at := sched.SinceClock(m.LastProbeAt.Add(time.Hour), time.Now())
+	if why := statusWait(t, c, job.ID); !strings.HasSuffix(why, "--machine laptop. laptop, the fallback machine, takes it at "+at+" unless win-pc is back") {
+		t.Fatalf("it says %q", why)
+	}
+	change(t, c, "win-pc", func(m *model.Machine) { m.LastProbeAt = time.Now().Add(-time.Hour) })
+	c.scheduleTick()
+	waitFor(t, "the start on the laptop", 10*time.Second, func() bool {
+		j, _, _ := c.store.GetJob(job.ID)
+		return j.LinkWait == "laptop"
+	})
 }
 
 // Docker back forgets what it was like without, and a Linux VM that someone

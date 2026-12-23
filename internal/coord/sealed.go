@@ -89,7 +89,7 @@ func unsealedWhy(machines []model.Machine, j model.Job, kept bool) string {
 		return fmt.Sprintf("secret %s missing after coordinator restart; resubmit", strings.Join(j.SecretNames, ", "))
 	}
 	var holders, others []model.Machine
-	for _, m := range machines {
+	for _, m := range onceDockerIsBack(machines, j) {
 		switch {
 		case m.EphemeralJob != "":
 		case slices.Contains(j.SealedFor, m.Name):

@@ -11,6 +11,12 @@ import (
 // the machine for container jobs again and again, for nothing.
 const DockerGoneAfter = 5 * time.Minute
 
+// DockerRetryAfter is how long after a machine was last up without its
+// Docker Takt counts on it there once more: a PC's own WSL distro may take
+// longer than DockerGoneAfter to come up, and nothing else would wake the
+// PC again for the container job that waits for it.
+const DockerRetryAfter = time.Hour
+
 // dockerGoneStep is the most that one probe adds to that time: whether the
 // machine was up all the while since the last one, nobody knows.
 const dockerGoneStep = time.Minute
@@ -48,12 +54,20 @@ func (m *Machine) KeepWithDocker(cur Machine, now time.Time) {
 	case cur.WithDocker != nil:
 		w := *cur.WithDocker
 		if cur.Online && !cur.Asleep() {
-			w.OnlineFor += min(max(0, now.Sub(cur.LastProbeAt)), dockerGoneStep)
+			w.OnlineFor = min(DockerGoneAfter, w.OnlineFor+min(max(0, now.Sub(cur.LastProbeAt)), dockerGoneStep))
 		}
-		if w.OnlineFor < DockerGoneAfter {
-			m.WithDocker = &w
-		}
+		m.WithDocker = &w
 	}
+}
+
+// DockerGone says whether m had its Docker once and Takt doesn't count on it
+// there now, and from when on it does again.
+func (m Machine) DockerGone(now time.Time) (gone bool, until time.Time) {
+	if m.Docker != nil || m.WithDocker == nil || m.WithDocker.OnlineFor < DockerGoneAfter {
+		return false, time.Time{}
+	}
+	until = m.LastProbeAt.Add(DockerRetryAfter)
+	return now.Before(until), until
 }
 
 // LastWithDocker is m as it was when it last had Docker, or m itself when it

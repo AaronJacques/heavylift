@@ -33,7 +33,7 @@ func refuseFallback(machines []model.Machine, j model.Job) string {
 		default:
 			runs := len(m.Features) == 0 // not probed yet: it may run anything
 			if !runs {
-				available, route := machineRoute(m.LastWithDocker(), j) // its Docker may only be down
+				available, route := machineRoute(m.LastWithDocker(), j) // its Docker may be back
 				runs = available != nil || route != nil
 			}
 			if runs && !m.Fallback {

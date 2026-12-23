@@ -704,18 +704,37 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 
 // fleet is the machines as jobs are placed on them: as stored, with
 // whether each one's link is up now. One that doesn't answer, asleep or
-// away, shows what it could do when it last had Docker: that says whether a
-// job is worth waking it for, or may go to a fallback machine meanwhile.
+// away, shows what it could do when it last had Docker, unless that is gone:
+// that says whether a job is worth waking it for, or may go to a fallback
+// machine meanwhile.
 func (c *Coordinator) fleet() ([]model.Machine, error) {
 	ms, err := c.store.ListMachines()
+	now := time.Now()
 	for i := range ms {
-		if ms[i].WithDocker != nil && (!ms[i].Online || ms[i].Asleep()) {
+		if gone, _ := ms[i].DockerGone(now); !gone && ms[i].WithDocker != nil && (!ms[i].Online || ms[i].Asleep()) {
 			ms[i] = ms[i].LastWithDocker()
 			maskCapabilities(&ms[i]) // its settings may have changed since
 		}
 		ms[i].Linked = c.hub.Connected(ms[i].Name)
 	}
 	return ms, err
+}
+
+// onceDockerIsBack is machines with the Docker each one last had, for
+// whether j can ever run: one whose Docker is down, or slow to start, isn't
+// one that never had it. A --here job hears what its own machine lacks now.
+func onceDockerIsBack(machines []model.Machine, j model.Job) []model.Machine {
+	if j.Here {
+		return machines
+	}
+	out := slices.Clone(machines)
+	for i := range out {
+		if out[i].WithDocker != nil {
+			out[i] = out[i].LastWithDocker()
+			maskCapabilities(&out[i])
+		}
+	}
+	return out
 }
 
 // markOffline records that a machine's link is down. Its jobs keep running
@@ -833,7 +852,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 		// requested capabilities so an impossible job doesn't wait forever.
 		probe.Needs.Features = askedFeatures(j.Needs.Features)
 	}
-	if why := RefuseImpossible(machines, probe); why != "" {
+	if why := RefuseImpossible(onceDockerIsBack(machines, j), probe); why != "" {
 		if localOnly {
 			return j, fmt.Errorf("%s isn't trusted, so only that machine can run this job: %s", j.Submitter, why)
 		}
