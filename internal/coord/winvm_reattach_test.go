@@ -158,3 +158,68 @@ func TestWindowsVMWorkerThatDoesNotReturnIsLost(t *testing.T) {
 		t.Fatal("the lost VM's worker is still a machine")
 	}
 }
+
+// linkJobVM has the worker of j's Windows VM dial in, with calls.
+func linkJobVM(t *testing.T, c *Coordinator, tok string, j model.Job, calls map[string]link.Command) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	name := winVMMachine(j)
+	cfg := link.WorkerConfig{URL: "https://127.0.0.1:" + serveLink(t, c), Token: tok, Pin: c.linkPin, Name: name}
+	go func() {
+		_ = link.Serve(ctx, cfg, link.Hello{Machine: name, OS: "windows", Arch: "amd64", Version: "test"}, link.Handler(calls), func(string, ...any) {})
+	}()
+}
+
+// A job in a Windows VM whose time limit passed while the coordinator was
+// away isn't timed out before its VM's worker said how it ended.
+func TestALimitThatPassedUnseenAsksTheWindowsVMFirst(t *testing.T) {
+	c, tok, j := restartWithVMJob(t, true)
+	var stops vmStops
+	c.stopWinVMFn = stops.stop
+	j.TimeoutSec, j.StartedAt = 60, time.Now().Add(-time.Hour)
+	if err := c.store.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	c.reattachRunningJobs("")
+	c.scheduleTick()
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateRunning {
+		t.Fatalf("before its VM is back the job is %s: %s", got.State, got.Reason)
+	}
+	linkJobVM(t, c, tok, j, map[string]link.Command{
+		"attach": func(context.Context, []string, io.Reader, io.Writer) (any, error) {
+			return worker.ExecResult{PeakMemMB: 300}, nil
+		},
+	})
+	if got := waitJob(t, c, j.ID, func(j model.Job) bool { return j.State.Terminal() }); got.State != model.StateDone || got.PeakMemMB != 300 {
+		t.Fatalf("job %+v", got)
+	}
+}
+
+// Once its command has ended, a job in a Windows VM waits for its artifacts
+// as long as any other, not only as long as for a run to be found again.
+func TestAWindowsVMsArtifactsAreWaitedFor(t *testing.T) {
+	setFor(t, &LinkReattachWait, 200*time.Millisecond)
+	c, tok, j := restartWithVMJob(t, true)
+	var stops vmStops
+	c.stopWinVMFn = stops.stop
+	j.Artifacts, j.WorkDir, j.Submitter = []string{"out.txt"}, t.TempDir(), "laptop"
+	j.CommandEndedAt, j.Result = time.Now(), &model.RunResult{PeakMemMB: 300}
+	if err := c.store.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	c.reattachRunningJobs("")
+	time.Sleep(1500 * time.Millisecond) // longer than a run is waited for
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateRunning {
+		t.Fatalf("without its artifacts the job is %s: %s", got.State, got.ArtifactsMissing)
+	}
+	linkJobVM(t, c, tok, j, map[string]link.Command{
+		"collect-artifacts": func(_ context.Context, _ []string, _ io.Reader, out io.Writer) (any, error) {
+			_, err := out.Write(artifactsTar(t, map[string]string{"out.txt": "x"}))
+			return nil, err
+		},
+	})
+	if got := waitJob(t, c, j.ID, func(j model.Job) bool { return j.State.Terminal() }); got.State != model.StateDone || got.ArtifactsMissing != "" {
+		t.Fatalf("job %+v", got)
+	}
+}
