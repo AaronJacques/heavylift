@@ -17,8 +17,9 @@ import (
 // an older branch would still send.
 type Lists struct {
 	Used map[string]bool // the patterns that name a file of any repository taken (gitship.PatternKey)
-	// Warnings are the lists elsewhere that nobody can read, a sentence each.
-	// They stop nothing: the others hold, and most often there are none.
+	// Warnings are the lists elsewhere that nobody can read, a sentence each:
+	// they stop nothing, as the others hold, and most often there are none.
+	// So is an exclude that has nothing left to take back.
 	Warnings []string
 	taken    []level
 	others   map[string][]otherList // by repository
@@ -69,9 +70,7 @@ func (s *Lists) Take(root string) (gitship.Excludes, gitship.Snapshot, error) {
 func (s *Lists) covered(l []level, ex gitship.Excludes, snap gitship.Snapshot) (sent []string, err error) {
 	others := s.elsewhere(l)
 	for _, l := range l {
-		if err := s.onlyBack(l); err != nil {
-			return nil, err
-		}
+		s.onlyBack(l)
 	}
 	root, sha := l[0].root, snap.SHA
 	if len(others) == 0 && len(s.others[root]) == 0 {
@@ -175,19 +174,28 @@ func (s *Lists) warn(w string) {
 	}
 }
 
-// onlyBack refuses a list with nothing but entries that take files back,
-// unless each has something to take back: it ends a list that a branch
-// nobody can change still has. A shallow clone may lack that branch.
-func (s *Lists) onlyBack(l level) error {
-	if len(l.patterns) == 0 || slices.ContainsFunc(l.patterns, func(p string) bool { return !strings.HasPrefix(p, "!") }) {
-		return nil
+// onlyBack warns of a list with nothing but entries that take files back
+// when some have nothing to take back. Such a list ends exclude while a
+// branch that nobody can change still has it; once this clone lacks that
+// branch, the list can go. A shallow clone may just never have had it.
+func (s *Lists) onlyBack(l level) {
+	if !takesBackOnly(l.patterns) || gitship.Shallow(l.root) {
+		return
 	}
-	for _, p := range l.patterns {
-		if !s.listed(l.root, p[1:]) && !gitship.Shallow(l.root) {
-			return fmt.Errorf("%s: exclude: only takes files back with !, and no other branch or worktree lists %q, so nothing would stay on this machine; name what does (for a name that starts with !, write ? in its place)", l.file(), p[1:])
-		}
+	idle := slices.DeleteFunc(slices.Clone(l.patterns), func(p string) bool { return s.listed(l.root, p[1:]) })
+	const name = " (to keep a file whose name starts with !, write ? in place of the !)"
+	switch len(idle) {
+	case 0:
+	case len(l.patterns):
+		s.warn(fmt.Sprintf("%s: exclude only takes files back with !, and no other branch or worktree of this clone lists them, so nothing stays on this machine: remove exclude from it%s", l.file(), name))
+	default:
+		s.warn(fmt.Sprintf("%s: exclude takes back %q, which no other branch or worktree of this clone lists: remove that%s", l.file(), idle, name))
 	}
-	return nil
+}
+
+// takesBackOnly says whether list has entries, each with !.
+func takesBackOnly(list []string) bool {
+	return len(list) > 0 && !slices.ContainsFunc(list, func(p string) bool { return !strings.HasPrefix(p, "!") })
 }
 
 // listed says whether another state of the repository at root has pattern p.
@@ -363,7 +371,7 @@ func (s *Lists) Check() error {
 		for _, p := range l.patterns {
 			used := s.Used[gitship.ExcludeRule{File: l.file()}.PatternKey(p)]
 			name, back := strings.CutPrefix(p, "!")
-			if !used && strings.ContainsFunc(strings.TrimSpace(name), separates) && !(back && s.listed(l.root, name)) {
+			if !used && strings.ContainsFunc(strings.TrimSpace(name), separates) && !(back && (s.listed(l.root, name) || takesBackOnly(l.patterns))) {
 				joined = append(joined, p)
 			}
 			if !back {

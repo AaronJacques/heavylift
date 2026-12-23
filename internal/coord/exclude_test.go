@@ -383,7 +383,6 @@ func TestNothingIsSentWhenExcludeCannotBeApplied(t *testing.T) {
 		"commas, no space":              {"takt.yml": "exclude: [Dockerfile2, 'prod.json,sub/']\n"},
 		"a comma beside a match":        {"takt.yml": "exclude: [prod.json, 'sub/, x']\n"},
 		"folded":                        {"takt.yml": "exclude: >\n  prod.json\n  sub/\n"},
-		"only !":                        {"takt.yml": "exclude: ['!prod.json']\n"},
 		"no match at all":               {"takt.yml": "exclude: [prdo.json, '*.p12']\n"},
 		"no match, several in one":      {"takt.yml": "exclude: 'sub/*.p12, prod.json'\n", ".gitignore": "sub/*.p12*\n"},
 		"no match, one known":           {"takt.yml": "exclude: [.env, prdo.json]\n", ".gitignore": ".env\n", ".env": "x\n"},

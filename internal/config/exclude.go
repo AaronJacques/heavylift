@@ -46,7 +46,7 @@ func (p *ymlParser) exclude(n *yaml.Node) ([]string, error) {
 			return nil, p.errf(n, key, "%s: give a path from the repository's top, as config/prod.json; another repository needs its own takt.yml", s)
 		}
 	}
-	return l, nil // of ! entries only: Lists.Take knows whether they take something back
+	return l, nil // of ! entries only: Lists.Take knows whether they still take something back
 }
 
 // quoted is entry s of n with the spaces around it, if they were written in

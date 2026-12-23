@@ -105,7 +105,7 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 	t.Run("only !, and one takes nothing back", func(t *testing.T) {
 		_, old, state := cloneWithAnOldBranch(t)
 		write(t, old, map[string]string{"takt.yml": "exclude: ['!prod.json', '!keys']\n"})
-		refused(t, old, state, nil, "only takes files back with !", `"keys"`)
+		refused(t, old, state, nil, "keys/live.pem", `exclude "keys/" in`, `write "!keys/" as the first entry`)
 	})
 	t.Run("only !, and not all of the other list", func(t *testing.T) {
 		_, old, state := cloneWithAnOldBranch(t)
@@ -436,6 +436,58 @@ func TestAListElsewhereThatStopsNothing(t *testing.T) {
 		}
 		if !gitship.Filtered(j.RepoID) {
 			t.Errorf("with its history, to %s", j.RepoID)
+		}
+	})
+	// The branch with the list is gone, for good or from this clone only.
+	// The job goes, as every file is meant to, and without the history.
+	idle := func(t *testing.T, dir, state string, say ...string) {
+		t.Helper()
+		ctx, notes := WithNotes(context.Background())
+		j := model.Job{ID: "j", Command: "true", WorkDir: dir}
+		if _, err := ShipProject(ctx, NewClient(state), nil, &j); err != nil {
+			t.Fatal(err)
+		}
+		if !gitship.Filtered(j.RepoID) || j.Excluded != 0 || len(j.ExcludeBack) > 0 {
+			t.Errorf("%d files stayed, %q taken back, sent to %s", j.Excluded, j.ExcludeBack, j.RepoID)
+		}
+		pre, err := PreviewExclude(dir, nil, nil)
+		if err != nil {
+			t.Errorf("takt doctor: %v", err)
+		}
+		for where, said := range map[string]string{"takt run": strings.Join(notes.Lines(), "\n"), "takt doctor": strings.Join(pre.Unread, "\n")} {
+			for _, s := range say {
+				if !strings.Contains(said, s) {
+					t.Errorf("%s: %q isn't in: %s", where, s, said)
+				}
+			}
+		}
+	}
+	t.Run("ended, and the branch with the list was deleted", func(t *testing.T) {
+		main, old, state := cloneWithAnOldBranch(t)
+		write(t, old, map[string]string{"takt.yml": "exclude: ['!prod.json', '!keys/', '!Client Data/']\n"})
+		gitIn(t, main, "checkout", "-q", "--detach", "HEAD~1")
+		gitIn(t, main, "branch", "-qD", "main")
+		idle(t, old, state, "nothing stays on this machine: remove exclude from it", filepath.Join(old, "takt.yml"))
+	})
+	t.Run("ended, in a clone of one branch", func(t *testing.T) {
+		_, old, state := cloneWithAnOldBranch(t)
+		write(t, old, map[string]string{"takt.yml": "exclude: ['!prod.json', '!keys/']\n"})
+		gitIn(t, old, "add", "-A")
+		gitIn(t, old, "commit", "-qm", "ended")
+		clone := filepath.Join(filepath.Dir(old), "clone")
+		gitIn(t, old, "clone", "-q", "--single-branch", "-b", "old", "file://"+filepath.ToSlash(old), clone)
+		idle(t, clone, state, "remove exclude from it")
+	})
+	t.Run("ended, and one entry has nothing left to take back", func(t *testing.T) {
+		_, old, state := cloneWithAnOldBranch(t)
+		write(t, old, map[string]string{"takt.yml": "exclude: ['!prod.json', '!keys/', '!old.json']\n"})
+		ctx, notes := WithNotes(context.Background())
+		j := model.Job{ID: "j", Command: "true", WorkDir: old}
+		if _, err := ShipProject(ctx, NewClient(state), nil, &j); err != nil {
+			t.Fatal(err)
+		}
+		if said := strings.Join(notes.Lines(), "\n"); !strings.Contains(said, `takes back ["!old.json"], which no other`) || len(j.ExcludeBack) != 2 {
+			t.Errorf("taken back %q: %s", j.ExcludeBack, said)
 		}
 	})
 	t.Run("the list says the same, ! included", func(t *testing.T) {
