@@ -3,7 +3,9 @@
 package worker
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -74,13 +76,8 @@ func TestGPUMemoryReadingsAndPeaks(t *testing.T) {
 		calls++
 		return []gpuApp{{20, mem}}, ok
 	}
-	reset := func() {
-		gpuMemLast.Lock()
-		gpuMemLast.at, gpuMemLast.byJob, gpuMemLast.ok, gpuMemLast.peaks = time.Time{}, nil, false, nil
-		gpuMemLast.Unlock()
-	}
-	reset()
-	t.Cleanup(func() { nvidiaGPUApps = was; reset() })
+	resetGPUMem(t)
+	t.Cleanup(func() { nvidiaGPUApps = was })
 
 	now := time.Now()
 	if by, measured := jobsGPUMemAt(now, root); !measured || by["peaky"] != 3000 {
@@ -138,5 +135,191 @@ func TestWindowsCardsAreMeasuredByNVIDIASMI(t *testing.T) {
 		if got := nvidiaMemKnown(c.gpus); got != c.want {
 			t.Errorf("%s: measured %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// resetGPUMem drops what earlier readings left, before and after a test.
+func resetGPUMem(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		gpuMemLast.Lock()
+		defer gpuMemLast.Unlock()
+		gpuMemLast.at, gpuMemLast.byJob, gpuMemLast.ok, gpuMemLast.peaks = time.Time{}, nil, false, nil
+		gpuMemLast.lone = loneGPUJob{}
+	}
+	reset()
+	t.Cleanup(reset)
+}
+
+// loneReadings takes the readings a Windows worker takes, gpuAppsEvery
+// apart: the cards' memory in use, with these GPU jobs' attempts running.
+func loneReadings(t *testing.T) func(usedMB int, attempts ...string) map[string]int {
+	resetGPUMem(t)
+	now := time.Now()
+	return func(usedMB int, attempts ...string) map[string]int {
+		t.Helper()
+		now = now.Add(gpuAppsEvery)
+		by, measured := loneGPUJobMemAt(now, usedMB, func() (map[string]string, bool) {
+			jobs := map[string]string{}
+			for _, a := range attempts {
+				jobs[a] = a[:len(a)-len("-r0")]
+			}
+			return jobs, true
+		})
+		if !measured {
+			t.Fatal("the card isn't measured")
+		}
+		return by
+	}
+}
+
+// Windows' driver doesn't say what a process holds. A GPU job alone on the
+// machine from its start holds what the cards have in use more than right
+// before it.
+func TestALoneGPUJobsMemoryIsTheCardsRise(t *testing.T) {
+	read := loneReadings(t)
+	read(700)
+	read(900)
+	if by := read(900, "train-r0"); len(by) != 0 {
+		t.Fatalf("before it took any: %v", by)
+	}
+	if by := read(4900, "train-r0"); by["train"] != 4000 {
+		t.Fatalf("4900 MB in use after 900: %v, want 4000", by)
+	}
+	if by := read(2900, "train-r0"); by["train"] != 2000 {
+		t.Fatalf("it gave some back: %v, want 2000", by)
+	}
+	// The card can end up with less in use than before: no job holds less
+	// than nothing.
+	if by := read(500, "train-r0"); by["train"] != 0 {
+		t.Fatalf("less in use than before it: %v", by)
+	}
+	read(900)
+	if p := gpuPeakMB("train"); p != 4000 {
+		t.Fatalf("peak %d for its result, want 4000", p)
+	}
+}
+
+// With a second GPU job the rise is both jobs': neither has a reading or a
+// peak then, nor the one that stays.
+func TestTwoGPUJobsAreNotToldApart(t *testing.T) {
+	read := loneReadings(t)
+	read(900)
+	read(900)
+	read(4900, "first-r0")
+	if by := read(7900, "first-r0", "second-r0"); len(by) != 0 {
+		t.Fatalf("two jobs: %v", by)
+	}
+	if by := read(6900, "second-r0"); len(by) != 0 {
+		t.Fatalf("the one that stayed: %v", by)
+	}
+	for _, id := range []string{"first", "second"} {
+		if p := gpuPeakMB(id); p != 0 {
+			t.Errorf("peak %d for %s, want none", p, id)
+		}
+	}
+	// A job that ended before the second one started keeps its peak.
+	read(900)
+	read(900)
+	read(3900, "early-r0")
+	read(900)
+	read(900)
+	read(2900, "a-r0", "b-r0")
+	if p := gpuPeakMB("early"); p != 3000 {
+		t.Fatalf("peak %d for a job that had ended, want 3000", p)
+	}
+}
+
+// A worker that restarted finds the job already on the card: there is
+// nothing to compare with, so it says nothing.
+func TestAJobSeenOnlyAfterAWorkerRestartIsNotMeasured(t *testing.T) {
+	read := loneReadings(t)
+	for _, used := range []int{4900, 5900} {
+		if by := read(used, "train-r0"); len(by) != 0 {
+			t.Fatalf("%d MB in use, none known before it: %v", used, by)
+		}
+	}
+	if p := gpuPeakMB("train"); p != 0 {
+		t.Fatalf("peak %d, want none", p)
+	}
+	// Once it is gone, the next one is measured.
+	read(900)
+	read(900)
+	if by := read(2900, "next-r0"); by["next"] != 2000 {
+		t.Fatalf("the next job: %v, want 2000", by)
+	}
+}
+
+// A job that starts right behind another has no reading to compare with:
+// the card may still hold the other's memory, and the job would look small.
+func TestAJobRightBehindAnotherIsNotMeasured(t *testing.T) {
+	for _, between := range [][]int{nil, {4900}} {
+		read := loneReadings(t)
+		read(900)
+		read(900)
+		read(4900, "first-r0")
+		for _, used := range between {
+			read(used)
+		}
+		if by := read(4900, "second-r0"); len(by) != 0 {
+			t.Errorf("readings %v between: %v", between, by)
+		}
+		if by := read(6900, "second-r0"); len(by) != 0 {
+			t.Errorf("readings %v between, later: %v", between, by)
+		}
+	}
+}
+
+// A reading from long before the job, when probes stopped for a while (the
+// machine slept), says nothing about the card when it started.
+func TestAnOldIdleReadingIsNotCompared(t *testing.T) {
+	resetGPUMem(t)
+	now := time.Now()
+	none := func() (map[string]string, bool) { return nil, true }
+	job := func() (map[string]string, bool) { return map[string]string{"train-r0": "train"}, true }
+	loneGPUJobMemAt(now, 900, none)
+	loneGPUJobMemAt(now.Add(gpuAppsEvery), 900, none)
+	if by, _ := loneGPUJobMemAt(now.Add(time.Hour), 4900, job); len(by) != 0 {
+		t.Fatalf("compared with an hour ago: %v", by)
+	}
+	// Jobs that can't be listed: nothing is known about who holds what.
+	resetGPUMem(t)
+	loneGPUJobMemAt(now, 900, none)
+	loneGPUJobMemAt(now.Add(gpuAppsEvery), 900, none)
+	loneGPUJobMemAt(now.Add(2*gpuAppsEvery), 4900, func() (map[string]string, bool) { return nil, false })
+	if by, measured := loneGPUJobMemAt(now.Add(3*gpuAppsEvery), 4900, job); len(by) != 0 || !measured {
+		t.Fatalf("after a listing that failed: %v (card measured %v)", by, measured)
+	}
+}
+
+// The GPU jobs running here are the attempts that asked for a GPU, in a
+// container or not, and whose runner lives.
+func TestGPUJobsRunning(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	attempt := func(req ExecRequest, pid int, done bool) {
+		dir := JobRuntimeDir(req.JobID, req.Attempt)
+		must(t, os.MkdirAll(dir, 0o700))
+		raw, err := json.Marshal(req)
+		must(t, err)
+		must(t, os.WriteFile(filepath.Join(dir, "req.json"), raw, 0o600))
+		must(t, os.WriteFile(filepath.Join(dir, "pid"), []byte(strconv.Itoa(pid)), 0o600))
+		if done {
+			must(t, os.WriteFile(filepath.Join(dir, "result.json"), []byte("{}"), 0o600))
+		}
+	}
+	gone := exec.Command("true")
+	must(t, gone.Run())
+	me := os.Getpid()
+	attempt(ExecRequest{JobID: "native", Attempt: 1, Features: []string{"windows", "cuda"}}, me, false)
+	attempt(ExecRequest{JobID: "container", Features: []string{"cuda"}, Container: &model.Container{Image: "x"}}, me, false)
+	attempt(ExecRequest{JobID: "devcontainer", Container: &model.Container{Image: "x", GPU: true}}, me, false)
+	attempt(ExecRequest{JobID: "only-memory", GPUMemMB: 2000}, me, false)
+	attempt(ExecRequest{JobID: "no-gpu", Features: []string{"windows"}}, me, false)
+	attempt(ExecRequest{JobID: "ended", Features: []string{"cuda"}}, me, true)
+	attempt(ExecRequest{JobID: "crashed", Features: []string{"cuda"}}, gone.Process.Pid, false)
+	got, ok := gpuJobsRunning()
+	want := map[string]string{"native-r1": "native", "container-r0": "container", "devcontainer-r0": "devcontainer", "only-memory-r0": "only-memory"}
+	if !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("running %v (ok %v), want %v", got, ok, want)
 	}
 }

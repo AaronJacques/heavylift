@@ -15,7 +15,8 @@ import (
 // coordinator starts GPU jobs by what a card really has free, and keeps
 // each job's peak to forecast its next run. On Windows only the card is
 // measured: its driver doesn't say what a process holds, and everything in
-// the WSL 2 VM looks like one process.
+// the WSL 2 VM looks like one process. What a job holds is known there
+// only while it is the one GPU job, from its start (loneGPUJob).
 
 // gpuAppsEvery is the least time between two readings of the processes'
 // GPU memory: the probe runs every second, and this needn't.
@@ -68,6 +69,7 @@ var gpuMemLast struct {
 	byJob map[string]int
 	ok    bool
 	peaks map[string]gpuPeak
+	lone  loneGPUJob
 }
 
 type gpuPeak struct {
@@ -77,16 +79,22 @@ type gpuPeak struct {
 
 // jobsGPUMemHere is the GPU memory each running job's processes hold on
 // this machine's NVIDIA cards, by job id, and whether what those cards have
-// free is measured here: on Linux with nvidia-smi, and on Windows, by the
-// cards alone, where nvidia-smi gives the memory of each (gpus, as just
-// probed). It reads at most every gpuAppsEvery, and keeps each job's peak
-// for its result.
+// free is measured here: on Linux with nvidia-smi, and on Windows where
+// nvidia-smi gives the memory of each card (gpus, as just probed). It reads
+// at most every gpuAppsEvery, and keeps each job's peak for its result.
 func jobsGPUMemHere(gpus []hostGPU) (map[string]int, bool) {
 	switch runtime.GOOS {
 	case "linux":
 		return jobsGPUMemAt(time.Now(), "/proc")
 	case "windows":
-		return nil, nvidiaMemKnown(gpus)
+		if !nvidiaMemKnown(gpus) {
+			return nil, false
+		}
+		used := 0
+		for _, g := range nvidiaCards(gpus) {
+			used += g.MemUsedMB
+		}
+		return loneGPUJobMemAt(time.Now(), used, gpuJobsRunning)
 	}
 	return nil, false
 }
@@ -108,16 +116,24 @@ func nvidiaMemKnown(gpus []hostGPU) bool {
 }
 
 func jobsGPUMemAt(now time.Time, procRoot string) (map[string]int, bool) {
+	return readGPUMemAt(now, func() (map[string]int, bool) {
+		apps, ok := nvidiaGPUApps()
+		if !ok {
+			return nil, false
+		}
+		return gpuMemByJob(apps, procRoot), true
+	})
+}
+
+// readGPUMemAt answers the last reading while it is younger than
+// gpuAppsEvery, else takes one with read, which holds gpuMemLast's lock.
+func readGPUMemAt(now time.Time, read func() (map[string]int, bool)) (map[string]int, bool) {
 	gpuMemLast.Lock()
 	defer gpuMemLast.Unlock()
 	if !gpuMemLast.at.IsZero() && now.Sub(gpuMemLast.at) < gpuAppsEvery {
 		return gpuMemLast.byJob, gpuMemLast.ok
 	}
-	apps, ok := nvidiaGPUApps()
-	var byJob map[string]int
-	if ok {
-		byJob = gpuMemByJob(apps, procRoot)
-	}
+	byJob, ok := read()
 	gpuMemLast.at, gpuMemLast.byJob, gpuMemLast.ok = now, byJob, ok
 	if gpuMemLast.peaks == nil {
 		gpuMemLast.peaks = map[string]gpuPeak{}
@@ -131,6 +147,84 @@ func jobsGPUMemAt(now time.Time, procRoot string) (map[string]int, bool) {
 		}
 	}
 	return byJob, ok
+}
+
+// gpuIdleFor is how long a reading of the cards without a GPU job says
+// what they hold before one starts.
+const gpuIdleFor = 30 * time.Second
+
+// loneGPUJob is what tells a GPU job's memory from the card alone: what
+// was in use right before it started, while no other GPU job runs.
+type loneGPUJob struct {
+	quiet   bool      // the last reading had no GPU job
+	idleMB  int       // in use at the last reading without one
+	idleAt  time.Time // when that was; zero: not known
+	attempt string    // the job that has been alone since it started
+	baseMB  int       // in use before it
+}
+
+// loneGPUJobMemAt is what the one GPU job running here holds, by job id:
+// what the cards have in use now (usedMB) less what they had right before
+// it. running lists the GPU jobs' ids by attempt. With two of them neither
+// is known, nor is one that this worker didn't see start.
+func loneGPUJobMemAt(now time.Time, usedMB int, running func() (map[string]string, bool)) (map[string]int, bool) {
+	return readGPUMemAt(now, func() (map[string]int, bool) {
+		jobs, ok := running()
+		return gpuMemLast.lone.read(now, usedMB, jobs, ok), true
+	})
+}
+
+func (l *loneGPUJob) read(now time.Time, usedMB int, jobs map[string]string, listed bool) map[string]int {
+	if !listed {
+		*l = loneGPUJob{}
+		return nil
+	}
+	if len(jobs) == 0 {
+		// The first reading after a job may still have its memory in it:
+		// taken for the idle card's, the next job would look too small.
+		next := loneGPUJob{quiet: true}
+		if l.quiet {
+			next.idleMB, next.idleAt = usedMB, now
+		}
+		*l = next
+		return nil
+	}
+	if len(jobs) > 1 {
+		*l = loneGPUJob{}
+		for _, id := range jobs {
+			delete(gpuMemLast.peaks, id) // measured only in part: no peak to forecast by
+		}
+		return nil
+	}
+	for attempt, id := range jobs {
+		if attempt != l.attempt {
+			if l.idleAt.IsZero() || now.Sub(l.idleAt) > gpuIdleFor {
+				*l = loneGPUJob{}
+				return nil
+			}
+			*l = loneGPUJob{attempt: attempt, baseMB: l.idleMB}
+		}
+		if mb := usedMB - l.baseMB; mb > 0 {
+			return map[string]int{id: mb}
+		}
+	}
+	return nil
+}
+
+// gpuJobsRunning are the ids of the jobs running here that asked for a GPU
+// or for GPU memory, by attempt, Windows' own and containers alike.
+func gpuJobsRunning() (map[string]string, bool) {
+	attempts, ok := nativeAttempts(func(req ExecRequest) bool {
+		return req.GPUMemMB > 0 || asksGPU(req.Features) || req.Container != nil && req.Container.GPU
+	})
+	jobs := map[string]string{}
+	for dir, req := range attempts {
+		// A runner that crashed left no result: its job isn't running.
+		if isDetachedRunnerAlive(dir, req.JobID, req.Attempt) {
+			jobs[AttemptKey(req.JobID, req.Attempt)] = sanitizeUnit(req.JobID)
+		}
+	}
+	return jobs, ok
 }
 
 // gpuPeakMB is the most GPU memory job id's processes held in any reading

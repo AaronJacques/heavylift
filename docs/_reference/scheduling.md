@@ -119,9 +119,9 @@ The job starts when its forecast fits in the card's memory, less:
 
 A forecast is never more than the card less that headroom, so a job alone on a card starts. A job that waits says so: *4 GB of 24 GB GPU memory free, after 3 GB kept for jobs still loading, needs about 6 GB, as its past runs*. On a machine with several such cards, the one with the most room counts.
 
-On a Windows machine, Windows jobs and containers in its Linux VM share the card, and both count, as the desktop does. NVIDIA's driver doesn't say there what each process holds, so a job counts for its whole forecast in its first 10 minutes, besides what the card has in use. A job may wait a little longer than it had to, and says why.
+On a Windows machine, Windows jobs and containers in its Linux VM share the card, and both count, as the desktop does. NVIDIA's driver doesn't say there what each process holds. Takt learns what a job takes when it is the only GPU job on the machine from its start: how much more the card has in use than right before it. What another program takes meanwhile counts as the job's. A job that shares the card, starts right behind another or was running when the worker restarted has no such reading. It counts for its whole forecast in its first 10 minutes, besides what the card has in use, so another job may wait a little longer than it had to.
 
-Where each job's use is measured (Linux), a run records the most GPU memory its processes held, and its result says it: *used 3.1G of 4G reserved, 2.6G GPU memory*. Takt only decides when the job starts. It sets no limit on a job's GPU memory, so pass `--gpu-mem` for a job whose first run needs more than 4 GB.
+Where a job's use is measured, its run records the most GPU memory it held, and its result says it: *used 3.1G of 4G reserved, 2.6G GPU memory*. Takt only decides when the job starts. It sets no limit on a job's GPU memory, so pass `--gpu-mem` for a job whose first run needs more than 4 GB.
 
 On other cards (AMD, Intel) GPU memory is reserved: jobs that pass `--gpu-mem` start while their sum fits the cards' memory, and a job without it counts for none.
 

@@ -36,6 +36,9 @@ type ExecRequest struct {
 	WorkSubdir string `json:"work_subdir,omitempty"`
 	Cores      int    `json:"cores"`
 	MemMB      int    `json:"mem_mb"`
+	// GPUMemMB is the GPU memory it asked for with --gpu-mem: such a job
+	// uses the GPU even when it named no GPU capability (gpuJobsRunning).
+	GPUMemMB int `json:"gpu_mem_mb,omitempty"`
 	// MemOrigin says how the job got its cap MemMB (MemDefault, MemLearned,
 	// MemAsked; "" unknown), and MemAskedMB what it asked with --mem, so a
 	// job stuck at its cap can say why it had that cap.
@@ -117,7 +120,8 @@ type ExecResult struct {
 	// peak and averages.
 	ContainersCounted bool `json:"containers_counted,omitempty"`
 	// PeakGPUMemMB is the most GPU memory the job's processes held, where
-	// the machine measures it (jobsGPUMemHere). The worker fills it in as
+	// the machine measures it (jobsGPUMemHere; on Windows, how much more
+	// the cards had in use than before it). The worker fills it in as
 	// it answers the result, from its own readings: the runner takes none.
 	PeakGPUMemMB int `json:"peak_gpu_mem_mb,omitempty"`
 }

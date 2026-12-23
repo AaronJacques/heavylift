@@ -1142,6 +1142,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		MemMB:         capMem,
 		MemOrigin:     memOrigin,
 		MemAskedMB:    memAsked,
+		GPUMemMB:      j.Needs.GPUMemMB,
 		Features:      j.Needs.Features,
 		SidecarMemMB:  sched.SidecarCapMB(j, history, eff.SidecarMemMB, capMem),
 		Priority:      j.Priority,
