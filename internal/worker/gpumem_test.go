@@ -323,3 +323,40 @@ func TestGPUJobsRunning(t *testing.T) {
 		t.Fatalf("running %v (ok %v), want %v", got, ok, want)
 	}
 }
+
+// What a Windows machine's cards have in use is other programs' once two
+// readings in a row found no GPU job: the first may still have the last
+// job's memory in it.
+func TestWindowsCardsAreQuietWithoutAGPUJob(t *testing.T) {
+	resetGPUMem(t)
+	now := time.Now()
+	gpus := []hostGPU{{GPU: model.GPU{Vendor: "nvidia", MemMB: 11264, MemUsedMB: 900}, SMI: true, MemKnown: true}}
+	jobs, listed := map[string]string{}, true
+	read := func() model.Machine {
+		var m model.Machine
+		now = now.Add(gpuAppsEvery)
+		windowsGPUMem(&m, gpus, now, func() (map[string]string, bool) { return jobs, listed })
+		if !m.GPUMemMeasured {
+			t.Fatal("the card isn't measured")
+		}
+		return m
+	}
+	train := map[string]string{"train-r0": "train"}
+	for i, step := range []struct {
+		jobs   map[string]string
+		listed bool
+		quiet  bool
+	}{
+		{nil, true, false}, {nil, true, true}, {train, true, false}, {nil, true, false}, {nil, true, true}, {nil, false, false},
+	} {
+		jobs, listed = step.jobs, step.listed
+		if m := read(); m.GPUQuiet != step.quiet {
+			t.Errorf("reading %d: quiet %v, want %v", i, m.GPUQuiet, step.quiet)
+		}
+	}
+	var m model.Machine
+	gpus[0].MemKnown = false
+	if windowsGPUMem(&m, gpus, now, func() (map[string]string, bool) { return nil, true }); m.GPUMemMeasured || m.GPUQuiet {
+		t.Errorf("a card nvidia-smi doesn't measure: %+v", m)
+	}
+}

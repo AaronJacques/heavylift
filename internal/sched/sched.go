@@ -628,7 +628,8 @@ func Plan(snap Snapshot) []Action {
 
 	// Machines whose GPU a job ahead in the queue waits for: jobs behind it
 	// don't take GPU memory there, or small ones arriving one after the
-	// other would keep a bigger one waiting for good.
+	// other would keep a bigger one waiting for good. Not where only other
+	// programs are in its way: the jobs behind it take the room it can't use.
 	gpuHeld := map[string]bool{}
 
 	var actions []Action
@@ -681,7 +682,7 @@ func Plan(snap Snapshot) []Action {
 				noGPU := n
 				noGPU.GPUMemMB, noGPU.GPUForecastMB = 0, 0 // (its features stay: the machine must still have the card)
 				for _, m := range snap.Machines {
-					if gpuAskMB(m, n) > 0 && MachineFitsNow(m, used[m.Name], j, noGPU, now) {
+					if gpuAskMB(m, n) > 0 && !gpuHeldByOthers(m, used[m.Name]) && MachineFitsNow(m, used[m.Name], j, noGPU, now) {
 						gpuHeld[m.Name] = true
 					}
 				}

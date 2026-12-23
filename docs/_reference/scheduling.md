@@ -34,7 +34,7 @@ Takt never stops a running job to make room for a more urgent one. A higher prio
 
 Takt never keeps a machine idle for a job that can't start yet. A large job waits until enough frees up on a machine it fits, and smaller jobs behind it run meanwhile wherever they fit. When room frees up, the queue order decides who gets it, so the large job goes first if it is ahead. A large job that has to start soon should be submitted in a higher class. A job that an asleep machine could take waits for that machine's wake instead, and a request no machine could ever satisfy is clamped (below).
 
-GPU memory is the one thing a waiting job holds. Once a job has waited a minute for it, jobs behind it take none on the machines it waits for, so a stream of small GPU jobs can't keep a bigger one waiting for good. That holds for every job expected to take GPU memory there, whether or not it passed `--gpu-mem`.
+GPU memory is the one thing a waiting job holds. Once a job has waited a minute for it, jobs behind it take none on the machines it waits for, so a stream of small GPU jobs can't keep a bigger one waiting for good. That holds for every job expected to take GPU memory there, whether or not it passed `--gpu-mem`. On Windows, a job that only another program such as a game keeps waiting holds nothing: smaller GPU jobs start in the room that is left.
 
 ## Feasibility filtering
 
@@ -117,7 +117,7 @@ The job starts when its forecast fits in the card's memory, less:
 - what the jobs that started in the last 10 minutes are still expected to take (each one's forecast less what it holds so far), since a job may pull its image and load its model before it takes its memory;
 - headroom of a twentieth of the card, between 256 MB and 1 GB.
 
-A forecast is never more than the card less that headroom, so a job alone on a card starts. A job that waits says so: *4 GB of 24 GB GPU memory free, after 3 GB kept for jobs still loading, needs about 6 GB, as its past runs*. On a machine with several such cards, the one with the most room counts.
+A forecast is never more than the card less that headroom, so a job alone on a card starts. On Windows it is also cut by what the desktop holds: with no GPU job of Takt's there, up to 3 GB in use, and a third of the card at most, counts as the desktop's. The job then has less than its forecast, so close what you don't need before a run that must have the whole card. With more in use, a game or your own training is on the card. The job waits for it and says *5 GB of 11 GB GPU memory free, other programs hold 5.9 GB*. A job that waits says so: *4 GB of 24 GB GPU memory free, after 3 GB kept for jobs still loading, needs about 6 GB, as its past runs*. On a machine with several such cards, the one with the most room counts.
 
 On a Windows machine, Windows jobs and containers in its Linux VM share the card, and both count, as the desktop does. NVIDIA's driver doesn't say there what each process holds. Takt learns what a job takes when it is the only GPU job on the machine from its start: how much more the card has in use than right before it. What another program takes meanwhile counts as the job's. A job that shares the card, starts right behind another or was running when the worker restarted has no such reading. It counts for its whole forecast in its first 10 minutes, besides what the card has in use, so another job may wait a little longer than it had to.
 

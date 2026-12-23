@@ -258,6 +258,10 @@ type Machine struct {
 	// GPU job alone on the machine is).
 	GPUMemMeasured bool           `json:"gpu_mem_measured,omitempty"`
 	JobsGPUMemMB   map[string]int `json:"jobs_gpu_mem_mb,omitempty"`
+	// GPUQuiet says a Windows worker's last two readings of its cards found
+	// no GPU job of Takt's running: all they have in use is the desktop's
+	// and other programs'.
+	GPUQuiet bool `json:"gpu_quiet,omitempty"`
 	// JobsCPUCores is each running job's CPU use by id, in cores, over the
 	// last few seconds. A job that isn't in it isn't measured.
 	JobsCPUCores map[string]float64 `json:"jobs_cpu_cores,omitempty"`

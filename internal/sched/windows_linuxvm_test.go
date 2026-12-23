@@ -341,3 +341,68 @@ func TestAYoungJobWithoutItsOwnReadingCountsItsForecast(t *testing.T) {
 		}
 	}
 }
+
+// The desktop always holds some of a Windows machine's card. A job that
+// would fill the card starts beside it when nothing of Takt's runs there:
+// by its past runs, by --gpu-mem, or by the guess for a first run.
+func TestAJobAloneOnAWindowsCardStartsBesideTheDesktop(t *testing.T) {
+	now := time.Now()
+	hist := map[string]model.HistoryStats{"k": {Kind: "train", P50GPUMemMB: 9900}}
+	for _, c := range []struct {
+		name                     string
+		cardMB, desktopMB, askMB int
+		kind                     string
+	}{
+		{"its past runs filled the card", 11264, 900, 0, "train"},
+		{"--gpu-mem", 11264, 900, 10000, ""},
+		{"a first run on a 4 GB card", 4096, 600, 0, ""},
+		{"a first run on a 6 GB card", 6144, 2000, 0, ""},
+	} {
+		m := windowsGPUCard(c.desktopMB)
+		m.GPUs[0].MemMB, m.GPUQuiet = c.cardMB, true
+		j := windowsGPUJob("alone", c.askMB)
+		j.Kind = c.kind
+		snap := Snapshot{Now: now, Machines: []model.Machine{m}, Queued: []model.Job{j}, History: hist}
+		if !startedIn(snap)["alone"] {
+			t.Errorf("%s: %s", c.name, Refuse(m, Usage{}, j, EffectiveNeeds(j, hist), now).String())
+		}
+		// Only the desktop's part is left to it: not another job's.
+		beside := windowsGPUJob("beside", 1000)
+		beside.State, beside.Machine, beside.StartedAt = model.StateRunning, "win-pc", now.Add(-time.Minute)
+		snap.Running = []model.Job{beside}
+		if startedIn(snap)["alone"] {
+			t.Errorf("%s: started beside a job still loading", c.name)
+		}
+		// Nor is what is in use when it isn't known whose it is.
+		m.GPUQuiet = false
+		if startedIn(Snapshot{Now: now, Machines: []model.Machine{m}, Queued: []model.Job{j}, History: hist})["alone"] {
+			t.Errorf("%s: took what is in use for the desktop's, unknown whose it is", c.name)
+		}
+	}
+}
+
+// A game or someone's own training isn't the desktop: a job that needs the
+// card waits for it and says so, and smaller GPU jobs behind it use the
+// room that is there.
+func TestABigProgramOnAWindowsCardHoldsOnlyTheJobThatDoesntFit(t *testing.T) {
+	now := time.Now()
+	m := windowsGPUCard(6000)
+	m.GPUQuiet = true
+	big, small := windowsGPUJob("big", 9000), windowsGPUJob("small", 2000)
+	big.CreatedAt, small.CreatedAt = now.Add(-time.Hour), now.Add(-time.Minute)
+	snap := Snapshot{Now: now, Machines: []model.Machine{m}, Queued: []model.Job{big, small}}
+	if got := startedIn(snap); got["big"] || !got["small"] {
+		t.Errorf("started %v: want the small job only", got)
+	}
+	r := Refuse(m, Usage{}, big, EffectiveNeeds(big, nil), now)
+	if !r.Busy || !strings.Contains(r.State, "GPU memory free, other programs hold 5.9 GB") {
+		t.Errorf("refusal %q (busy %v)", r.String(), r.Busy)
+	}
+	// While a job of Takt's is what is in its way, the big one still holds
+	// the card, or small ones could keep it waiting for good.
+	m.GPUQuiet = false
+	snap.Machines = []model.Machine{m}
+	if got := startedIn(snap); got["small"] {
+		t.Errorf("started %v past a job that waits for Takt's own jobs", got)
+	}
+}

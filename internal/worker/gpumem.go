@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"takt.now/takt/internal/model"
 )
 
 // GPU memory by job: nvidia-smi lists what each process holds on the
@@ -77,26 +79,35 @@ type gpuPeak struct {
 	seen time.Time
 }
 
-// jobsGPUMemHere is the GPU memory each running job's processes hold on
-// this machine's NVIDIA cards, by job id, and whether what those cards have
-// free is measured here: on Linux with nvidia-smi, and on Windows where
-// nvidia-smi gives the memory of each card (gpus, as just probed). It reads
-// at most every gpuAppsEvery, and keeps each job's peak for its result.
-func jobsGPUMemHere(gpus []hostGPU) (map[string]int, bool) {
+// jobsGPUMemHere puts on m the GPU memory each running job's processes hold
+// on this machine's NVIDIA cards, by job id, and whether what those cards
+// have free is measured here: on Linux with nvidia-smi, and on Windows
+// where nvidia-smi gives the memory of each card (gpus, as just probed). It
+// reads at most every gpuAppsEvery, and keeps each job's peak for its
+// result.
+func jobsGPUMemHere(m *model.Machine, gpus []hostGPU) {
 	switch runtime.GOOS {
 	case "linux":
-		return jobsGPUMemAt(time.Now(), "/proc")
+		m.JobsGPUMemMB, m.GPUMemMeasured = jobsGPUMemAt(time.Now(), "/proc")
 	case "windows":
-		if !nvidiaMemKnown(gpus) {
-			return nil, false
-		}
-		used := 0
-		for _, g := range nvidiaCards(gpus) {
-			used += g.MemUsedMB
-		}
-		return loneGPUJobMemAt(time.Now(), used, gpuJobsRunning)
+		windowsGPUMem(m, gpus, time.Now(), gpuJobsRunning)
 	}
-	return nil, false
+}
+
+// windowsGPUMem is jobsGPUMemHere on Windows, with running as
+// gpuJobsRunning.
+func windowsGPUMem(m *model.Machine, gpus []hostGPU, now time.Time, running func() (map[string]string, bool)) {
+	if !nvidiaMemKnown(gpus) {
+		return
+	}
+	used := 0
+	for _, g := range nvidiaCards(gpus) {
+		used += g.MemUsedMB
+	}
+	m.JobsGPUMemMB, m.GPUMemMeasured = loneGPUJobMemAt(now, used, running)
+	gpuMemLast.Lock()
+	defer gpuMemLast.Unlock()
+	m.GPUQuiet = !gpuMemLast.lone.idleAt.IsZero()
 }
 
 // nvidiaMemKnown says whether nvidia-smi gives the memory of every NVIDIA

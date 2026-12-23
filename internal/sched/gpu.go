@@ -86,6 +86,24 @@ func GPUHeadroomMB(totalMB int) int {
 	return min(max(totalMB/20, 256), 1024)
 }
 
+// gpuDesktopMB is the memory of card g that Windows' desktop and what is
+// open on it are taken to hold for good, 0 while it isn't known who holds
+// what (Machine.GPUQuiet). It is at most a third of the card and 3 GB: with
+// more in use, a game or someone's own training is on it, which ends.
+func gpuDesktopMB(m model.Machine, g model.GPU) int {
+	if !m.GPUQuiet {
+		return 0
+	}
+	return min(g.MemUsedMB, g.MemMB/3, 3072)
+}
+
+// gpuHeldByOthers says whether nothing of Takt's is on m's cards, now or as
+// placed this round: a job that finds no room there waits for another
+// program, so holding the cards for it wouldn't bring it closer.
+func gpuHeldByOthers(m model.Machine, u Usage) bool {
+	return m.GPUQuiet && u.GPUCushionMB == 0
+}
+
 // asksGPUCap says whether features name a GPU capability.
 func asksGPUCap(features []string) bool {
 	return slices.ContainsFunc(features, func(f string) bool { return model.IsGPUCapability(model.GPUCapability(f)) })
@@ -211,7 +229,8 @@ func refuseGPU(m model.Machine, u Usage, n model.Needs) Refusal {
 	// The card with the most room: what it has, less what is in use on it
 	// (Takt's or not) and the headroom, less what the jobs that started a
 	// moment ago are still to take. A forecast is never more than a card
-	// can give, so a job alone on it starts.
+	// can give, less what a desktop always holds of it, so a job alone on
+	// it starts.
 	best, room := cards[0], 0
 	for i, g := range cards {
 		if r := gpuRoomMB(g, u); i == 0 || r > room {
@@ -219,13 +238,16 @@ func refuseGPU(m model.Machine, u Usage, n model.Needs) Refusal {
 		}
 	}
 	asked := need
-	need = min(need, best.MemMB-GPUHeadroomMB(best.MemMB))
+	need = min(need, best.MemMB-GPUHeadroomMB(best.MemMB)-gpuDesktopMB(m, best))
 	if room >= need {
 		return Refusal{}
 	}
 	state := fmtOf(max(room, 0), best.MemMB) + " GPU memory free"
-	if u.GPUCushionMB > 0 {
+	switch {
+	case u.GPUCushionMB > 0:
 		state += ", after " + fmtGB(u.GPUCushionMB) + " kept for jobs still loading"
+	case gpuHeldByOthers(m, u):
+		state += ", other programs hold " + fmtGB(best.MemUsedMB)
 	}
 	needs := fmtGB(asked)
 	switch {
