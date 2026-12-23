@@ -194,7 +194,9 @@ func (s *Store) RenameMachine(from, to string) error {
 		return err
 	}
 	if !ok {
-		old.Name = to
+		// Online was the old name's: nothing has answered under the new one
+		// yet, so no job starts there before its worker is known.
+		old.Name, old.Online = to, false
 		return s.UpsertMachine(old)
 	}
 	// The settings people made are the old record's; what the machine

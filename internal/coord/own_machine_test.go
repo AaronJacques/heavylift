@@ -44,3 +44,21 @@ func TestTheCoordinatorsOwnWorkerTakesOverLocal(t *testing.T) {
 		t.Fatalf("--here runs on %q", got)
 	}
 }
+
+// Between the move of "local" and its worker's first answer the machine
+// isn't up: it was online under its new name before it was marked the
+// coordinator's, and before a join with Run jobs here off had paused it.
+func TestLocalIsntOnlineUnderItsNewNameBeforeItAnswers(t *testing.T) {
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.store.UpsertMachine(model.Machine{Name: legacyLocal, Online: true, Cores: 24}); err != nil {
+		t.Fatal(err)
+	}
+	c.adoptLegacyLocal("workstation")
+	if m, ok, err := c.store.GetMachine("workstation"); !ok || err != nil || m.Online || m.Cores != 24 {
+		t.Fatalf("online %v before its worker answered, %d cores, found %v (%v)", m.Online, m.Cores, ok, err)
+	}
+}
