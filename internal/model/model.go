@@ -326,6 +326,21 @@ type DataHolding struct {
 	LastUsed time.Time `json:"last_used,omitempty"`
 }
 
+// DataFeature is what a worker offers that gives jobs their data folders.
+const DataFeature = "data-1"
+
+// DataSet is one data folder of a job, as it was when it was submitted.
+type DataSet struct {
+	Path  string `json:"path"` // from the repository's root, with /
+	ID    string `json:"id"`   // the SHA-256 of its manifest (internal/dataset)
+	Files int    `json:"files"`
+	Bytes int64  `json:"bytes"`
+	// What of it the submitter had to send, and how long that took.
+	SentFiles int     `json:"sent_files,omitempty"`
+	SentBytes int64   `json:"sent_bytes,omitempty"`
+	Seconds   float64 `json:"seconds,omitempty"`
+}
+
 // SessionPressure is an agent session stalled at its own memory cap.
 type SessionPressure struct {
 	Agent   string  `json:"agent"`             // the agent its scope is named after: claude, codex
@@ -1012,6 +1027,11 @@ type Job struct {
 	// and records it in With.
 	WithDirs []string   `json:"with_dirs,omitempty"`
 	With     []WithRepo `json:"with,omitempty"`
+	// DataDirs are the data folders its takt.yml declares for it, and Data
+	// what each held when it was submitted: it runs only where all of
+	// them are.
+	DataDirs []string  `json:"data_dirs,omitempty"`
+	Data     []DataSet `json:"data,omitempty"`
 	// RepoPath is where the job's own checkout sits under its job's root,
 	// slash-separated, when it has With repositories beside it ("app");
 	// "" when the checkout is the root itself.
@@ -1389,6 +1409,12 @@ type Upload struct {
 	// had none: git writes a bundle as it goes, so nobody knows its size
 	// before the last byte.
 	TotalBytes int64 `json:"total_bytes,omitempty"`
+	// Folder is the data folder this is, on its way to machine To, "" for a
+	// snapshot on its way to the coordinator. QuietSec is how long nothing
+	// of it has arrived, once that is a while.
+	Folder   string `json:"folder,omitempty"`
+	To       string `json:"to,omitempty"`
+	QuietSec int64  `json:"quiet_sec,omitempty"`
 	// What it waits for, as a queued job says it: the coordinator fills
 	// these in from the counts above (Progress, UploadReason).
 	WaitShort  string `json:"wait_short,omitempty"`
@@ -1396,19 +1422,24 @@ type Upload struct {
 }
 
 // Progress says how far the upload is, in as few words as a queue row has
-// room for: "upload 42%", or "upload 312 MB" without an estimate.
+// room for: "upload 42%", or "upload 312 MB" without an estimate; "data 42%"
+// for a data folder.
 func (u Upload) Progress() string {
+	what := "upload"
+	if u.Folder != "" {
+		what = "data"
+	}
 	if u.TotalBytes > 0 {
 		// An estimate can fall short: never claim an upload still running is done.
-		return fmt.Sprintf("upload %d%%", min(99, u.Bytes*100/u.TotalBytes))
+		return fmt.Sprintf("%s %d%%", what, min(99, u.Bytes*100/u.TotalBytes))
 	}
 	if u.Bytes < 1<<20 {
-		return "upload starting"
+		return what + " starting"
 	}
 	if u.Bytes < 1<<30 {
-		return fmt.Sprintf("upload %d MB", u.Bytes>>20)
+		return fmt.Sprintf("%s %d MB", what, u.Bytes>>20)
 	}
-	return fmt.Sprintf("upload %.1f GB", float64(u.Bytes)/(1<<30))
+	return fmt.Sprintf("%s %.1f GB", what, float64(u.Bytes)/(1<<30))
 }
 
 // UploadReason is why an uploading job waits, as one sentence.
@@ -1419,13 +1450,28 @@ func UploadReason(u Upload) string {
 		}
 		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
 	}
-	sent := size(u.Bytes) + " sent"
-	if u.TotalBytes > 0 {
-		sent = size(u.Bytes) + " of about " + size(max(u.Bytes, u.TotalBytes))
-	}
 	from := ""
 	if u.Submitter != "" {
 		from = " from " + u.Submitter
+	}
+	if u.Folder != "" {
+		if u.QuietSec > 0 {
+			who, back := u.Submitter, u.Submitter
+			if who == "" {
+				who, back = "the submitter", "it"
+			}
+			return fmt.Sprintf("%s went quiet %d min ago while sending %s to %s: it goes on from %s when %s is back",
+				who, max(u.QuietSec/60, 1), u.Folder, u.To, size(u.Bytes), back)
+		}
+		sent := size(u.Bytes) + " sent"
+		if u.TotalBytes > 0 {
+			sent = size(min(u.Bytes, u.TotalBytes)) + " of " + size(u.TotalBytes)
+		}
+		return "sending " + u.Folder + from + " to " + u.To + " (" + sent + "): it can start once they are there"
+	}
+	sent := size(u.Bytes) + " sent"
+	if u.TotalBytes > 0 {
+		sent = size(u.Bytes) + " of about " + size(max(u.Bytes, u.TotalBytes))
 	}
 	return "uploading its files" + from + " to the coordinator (" + sent + "): it can start once they are there"
 }

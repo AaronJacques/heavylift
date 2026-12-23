@@ -174,6 +174,16 @@ func (s *Store) patchMachine(name string, keys map[string]any) error {
 	return err
 }
 
+// SetData changes only the data sets a machine has, as SetAdmission does.
+func (s *Store) SetData(name string, data []model.DataHolding) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE machines SET data=json_set(data,'$.data',json(?)) WHERE name=?`, string(raw), name)
+	return err
+}
+
 func (s *Store) writeMachine(m model.Machine, rename, existing bool) error {
 	raw, err := json.Marshal(m)
 	if err != nil {

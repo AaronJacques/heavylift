@@ -155,6 +155,9 @@ func (c *Coordinator) sleepMachine(name string, automatic bool) error {
 	if n := c.runningOn(name); n > 0 {
 		return fmt.Errorf("%s is running %d job(s); it sleeps once they finish", name, n)
 	}
+	if c.data.receiving(name, time.Now()) {
+		return fmt.Errorf("%s is receiving data for a job; it sleeps once that is there", name)
+	}
 	if m.CommandPower {
 		if err := c.reservePower(name); err != nil {
 			return err
@@ -196,6 +199,9 @@ func (c *Coordinator) beginSleep(name string, automatic bool) error {
 	}
 	if slices.ContainsFunc(live, func(j model.Job) bool { return onMachine(j, name) }) {
 		return fmt.Errorf("%s is running jobs", name)
+	}
+	if c.data.receiving(name, time.Now()) {
+		return fmt.Errorf("%s is receiving data", name)
 	}
 	m.AsleepSince = time.Now()
 	return c.store.UpdateMachine(m)
@@ -507,6 +513,10 @@ func (c *Coordinator) powerTickForLocked(machines []model.Machine, running, unpl
 		c.wakeSince = map[string]time.Time{}
 	}
 	for _, m := range machines {
+		if c.data.receiving(m.Name, now) { // for a job that isn't submitted yet
+			busy[m.Name] = true
+			c.lastBusy[m.Name] = now
+		}
 		if _, ok := c.lastBusy[m.Name]; !ok {
 			c.lastBusy[m.Name] = now // idle time counts from when the coordinator first saw it
 		}

@@ -217,6 +217,18 @@ func InWindowsVM(m model.Machine, j model.Job) bool {
 	return m.HasFeature("windows-vm") && wantsWindowsVM(j)
 }
 
+// DataSide is where on m job j finds its data folders: in Takt's WSL distro
+// for a container on a Windows machine, else on the machine's own disk.
+func DataSide(m model.Machine, j model.Job) string {
+	if NativeWindows(m) && j.Container != nil {
+		return model.DataInVM
+	}
+	return model.DataOnHost
+}
+
+// NoDataInWindowsVMs is why a job with data folders runs in no Windows VM.
+const NoDataInWindowsVMs = "data folders don't reach Windows VMs yet"
+
 const wslGivesContainers = "its Linux VM (WSL 2) gives containers "
 
 // WSLNoGPUYet starts the refusal of a Windows machine that hasn't finished

@@ -67,8 +67,14 @@ func (r remote) StopJob(ctx context.Context, jobID string) error {
 	return r.hub.Call(ctx, r.name, []string{"stop", jobID}, nil, nil, nil)
 }
 
-func (r remote) ReapJobs(ctx context.Context, keep []string, grace time.Duration, owner string) (worker.ReapResult, error) {
-	body, _ := json.Marshal(worker.ReapRequest{Keep: keep, GraceSec: int(grace.Seconds()), Owner: owner})
+// ReapJobs stops the job attempts that aren't in keep, and names the data
+// sets jobs need, as <side>/<id>: data is never nil, which would say this
+// coordinator is too old to know (worker.ReapRequest).
+func (r remote) ReapJobs(ctx context.Context, keep, data []string, grace time.Duration, owner string) (worker.ReapResult, error) {
+	if data == nil {
+		data = []string{}
+	}
+	body, _ := json.Marshal(worker.ReapRequest{Keep: keep, GraceSec: int(grace.Seconds()), Owner: owner, Data: data})
 	var res worker.ReapResult
 	err := r.hub.Call(ctx, r.name, []string{"reap"}, bytes.NewReader(body), nil, &res)
 	return res, err

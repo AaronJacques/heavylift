@@ -1,0 +1,705 @@
+package coord
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/iotest"
+	"time"
+
+	"takt.now/takt/internal/dataset"
+	"takt.now/takt/internal/link"
+	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/worker"
+)
+
+// testData is a data folder of small files, by path.
+type testData map[string]string
+
+func (d testData) manifest(t *testing.T) dataset.Manifest {
+	t.Helper()
+	var files []dataset.File
+	for p, body := range d {
+		files = append(files, dataset.File{Path: p, Size: int64(len(body)), SHA256: shaOf(body)})
+	}
+	m, err := dataset.NewManifest(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func shaOf(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// pack holds the files want names.
+func (d testData) pack(t *testing.T, want []dataset.Wanted) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := dataset.NewPackWriter(&b)
+	for _, body := range d {
+		sha := shaOf(body)
+		if slices.ContainsFunc(want, func(w dataset.Wanted) bool { return w.SHA256 == sha }) {
+			if err := w.Add(sha, int64(len(body)), 0, int64(len(body)), strings.NewReader(body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func refusedAs(err error) (status int, msg string) {
+	var r *RefusedError
+	if errors.As(err, &r) {
+		return r.Status, r.Msg
+	}
+	return 0, fmt.Sprint(err)
+}
+
+func TestDataGoesThroughToTheWorker(t *testing.T) {
+	setHome(t, t.TempDir())
+	c, cfg := remoteFleet(t)
+	linkWorker(t, c, "win-pc", false)
+	cl := NewRemoteClient(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	d := testData{"a.jpg": "one", "sub/b.jpg": "two", "sub/empty.txt": ""}
+	m, at, s := d.manifest(t), DataTarget{"win-pc", model.DataOnHost}, DataSession{Token: "t", Folder: "data/images", Total: 6}
+	want, err := cl.DataMissing(ctx, at, m, s, 0)
+	if err != nil || len(want) != 2 {
+		t.Fatalf("missing %+v %v", want, err)
+	}
+	if _, still, err := cl.DataCommit(ctx, at, m, s); err != nil || len(still) != 2 {
+		t.Fatalf("a set with gaps: %+v %v", still, err)
+	}
+	put, err := cl.DataPut(ctx, at, s, bytes.NewReader(d.pack(t, want)))
+	if err != nil || put.Files != 2 || put.Bytes != 6 {
+		t.Fatalf("put %+v %v", put, err)
+	}
+	if ups := c.Uploads(); len(ups) != 1 || ups[0].Folder != "data/images" || ups[0].To != "win-pc" || ups[0].Submitter != "gpubox" {
+		t.Fatalf("between two packs: %+v", ups)
+	}
+	h, still, err := cl.DataCommit(ctx, at, m, s)
+	if err != nil || len(still) != 0 || h.ID != m.ID() || h.Label != "data/images" || h.Files != 3 || h.Side != model.DataOnHost {
+		t.Fatalf("commit %+v %+v %v", h, still, err)
+	}
+	if got, _, _ := c.store.GetMachine("win-pc"); len(got.Data) != 1 || got.Data[0].ID != m.ID() {
+		t.Fatalf("the machine has %+v", got.Data)
+	}
+	if ups := c.Uploads(); len(ups) != 0 {
+		t.Fatalf("whole, and still on its way: %+v", ups)
+	}
+	if want, err := cl.DataMissing(ctx, at, m, s, 0); err != nil || len(want) != 0 {
+		t.Fatalf("a second time: %+v %v", want, err)
+	}
+	if found, err := cl.DataVerify(ctx, at, m); err != nil || found.Files != 3 || found.Damaged != 0 {
+		t.Fatalf("verify %+v %v", found, err)
+	}
+	// The worker's own words, without the call's name.
+	if status, msg := refusedAs(second(cl.DataPut(ctx, at, s, strings.NewReader("no pack")))); status != http.StatusConflict || strings.Contains(msg, "data-put") {
+		t.Errorf("a broken pack: %d %q", status, msg)
+	}
+}
+
+func second[T any](_ T, err error) error { return err }
+
+// 2 GB go through while the coordinator, the client and the worker of this
+// process hold next to nothing of them.
+func TestDataRelayMemoryStaysBounded(t *testing.T) {
+	c, cfg := remoteFleet(t)
+	calls := testWorkerCalls("win-pc")
+	var came atomic.Int64
+	calls["data-put"] = func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
+		n, err := io.Copy(io.Discard, in)
+		came.Add(n)
+		return dataset.PutResult{Bytes: n}, err
+	}
+	linkWorkerCalls(t, c, "win-pc", false, calls)
+	files := func() (out []string) {
+		_ = filepath.WalkDir(c.stateDir, func(p string, e fs.DirEntry, err error) error {
+			if err == nil && !e.IsDir() && !strings.HasPrefix(e.Name(), "takt.db") {
+				out = append(out, p)
+			}
+			return nil
+		})
+		return out
+	}
+	before := files()
+	heap := func() uint64 {
+		var st runtime.MemStats
+		runtime.ReadMemStats(&st)
+		return st.HeapAlloc
+	}
+	runtime.GC()
+	start := heap()
+
+	const packs, size = 32, 64 << 20
+	cl := NewRemoteClient(cfg)
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			for range packs / 2 {
+				if _, err := cl.DataPut(context.Background(), DataTarget{"win-pc", model.DataOnHost}, DataSession{Token: "t", Folder: "data"}, io.LimitReader(zeros{}, size)); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+	}
+	most := uint64(0)
+	for left := 2; left > 0; {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			left--
+		case <-time.After(20 * time.Millisecond):
+			most = max(most, heap())
+		}
+	}
+	if came.Load() != packs*size {
+		t.Errorf("%d bytes came", came.Load())
+	}
+	if most > start+64<<20 {
+		t.Errorf("the heap grew from %d to %d MB", start>>20, most>>20)
+	}
+	if after := files(); !slices.Equal(before, after) {
+		t.Errorf("files in the state directory: %v, before %v", after, before)
+	}
+	if status, _ := refusedAs(second(cl.DataPut(context.Background(), DataTarget{"win-pc", model.DataOnHost}, DataSession{}, io.LimitReader(zeros{}, maxDataPack+1)))); status != http.StatusRequestEntityTooLarge {
+		t.Errorf("a pack beyond the limit: %d", status)
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+// A worker whose disk hangs stops reading: that holds up packs, and nothing
+// else on its link.
+func TestStalledDataLeavesLinkUsable(t *testing.T) {
+	c, cfg := remoteFleet(t)
+	calls := testWorkerCalls("win-pc")
+	hang, reading := make(chan bool), make(chan bool, 10)
+	calls["data-put"] = func(context.Context, []string, io.Reader, io.Writer) (any, error) {
+		reading <- true
+		<-hang
+		return dataset.PutResult{}, nil
+	}
+	linkWorkerCalls(t, c, "win-pc", false, calls)
+	cl := NewRemoteClient(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	at, packs := DataTarget{"win-pc", model.DataOnHost}, link.MaxStalled+2
+	done := make(chan error, packs)
+	for range packs {
+		go func() {
+			_, err := cl.DataPut(ctx, at, DataSession{}, io.LimitReader(zeros{}, 8<<20))
+			done <- err
+		}()
+	}
+	for range link.MaxStalled {
+		<-reading
+	}
+	time.Sleep(200 * time.Millisecond) // the rest would be there by now
+	if len(reading) > 0 {
+		t.Error("the worker got more packs than may stall")
+	}
+	for range 3 {
+		if err := c.probeRemoteSince(model.Machine{Name: "win-pc"}, false, time.Now()); err != nil {
+			t.Fatalf("a probe beside them: %v", err)
+		}
+	}
+	close(hang)
+	for range packs {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// A submitter that fell asleep in the middle of a pack gives up its place.
+func TestASubmitterThatStopsSendingGivesUpItsPlace(t *testing.T) {
+	old := dataStall
+	dataStall = 300 * time.Millisecond
+	t.Cleanup(func() { dataStall = old })
+	c, cfg := remoteFleet(t)
+	calls := testWorkerCalls("win-pc")
+	calls["data-put"] = func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
+		_, err := io.Copy(io.Discard, in)
+		return dataset.PutResult{}, err
+	}
+	linkWorkerCalls(t, c, "win-pc", false, calls)
+	at := DataTarget{"win-pc", model.DataOnHost}
+	for range link.MaxStalled {
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		go func() { _, _ = pw.Write(make([]byte, 1<<20)) }()
+		go func() {
+			_, _ = NewRemoteClient(cfg).DataPut(context.Background(), at, DataSession{Token: "gone", Folder: "data"}, pr)
+		}()
+	}
+	waitFor(t, "the packs to be on their way", 10*time.Second, func() bool { return len(c.data.slots) == link.MaxStalled })
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := NewRemoteClient(cfg).DataPut(ctx, at, DataSession{}, strings.NewReader("x")); err != nil {
+		t.Fatalf("the next pack: %v", err)
+	}
+	// A call that lasts isn't cut off for it once its body is there.
+	calls["data-verify"] = func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
+		_, _ = io.Copy(io.Discard, in)
+		time.Sleep(3 * dataStall)
+		return dataset.VerifyResult{Files: 1}, nil
+	}
+	if found, err := NewRemoteClient(cfg).DataVerify(ctx, at, testData{"a": "x"}.manifest(t)); err != nil || found.Files != 1 {
+		t.Fatalf("a long verify: %+v %v", found, err)
+	}
+	if ups := c.Uploads(); len(ups) != 1 || ups[0].Bytes != 0 {
+		t.Errorf("what half packs brought counts as there: %+v", ups)
+	}
+}
+
+func TestDataRightsOfUntrustedMachine(t *testing.T) {
+	setHome(t, t.TempDir())
+	c, cfg := remoteFleet(t)
+	linkWorker(t, c, "win-pc", false)
+	// The client's own machine, whose worker has the same token.
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	hello := link.Hello{Machine: "gpubox", Version: model.BuildVersion, OS: workerOS(), Arch: runtime.GOARCH}
+	go func() {
+		_ = link.Serve(ctx, cfg, hello, link.Handler(testWorkerCalls("gpubox")), func(string, ...any) {})
+	}()
+	waitFor(t, "gpubox", 10*time.Second, func() bool {
+		m, ok, _ := c.store.GetMachine("gpubox")
+		return ok && m.Online && c.hub.Connected("gpubox")
+	})
+	if err := c.SetSubmit("gpubox", false, "a test"); err != nil {
+		t.Fatal(err)
+	}
+	cl, m := NewRemoteClient(cfg), testData{"a": "x"}.manifest(t)
+	other := DataTarget{"win-pc", model.DataOnHost}
+	calls := map[string]func(DataTarget) error{
+		"missing": func(at DataTarget) error { return second(cl.DataMissing(ctx, at, m, DataSession{}, 0)) },
+		"put": func(at DataTarget) error {
+			return second(cl.DataPut(ctx, at, DataSession{}, bytes.NewReader(testData{"a": "x"}.pack(t, []dataset.Wanted{{SHA256: shaOf("x")}}))))
+		},
+		"commit": func(at DataTarget) error { _, _, err := cl.DataCommit(ctx, at, m, DataSession{}); return err },
+		"verify": func(at DataTarget) error { return second(cl.DataVerify(ctx, at, m)) },
+	}
+	for _, name := range []string{"missing", "put", "commit", "verify"} {
+		if status, msg := refusedAs(calls[name](other)); status != http.StatusForbidden || !strings.Contains(msg, "isn't trusted") {
+			t.Errorf("%s on another machine: %d %s", name, status, msg)
+		}
+		if err := calls[name](DataTarget{"gpubox", model.DataOnHost}); err != nil {
+			t.Errorf("%s on itself: %v", name, err)
+		}
+	}
+	if status, _ := refusedAs(calls["missing"](DataTarget{"gpubox", "elsewhere"})); status != http.StatusBadRequest {
+		t.Errorf("a side no machine has: %d", status)
+	}
+
+	// The token of a job's own VM reaches none of it.
+	tok, err := c.tokens.mintToken(joinToken{For: "win-vm", Job: "j1", Host: "win-pc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.tokens.auth(tok, link.Hello{Machine: "win-vm"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Token = tok
+	if _, err := NewRemoteClient(cfg).DataMissing(ctx, other, m, DataSession{}, 0); err == nil || !strings.Contains(err.Error(), "one job's VM") {
+		t.Errorf("a job's VM: %v", err)
+	}
+}
+
+func TestDataToAMachineThatIsAway(t *testing.T) {
+	c, cfg := remoteFleet(t)
+	if err := c.store.UpsertMachine(model.Machine{Name: "win-pc"}); err != nil {
+		t.Fatal(err)
+	}
+	cl, m := NewRemoteClient(cfg), testData{"a": "x"}.manifest(t)
+	if status, msg := refusedAs(second(cl.DataMissing(context.Background(), DataTarget{"win-pc", model.DataOnHost}, m, DataSession{}, 0))); status != http.StatusServiceUnavailable || msg != "win-pc isn't connected" {
+		t.Errorf("not connected: %d %s", status, msg)
+	}
+	if status, _ := refusedAs(second(cl.DataMissing(context.Background(), DataTarget{"nobody", model.DataOnHost}, m, DataSession{}, 0))); status != http.StatusNotFound {
+		t.Errorf("no such machine: %d", status)
+	}
+	// Half a list of missing files never reads as a whole one.
+	calls := testWorkerCalls("win-pc")
+	calls["data-missing"] = func(_ context.Context, _ []string, in io.Reader, out io.Writer) (any, error) {
+		_, _ = io.Copy(io.Discard, in)
+		fmt.Fprintf(out, "%s 0\n", shaOf("x"))
+		return nil, errors.New("the rest is unknown")
+	}
+	delete(calls, "data-verify")
+	linkWorkerCalls(t, c, "win-pc", false, calls)
+	if want, err := cl.DataMissing(context.Background(), DataTarget{"win-pc", model.DataOnHost}, m, DataSession{}, 0); err == nil {
+		t.Errorf("half a list: %+v", want)
+	}
+	if status, msg := refusedAs(second(cl.DataVerify(context.Background(), DataTarget{"win-pc", model.DataOnHost}, m))); status != http.StatusConflict || msg != "win-pc "+tooOldForData {
+		t.Errorf("a worker from before: %d %s", status, msg)
+	}
+}
+
+func TestProbeKeepsAFreshCommit(t *testing.T) {
+	c, _, _ := powerCoord(t)
+	m := model.Machine{Name: "win-pc", Online: true}
+	if err := c.store.UpsertMachine(m); err != nil {
+		t.Fatal(err)
+	}
+	fresh, older := model.DataHolding{ID: "new", Side: model.DataOnHost}, model.DataHolding{ID: "old", Side: model.DataOnHost}
+	asked, answer := make(chan bool), make(chan []model.DataHolding)
+	c.probeFn = func(_ context.Context, m model.Machine) (model.Machine, error) {
+		asked <- true
+		m.Data = <-answer
+		return m, nil
+	}
+	has := func() (ids []string) {
+		m, _, _ := c.store.GetMachine("win-pc")
+		for _, h := range m.Data {
+			ids = append(ids, h.ID)
+		}
+		return ids
+	}
+	done := make(chan error)
+	probe := func() { done <- c.probeRemoteSince(m, false, time.Now()) }
+	go probe()
+	<-asked // before the set was whole
+	if err := c.dataCommitted("win-pc", fresh); err != nil {
+		t.Fatal(err)
+	}
+	if got := has(); !slices.Equal(got, []string{"new"}) {
+		t.Fatalf("right after the commit: %v", got)
+	}
+	answer <- []model.DataHolding{older}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := has(); !slices.Equal(got, []string{"old", "new"}) {
+		t.Errorf("a probe from before it: %v", got)
+	}
+	// One asked after it knows better.
+	go probe()
+	<-asked
+	answer <- []model.DataHolding{older}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := has(); !slices.Equal(got, []string{"old"}) {
+		t.Errorf("a probe from after it: %v", got)
+	}
+	if err := c.dataCommitted("gone", fresh); err == nil {
+		t.Error("a machine that left is back")
+	}
+}
+
+func TestMachineReceivingDataStaysAwake(t *testing.T) {
+	c, slept, _ := powerCoord(t)
+	m := model.Machine{Name: "win-pc", Online: true, AutoSleep: true, Power: ready()}
+	if err := c.store.UpsertMachine(m); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	tick := func(at time.Time) string {
+		c.mu.Lock()
+		c.powerTickLocked([]model.Machine{m}, nil, nil, nil, at)
+		c.mu.Unlock()
+		select {
+		case n := <-slept:
+			return n
+		case <-time.After(100 * time.Millisecond):
+			return ""
+		}
+	}
+	tick(now)
+	leave, err := c.data.enter(context.Background(), "win-pc", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := tick(now.Add(AutoSleepAfter + time.Hour)); n != "" {
+		t.Fatal("slept in the middle of a transfer")
+	}
+	if err := c.beginSleep("win-pc", false); err == nil {
+		t.Fatal("put to sleep in the middle of a transfer")
+	}
+	leave()
+	c.lastBusy["win-pc"] = now
+	c.data.last["win-pc"] = now.Add(AutoSleepAfter)
+	if n := tick(now.Add(AutoSleepAfter + dataAwakeFor - time.Second)); n != "" {
+		t.Fatal("slept between two packs")
+	}
+	if n := tick(now.Add(2*AutoSleepAfter + dataAwakeFor)); n != "win-pc" {
+		t.Fatal("never sleeps again")
+	}
+}
+
+func TestUploadRowSaysSubmitterWentQuiet(t *testing.T) {
+	c, cfg := remoteFleet(t)
+	calls := testWorkerCalls("win-pc")
+	calls["data-put"] = func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
+		n, err := io.Copy(io.Discard, in)
+		return dataset.PutResult{Bytes: n}, err
+	}
+	linkWorkerCalls(t, c, "win-pc", false, calls)
+	cl, at := NewRemoteClient(cfg), DataTarget{"win-pc", model.DataOnHost}
+	ctx := ForJob(context.Background(), &model.Job{Kind: "train", Project: "webapp", Priority: model.PriorityShip})
+	s := DataSession{Token: "t", Folder: "data/images", Total: 10 << 20}
+	// Asking what is missing shows nothing: most folders are there already.
+	if _, err := cl.DataMissing(ctx, at, testData{"a": "x"}.manifest(t), s, 0); err != nil {
+		t.Fatal(err)
+	}
+	if ups := c.Uploads(); len(ups) != 0 {
+		t.Fatalf("before the first pack: %+v", ups)
+	}
+	for range 2 {
+		if _, err := cl.DataPut(ctx, at, s, io.LimitReader(zeros{}, 2<<20)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	row := func(after time.Duration) model.Upload {
+		t.Helper()
+		ups := c.uploadsAt(now.Add(after))
+		if len(ups) != 1 {
+			t.Fatalf("after %s: %+v", after, ups)
+		}
+		return ups[0]
+	}
+	u := row(50 * time.Second)
+	if u.Name != "train" || u.Project != "webapp" || u.Priority != model.PriorityShip || u.Bytes != 4<<20 || u.WaitShort != "data 40%" ||
+		u.WaitReason != "sending data/images from gpubox to win-pc (4 MB of 10 MB): it can start once they are there" {
+		t.Errorf("on its way: %+v", u)
+	}
+	if u = row(3*time.Minute + 5*time.Second); u.WaitShort != "data 40%" ||
+		u.WaitReason != "gpubox went quiet 3 min ago while sending data/images to win-pc: it goes on from 4 MB when gpubox is back" {
+		t.Errorf("quiet: %+v", u)
+	}
+	// It is back: a new coordinator, too, knows how far it was.
+	s.Sent = 6 << 20
+	if _, err := cl.DataPut(ctx, at, s, io.LimitReader(zeros{}, 1<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if u = row(0); u.Bytes != 7<<20 || u.QuietSec != 0 {
+		t.Errorf("back: %+v", u)
+	}
+	if ups := c.uploadsAt(time.Now().Add(dataForgetAfter)); len(ups) != 0 {
+		t.Errorf("quiet for good: %+v", ups)
+	}
+	if got := (model.Upload{Folder: "data", To: "win-pc", Bytes: 3 << 29, QuietSec: 60}); model.UploadReason(got) != "the submitter went quiet 1 min ago while sending data to win-pc: it goes on from 1.5 GB when it is back" || got.Progress() != "data 1.5 GB" {
+		t.Errorf("from the coordinator's machine: %s, %s", got.Progress(), model.UploadReason(got))
+	}
+}
+
+// The machines keep what jobs wait for, and hear so with each sweep.
+func TestMachinesKeepTheDataJobsWaitFor(t *testing.T) {
+	c, _ := remoteFleet(t)
+	calls := testWorkerCalls("win-pc")
+	heard := make(chan worker.ReapRequest, 1)
+	calls["reap"] = func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
+		var req worker.ReapRequest
+		err := json.NewDecoder(in).Decode(&req)
+		heard <- req
+		return worker.ReapResult{}, err
+	}
+	linkWorkerCalls(t, c, "win-pc", false, calls)
+	m, _, _ := c.store.GetMachine("win-pc")
+	m.OS = "windows"
+	sweep := func() []string {
+		pins, ok := c.dataPins([]model.Machine{m})
+		if !ok {
+			t.Fatal("no pins")
+		}
+		c.reapMachine(m, nil, pins[m.Name])
+		return (<-heard).Data
+	}
+	if got := sweep(); got == nil || len(got) != 0 {
+		t.Errorf("no job needs data: %#v (nil says this coordinator is too old to know)", got)
+	}
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, j := range []model.Job{
+		{ID: "wait1", State: model.StateQueued, Data: []model.DataSet{{Path: "data", ID: a}}},
+		{ID: "wait2", State: model.StateQueued, Data: []model.DataSet{{Path: "data", ID: a}}, Container: &model.Container{}},
+		{ID: "here1", State: model.StateRunning, Machine: "win-pc", Data: []model.DataSet{{Path: "data", ID: b}}},
+		{ID: "there", State: model.StateRunning, Machine: "laptop", Data: []model.DataSet{{Path: "data", ID: strings.Repeat("c", 64)}}},
+		{ID: "ended", State: model.StateDone, Machine: "win-pc", Data: []model.DataSet{{Path: "data", ID: strings.Repeat("d", 64)}}},
+	} {
+		if err := c.store.SaveJob(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := sweep()
+	slices.Sort(got)
+	if want := []string{"host/" + a, "host/" + b, "vm/" + a}; !slices.Equal(got, want) {
+		t.Errorf("kept %v, want %v", got, want)
+	}
+}
+
+func TestDataFoldersOfAJobAreChecked(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	for name, c := range map[string]struct {
+		j  model.Job
+		ok bool
+	}{
+		"two folders":         {model.Job{Data: []model.DataSet{{Path: "data/a", ID: id}, {Path: "data/ab", ID: id}}}, true},
+		"beside a repository": {model.Job{RepoPath: "app", With: []model.WithRepo{{Path: "data"}}, Data: []model.DataSet{{Path: "data", ID: id}}}, true},
+		"no id":               {model.Job{Data: []model.DataSet{{Path: "data", ID: "../x"}}}, false},
+		"out of the checkout": {model.Job{Data: []model.DataSet{{Path: "../data", ID: id}}}, false},
+		"absolute":            {model.Job{Data: []model.DataSet{{Path: "/data", ID: id}}}, false},
+		"git's own":           {model.Job{Data: []model.DataSet{{Path: ".git/data", ID: id}}}, false},
+		"a stream of a file":  {model.Job{Data: []model.DataSet{{Path: "data:x", ID: id}}}, false},
+		"one in another":      {model.Job{Data: []model.DataSet{{Path: "data/a/b", ID: id}, {Path: "Data/a", ID: id}}}, false},
+		"in a submodule":      {model.Job{With: []model.WithRepo{{Path: "vendor/lib", Submodule: true}}, Data: []model.DataSet{{Path: "vendor/lib/data", ID: id}}}, false},
+		"a submodule in it":   {model.Job{RepoPath: "app", With: []model.WithRepo{{Path: "app/data/lib"}}, Data: []model.DataSet{{Path: "data", ID: id}}}, false},
+		"too many":            {model.Job{Data: make([]model.DataSet, maxDataFolders+1)}, false},
+		"a bad declaration":   {model.Job{DataDirs: []string{"../data"}}, false},
+	} {
+		if err := checkData(&c.j); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	here := model.Job{Here: true, DataDirs: []string{"data"}, Data: []model.DataSet{{Path: "data", ID: id}}}
+	if err := checkData(&here); err != nil || here.Data != nil {
+		t.Errorf("a --here job has its folders: %v %+v", err, here.Data)
+	}
+}
+
+// dataMachine is a machine that takes container jobs and data folders.
+func dataMachine(name string, change func(*model.Machine)) model.Machine {
+	m := model.Machine{Name: name, OS: "linux", Arch: "amd64", Online: true, Cores: 16, MemTotalMB: 65536, MemAvailMB: 60000,
+		Features: []string{"linux", "docker", "git", "on:" + name, model.DataFeature}, LastProbeAt: time.Now(),
+		Docker: &model.DockerEngine{Platform: "linux/amd64", CPUs: 16, MemMB: 65536, Compose: true}}
+	if change != nil {
+		change(&m)
+	}
+	return m
+}
+
+func TestWhereDataGoes(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	holds := func(side string) []model.DataHolding { return []model.DataHolding{{ID: id, Side: side}} }
+	asleep := func(m *model.Machine) {
+		m.Online, m.AutoSleep, m.AsleepSince, m.Power = false, true, time.Now().Add(-time.Hour), ready()
+	}
+	off := func(m *model.Machine) { m.Online = false }
+	windows := func(m *model.Machine) {
+		m.OS, m.Features = "windows", append(m.Features, "windows", "linux-vm", "mxc")
+	}
+	both := func(fs ...func(*model.Machine)) func(*model.Machine) {
+		return func(m *model.Machine) {
+			for _, f := range fs {
+				f(m)
+			}
+		}
+	}
+	container := model.Job{Command: "python train.py", Project: "webapp", Submitter: "laptop", Container: &model.Container{Image: "x"}, Data: []model.DataSet{{Path: "data/images", ID: id}}}
+	gpu := container
+	gpu.Needs.Features = []string{"cuda"}
+	unknown := container
+	unknown.Data, unknown.DataDirs = nil, []string{"data/images"}
+	native := container
+	native.Container, native.Needs.Features = nil, []string{"windows"}
+	inVM := native
+	inVM.Needs.Features = []string{"windows", "windows-vm"}
+	laptop := dataMachine("laptop", nil)
+
+	for name, tc := range map[string]struct {
+		j        model.Job
+		machines []model.Machine
+		want     DataPlan
+		wakes    string
+		err      string
+	}{
+		"the other machine first": {container, []model.Machine{laptop, dataMachine("server", nil)}, DataPlan{Machine: "server", Side: "host", SelfSide: "host"}, "", ""},
+		"even when the submitter has it": {container, []model.Machine{dataMachine("laptop", func(m *model.Machine) { m.Data = holds("host") }), dataMachine("server", nil)},
+			DataPlan{Machine: "server", Side: "host", SelfSide: "host"}, "", ""},
+		"the submitter alone": {container, []model.Machine{laptop}, DataPlan{Machine: "laptop", Side: "host", SelfSide: "host"}, "", ""},
+		"one that has it, though asleep": {container, []model.Machine{laptop, dataMachine("server", nil), dataMachine("win-pc", both(windows, asleep, func(m *model.Machine) { m.Data = holds("vm") }))},
+			DataPlan{Machine: "win-pc", Side: "vm", Held: true, SelfSide: "host"}, "", ""},
+		"on its other side it doesn't": {container, []model.Machine{dataMachine("win-pc", both(windows, func(m *model.Machine) { m.Data = holds("host") }))},
+			DataPlan{Machine: "win-pc", Side: "vm"}, "", ""},
+		"awake before asleep":       {container, []model.Machine{dataMachine("win-pc", both(windows, asleep)), dataMachine("server", nil)}, DataPlan{Machine: "server", Side: "host"}, "", ""},
+		"asleep before the laptop":  {container, []model.Machine{laptop, dataMachine("server", asleep)}, DataPlan{Machine: "server", Side: "host", SelfSide: "host", Wait: "waking server", Waking: true}, "server", ""},
+		"woken before it is hashed": {unknown, []model.Machine{laptop, dataMachine("server", asleep)}, DataPlan{Machine: "server", Side: "host", SelfSide: "host", Wait: "waking server", Waking: true}, "server", ""},
+		"nothing known is not held": {unknown, []model.Machine{dataMachine("server", nil)}, DataPlan{Machine: "server", Side: "host"}, "", ""},
+		"away without it":           {container, []model.Machine{dataMachine("server", off)}, DataPlan{Wait: "server is offline and doesn't have data/images"}, "", ""},
+		"away with it":              {container, []model.Machine{dataMachine("server", both(off, func(m *model.Machine) { m.Data = holds("host") }))}, DataPlan{Machine: "server", Side: "host", Held: true}, "", ""},
+		"never the laptop for a GPU": {gpu, []model.Machine{dataMachine("laptop", func(m *model.Machine) {
+			m.Features = append(m.Features, "cuda")
+			m.GPUs = []model.GPU{{Vendor: "nvidia", MemMB: 8192, Caps: []string{"cuda"}}}
+		})}, DataPlan{Machine: "laptop", Side: "host"}, "", ""},
+		"an old worker": {container, []model.Machine{dataMachine("server", func(m *model.Machine) { m.Features = []string{"linux", "docker", "git", "on:server"} })},
+			DataPlan{Wait: "server " + tooOldForData}, "", ""},
+		"pinned":             {func() model.Job { j := container; j.PinMachine = "win-pc"; return j }(), []model.Machine{laptop, dataMachine("server", nil), dataMachine("win-pc", windows)}, DataPlan{Machine: "win-pc", Side: "vm"}, "", ""},
+		"jobs off":           {container, []model.Machine{laptop, dataMachine("server", func(m *model.Machine) { m.PausedSince = time.Now() })}, DataPlan{Machine: "laptop", Side: "host", SelfSide: "host"}, "", ""},
+		"on Windows itself":  {native, []model.Machine{dataMachine("win-pc", windows)}, DataPlan{Machine: "win-pc", Side: "host", WindowsNames: true}, "", ""},
+		"in a Windows VM":    {inVM, []model.Machine{dataMachine("server", func(m *model.Machine) { m.Features = append(m.Features, "windows", "windows-vm") })}, DataPlan{}, "", "data folders don't reach Windows VMs yet"},
+		"what nothing runs":  {func() model.Job { j := container; j.Needs.Features = []string{"rocm"}; return j }(), []model.Machine{dataMachine("server", nil)}, DataPlan{}, "", "no machine can run a job that needs rocm"},
+		"a --here job":       {model.Job{Command: "x", Here: true}, []model.Machine{laptop}, DataPlan{}, "", "has its data folders already"},
+		"a bad data folder":  {func() model.Job { j := container; j.Data = []model.DataSet{{Path: "../x", ID: id}}; return j }(), []model.Machine{laptop}, DataPlan{}, "", "bad data folder"},
+		"no one trusts it":   {container, []model.Machine{dataMachine("laptop", func(m *model.Machine) { m.SubmitOff = true }), dataMachine("server", nil)}, DataPlan{Machine: "laptop", Side: "host", SelfSide: "host"}, "", ""},
+		"the lid is closed":  {container, []model.Machine{dataMachine("server", both(asleep, func(m *model.Machine) { m.LidClosed = true }))}, DataPlan{Wait: "server is asleep (its lid is closed) and doesn't have data/images"}, "", ""},
+		"sandboxed is no VM": {native, []model.Machine{dataMachine("win-pc", both(windows, func(m *model.Machine) { m.Data = holds("host") }))}, DataPlan{Machine: "win-pc", Side: "host", Held: true, WindowsNames: true}, "", ""},
+	} {
+		c, _, woke := powerCoord(t)
+		for _, m := range tc.machines {
+			if err := c.store.UpsertMachine(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		plan, err := c.PlanData(tc.j)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%s: %+v %v, want %q", name, plan, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || plan != tc.want {
+			t.Errorf("%s: %+v %v, want %+v", name, plan, err, tc.want)
+		}
+		if tc.wakes != "" && got(woke) != tc.wakes {
+			t.Errorf("%s: %s wasn't woken", name, tc.wakes)
+		}
+		if tc.wakes == "" && len(woke) > 0 {
+			t.Errorf("%s: %s was woken", name, <-woke)
+		}
+		if again, _ := c.PlanData(tc.j); tc.wakes != "" && (again != plan || len(woke) > 0) {
+			t.Errorf("%s: asked again it sends another packet or says %+v", name, again)
+		}
+	}
+}
+
+func TestPlanDataOverHTTPS(t *testing.T) {
+	c, cfg := remoteFleet(t)
+	if err := c.store.UpsertMachine(dataMachine("server", nil)); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := NewRemoteClient(cfg).PlanData(context.Background(), model.Job{Command: "x", Container: &model.Container{Image: "x"}, DataDirs: []string{"data"}})
+	if err != nil || plan.Machine != "server" {
+		t.Errorf("%+v %v", plan, err)
+	}
+	if _, err := readWanted(iotest.ErrReader(io.ErrUnexpectedEOF), dataset.Manifest{}); err == nil {
+		t.Error("a list that broke off is whole")
+	}
+}

@@ -946,11 +946,16 @@ func uploadQuery(ctx context.Context, estimate int64) string {
 	if j == nil {
 		return ""
 	}
-	q := url.Values{"name": {j.Kind}, "project": {j.Project}, "priority": {strconv.Itoa(int(j.Priority))}, "by": {j.RequestedBy}}
+	q := jobQuery(j)
 	if estimate > 0 {
 		q.Set("estimate", strconv.FormatInt(estimate, 10))
 	}
 	return "?" + q.Encode()
+}
+
+// jobQuery names a job whose files are on their way (uploadOf).
+func jobQuery(j *model.Job) url.Values {
+	return url.Values{"name": {j.Kind}, "project": {j.Project}, "priority": {strconv.Itoa(int(j.Priority))}, "by": {j.RequestedBy}}
 }
 
 // PushSnapshot puts commit sha of the repository at repoRoot into the

@@ -114,6 +114,7 @@ type Coordinator struct {
 	wakeFn              func(ctx context.Context, name string) (time.Duration, error)
 	uploadsMu           sync.Mutex
 	uploads             map[*upload]bool // snapshots arriving now
+	data                *dataRelay       // data folders on their way to machines (data.go)
 	mu                  sync.Mutex
 	held                map[string]string               // job -> why it waits for a machine being woken, from the last tick
 	wakeSince           map[string]time.Time            // when Takt began waking an asleep machine for work
@@ -168,6 +169,7 @@ func New(cfg Config) (*Coordinator, error) {
 	c := &Coordinator{
 		capabilityLog:   cfg.CapabilityLog,
 		stateDir:        cfg.StateDir,
+		data:            newDataRelay(),
 		id:              CoordinatorID(cfg.StateDir),
 		logsDir:         logsDir,
 		store:           st,
@@ -395,6 +397,10 @@ func (c *Coordinator) reapAllMachines() {
 	if !ok {
 		return // never sweep without knowing what runs
 	}
+	data, ok := c.dataPins(machines)
+	if !ok {
+		return
+	}
 	var wg sync.WaitGroup
 	for _, m := range machines {
 		if !m.Online {
@@ -403,7 +409,7 @@ func (c *Coordinator) reapAllMachines() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c.reapMachine(m, keep[m.Name])
+			c.reapMachine(m, keep[m.Name], data[m.Name])
 		}()
 	}
 	wg.Wait()
@@ -419,10 +425,11 @@ func (c *Coordinator) reapJustConnected(name string) {
 	}
 	m, found, _ := c.store.GetMachine(name)
 	keep, ok := c.reapKeep()
-	if !found || !ok {
+	data, dataOK := c.dataPins([]model.Machine{m})
+	if !found || !ok || !dataOK {
 		return
 	}
-	c.reapMachine(m, keep[name])
+	c.reapMachine(m, keep[name], data[name])
 }
 
 // stopJustEnded stops the runs on name of jobs that were cancelled, lost or
@@ -469,7 +476,7 @@ func (c *Coordinator) reapKeep() (map[string][]string, bool) {
 
 // reapMachine asks m's worker to stop this coordinator's job attempts that
 // keep doesn't hold.
-func (c *Coordinator) reapMachine(m model.Machine, keep []string) {
+func (c *Coordinator) reapMachine(m model.Machine, keep, data []string) {
 	// A Windows job's VM runs only its job, kept under its host's name,
 	// and goes with it: never reap there.
 	if m.EphemeralJob != "" {
@@ -484,7 +491,7 @@ func (c *Coordinator) reapMachine(m model.Machine, keep []string) {
 		reaped, err = c.reapFn(ctx, m, keep, ReapGrace)
 	default:
 		var res worker.ReapResult
-		res, err = c.remoteFor(m).ReapJobs(ctx, keep, ReapGrace, c.id)
+		res, err = c.remoteFor(m).ReapJobs(ctx, keep, data, ReapGrace, c.id)
 		reaped = res.Reaped
 	}
 	if err == nil && len(reaped) > 0 {
@@ -675,6 +682,7 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 			updated.AsleepSince = cur.AsleepSince
 		}
 		updated.KeepWithDocker(cur, updated.LastProbeAt)
+		c.keepFreshDataLocked(&updated, asked)
 		woke := false
 		if c.linkDroppedAt[m.Name].After(linkUp) {
 			updated.Online, updated.OfflineSince = false, c.linkDroppedAt[m.Name]
@@ -816,22 +824,9 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	if err := checkWith(&j); err != nil {
 		return j, err
 	}
-	machines, err := c.fleet()
+	machines, localOnly, err := c.placeSubmitted(&j)
 	if err != nil {
 		return j, err
-	}
-	machines, localOnly, err := submissionMachines(machines, j.Submitter, &j)
-	if err != nil {
-		return j, err
-	}
-	if err := placeByNeeds(&j, c.selfName()); err != nil {
-		return j, err
-	}
-	// Older clients may ship a checkout without selecting a boundary.
-	if j.SnapshotRef != "" {
-		if err := resolvePlatform(&j, machines, j.WindowsDeclared()); err != nil {
-			return j, err
-		}
 	}
 	// Needs left at 0 mean "size me": sched.EffectiveNeeds learns them from
 	// history or uses its defaults. Filling them in here made every unsized
@@ -842,31 +837,6 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	// The key is always the coordinator's own (dedupe.go): one a client
 	// sent could attach a job to a run of other code.
 	j.DedupeKey = dedupeKey(j)
-	if err := refusePin(machines, j); err != nil {
-		return j, err
-	}
-	// A job nothing can ever run is refused, not queued forever.
-	probe := j
-	if localOnly && !j.Here {
-		// The candidate list already enforces the pin. Check the actual
-		// requested capabilities so an impossible job doesn't wait forever.
-		probe.Needs.Features = askedFeatures(j.Needs.Features)
-	}
-	if why := RefuseImpossible(onceDockerIsBack(machines, j), probe); why != "" {
-		if localOnly {
-			return j, fmt.Errorf("%s isn't trusted, so only that machine can run this job: %s", j.Submitter, why)
-		}
-		return j, errors.New(why)
-	}
-	if why := refuseNeverRuns(machines, j); why != "" {
-		return j, errors.New(why)
-	}
-	if why := refuseFallback(machines, j); why != "" {
-		return j, errors.New(why)
-	}
-	if why := sched.RefuseOversized(machines, j); why != "" {
-		return j, errors.New(why)
-	}
 	// Nor one whose secrets no machine that can run it can open.
 	if len(j.SecretNames) > 0 && !j.Here {
 		probe := j
@@ -928,6 +898,53 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 
 	c.triggerTick()
 	return j, nil
+}
+
+// placeSubmitted settles what kind of machine j runs on and refuses a job no
+// machine can ever run. It returns the machines j's submitter may use, and
+// whether that is only its own.
+func (c *Coordinator) placeSubmitted(j *model.Job) (machines []model.Machine, localOnly bool, err error) {
+	if machines, err = c.fleet(); err != nil {
+		return nil, false, err
+	}
+	if machines, localOnly, err = submissionMachines(machines, j.Submitter, j); err != nil {
+		return nil, false, err
+	}
+	if err := placeByNeeds(j, c.selfName()); err != nil {
+		return nil, false, err
+	}
+	// Older clients may ship a checkout without selecting a boundary.
+	if j.SnapshotRef != "" {
+		if err := resolvePlatform(j, machines, j.WindowsDeclared()); err != nil {
+			return nil, false, err
+		}
+	}
+	if err := refusePin(machines, *j); err != nil {
+		return nil, false, err
+	}
+	// A job nothing can ever run is refused, not queued forever.
+	probe := *j
+	if localOnly && !j.Here {
+		// The candidate list already enforces the pin. Check the actual
+		// requested capabilities so an impossible job doesn't wait forever.
+		probe.Needs.Features = askedFeatures(j.Needs.Features)
+	}
+	if why := RefuseImpossible(onceDockerIsBack(machines, *j), probe); why != "" {
+		if localOnly {
+			return nil, false, fmt.Errorf("%s isn't trusted, so only that machine can run this job: %s", j.Submitter, why)
+		}
+		return nil, false, errors.New(why)
+	}
+	if why := refuseNeverRuns(machines, *j); why != "" {
+		return nil, false, errors.New(why)
+	}
+	if why := refuseFallback(machines, *j); why != "" {
+		return nil, false, errors.New(why)
+	}
+	if why := sched.RefuseOversized(machines, *j); why != "" {
+		return nil, false, errors.New(why)
+	}
+	return machines, localOnly, nil
 }
 
 // Why a job its takt run waited for was cancelled, as takt status and the
@@ -2866,6 +2883,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		}
 		writeJSON(w, map[string]int{"cancelled": len(jobs)}, nil)
 	}))
+	c.addDataRoutes(mux, withVersion)
 	mux.HandleFunc("GET /repos/{id}/haves", withVersion(c.repoHaves))
 	mux.HandleFunc("POST /repos/{id}/bundle", withVersion(c.repoBundle))
 	mux.HandleFunc("POST /repos/{id}/refs", withVersion(c.repoSetRef))

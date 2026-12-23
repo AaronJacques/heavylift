@@ -193,20 +193,9 @@ func (c *Coordinator) uploading(r *http.Request) *upload {
 	if q.Get("name") == "" {
 		return up
 	}
-	clip := func(v string) string {
-		if len(v) > 200 {
-			v = v[:200]
-		}
-		return v
-	}
-	prio, _ := strconv.Atoi(q.Get("priority"))
 	total, _ := strconv.ParseInt(q.Get("estimate"), 10, 64)
-	submitter, _ := r.Context().Value(clientMachineKey{}).(string)
-	up.Upload = model.Upload{
-		Name: clip(q.Get("name")), Project: clip(q.Get("project")), RequestedBy: clip(q.Get("by")), Submitter: submitter,
-		Priority:  model.Priority(min(max(prio, int(model.PriorityIdle)), int(model.PriorityShip))),
-		StartedAt: time.Now(), TotalBytes: max(0, total),
-	}
+	up.Upload = uploadOf(r)
+	up.TotalBytes = max(0, total)
 	c.uploadsMu.Lock()
 	if c.uploads == nil {
 		c.uploads = map[*upload]bool{}
@@ -216,22 +205,46 @@ func (c *Coordinator) uploading(r *http.Request) *upload {
 	return up
 }
 
+// uploadOf is the upload r is part of: the job its query names, and who
+// sends it.
+func uploadOf(r *http.Request) model.Upload {
+	q := r.URL.Query()
+	prio, _ := strconv.Atoi(q.Get("priority"))
+	return model.Upload{
+		Name: clip(q.Get("name")), Project: clip(q.Get("project")), RequestedBy: clip(q.Get("by")), Submitter: clientMachine(r),
+		Priority:  model.Priority(min(max(prio, int(model.PriorityIdle)), int(model.PriorityShip))),
+		StartedAt: time.Now(),
+	}
+}
+
+// clip bounds what a client has the queue show.
+func clip(v string) string {
+	if len(v) > 200 {
+		v = v[:200]
+	}
+	return v
+}
+
 func (c *Coordinator) uploaded(up *upload) {
 	c.uploadsMu.Lock()
 	delete(c.uploads, up)
 	c.uploadsMu.Unlock()
 }
 
-// Uploads lists the snapshots arriving now, oldest first.
-func (c *Coordinator) Uploads() []model.Upload {
+// Uploads lists the snapshots and data folders arriving now, oldest first.
+func (c *Coordinator) Uploads() []model.Upload { return c.uploadsAt(time.Now()) }
+
+func (c *Coordinator) uploadsAt(now time.Time) []model.Upload {
+	out := c.data.uploads(now)
 	c.uploadsMu.Lock()
-	defer c.uploadsMu.Unlock()
-	var out []model.Upload
 	for up := range c.uploads {
 		u := up.Upload
 		u.Bytes = up.bytes.Load()
-		u.WaitShort, u.WaitReason = u.Progress(), model.UploadReason(u)
 		out = append(out, u)
+	}
+	c.uploadsMu.Unlock()
+	for i, u := range out {
+		out[i].WaitShort, out[i].WaitReason = u.Progress(), model.UploadReason(u)
 	}
 	slices.SortFunc(out, func(a, b model.Upload) int { return a.StartedAt.Compare(b.StartedAt) })
 	return out
