@@ -78,7 +78,7 @@ The job's ID comes first, on stderr: "takt: job ID queued". takt wait ID waits f
 
 A single word that names a job in the project's takt.yml runs that job. Anything else runs as a command.
 
-If the session that ran takt run goes away, Takt cancels its job. A --detach job keeps running on its own.
+If the session that ran takt run on the coordinator's own machine goes away, Takt cancels its job. A job from another machine runs on, and one still in the queue is cancelled once nobody has waited for it for 24 hours. A --detach job keeps running on its own.
 
 If no coordinator answers, the job runs in your checkout under its memory cap, and says so. A job for another machine or operating system stops with an error. A refusal always stops the job.
 

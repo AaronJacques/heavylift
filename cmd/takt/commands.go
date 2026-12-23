@@ -240,7 +240,7 @@ var commands = []*command{
 		details: "Takt ships your Git working tree, including uncommitted changes. Portable jobs use the project image or an offline Linux MXC sandbox. macOS and Windows jobs use MXC or a VM. Local execution requires --here. The log streams here. When the job ends, takt run prints what it used and exits with the command's exit code. When the job waits on something only a person can change, such as a machine with Run jobs here off, and nothing prints to a terminal, it stops waiting after 30 seconds: it says why and exits 75, and the job stays queued." +
 			"\n\nThe job's ID comes first, on stderr: \"takt: job ID queued\". takt wait ID waits for it from anywhere. With --detach, takt run prints \"ID STATE\" on stdout and returns at once." +
 			"\n\nA single word that names a job in the project's takt.yml runs that job. Anything else runs as a command." +
-			"\n\nIf the session that ran takt run goes away, Takt cancels its job. A --detach job keeps running on its own." +
+			"\n\nIf the session that ran takt run on the coordinator's own machine goes away, Takt cancels its job. A job from another machine runs on, and one still in the queue is cancelled once nobody has waited for it for 24 hours. A --detach job keeps running on its own." +
 			"\n\nIf no coordinator answers, the job runs in your checkout under its memory cap, and says so. A job for another machine or operating system stops with an error. A refusal always stops the job." +
 			"\n\nInside a Takt job, takt run runs its command in that job, under its limits, unless it asks for something that job may lack (a --feature, --here, --detach and the like).",
 		examples: []string{
