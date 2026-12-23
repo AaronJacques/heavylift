@@ -152,8 +152,8 @@ func TestASilentHereRunIsNeverRunAgain(t *testing.T) {
 
 // A run that puts nothing out is a started one as soon as its machine says
 // it has it. When that machine goes away later, a --here job ends as lost
-// instead of waiting a day to hear whether it started, and another job
-// whose machine restarted counts that restart.
+// at its time limit instead of waiting a day to hear whether it started, and
+// another job whose machine restarted counts that restart.
 func TestASilentRunItsMachineHasIsStarted(t *testing.T) {
 	setFor(t, &LinkReattachWait, 2*time.Second)
 	begin := func(t *testing.T, job model.Job) (*Coordinator, *fakeWorker, context.CancelFunc, model.Job) {
@@ -167,9 +167,11 @@ func TestASilentRunItsMachineHasIsStarted(t *testing.T) {
 		return c, f, drop, j
 	}
 	t.Run("here, its machine goes away", func(t *testing.T) {
-		c, f, drop, j := begin(t, hereDeploy())
+		job := hereDeploy()
+		job.TimeoutSec = 8
+		c, f, drop, j := begin(t, job)
 		drop()
-		if got := jobIn(t, c, j.ID, model.StateLost, 20*time.Second); len(f.starts()) != 1 || !strings.Contains(got.Reason, "not rerun") {
+		if got := jobIn(t, c, j.ID, model.StateLost, 30*time.Second); len(f.starts()) != 1 || !strings.Contains(got.Reason, "the job's 8s ran out") {
 			t.Fatalf("started %v: %+v", f.starts(), got)
 		}
 	})
