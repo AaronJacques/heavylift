@@ -56,7 +56,7 @@ macOS may keep apps off the local network until you allow them. The installer an
 
 ## "The coordinator doesn't answer, so this job runs here"
 
-The coordinator's machine is off, asleep or out of reach. A blocking `takt run` already set to run in place can continue under its memory limit. Jobs that ship a snapshot and detached jobs need the coordinator. A failed snapshot also stops the job before execution. Use `takt -v run` for details. Turn the coordinator's machine on, or check the network between the two.
+The coordinator's machine is off, asleep or out of reach. A blocking `takt run` runs the job in your checkout instead, under its memory limit and outside its project's image, so a Git hook doesn't hold up a commit. These don't run there and end with exit code 4: a job that uses a GPU, one with `--isolation isolated` or `sandbox`, one for another operating system or machine, and a detached one. A failed snapshot also stops the job before execution. Use `takt -v run` for details. Turn the coordinator's machine on, or check the network between the two.
 
 ## A job waits although my laptop is idle
 

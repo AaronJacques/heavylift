@@ -44,15 +44,38 @@ func HereHint(j model.Job) string {
 	if needsThisMachine(j.Command, j.Env, root, j.WorkDir) {
 		return ""
 	}
-	cfg, _, _ := config.FindAndLoad(j.WorkDir)
+	if projectSpec(root, j.WorkDir) == nil {
+		return ""
+	}
+	return HereHintText
+}
+
+// projectSpec is the image jobs from workDir, in the repository at root,
+// run in, or nil.
+func projectSpec(root, workDir string) *model.Container {
+	cfg, _, _ := config.FindAndLoad(workDir)
 	image, dockerfile := "", ""
 	if cfg != nil {
 		image, dockerfile = cfg.Image, cfg.Dockerfile
 	}
-	if spec, err := container.Detect(root, image, dockerfile); err != nil || spec == nil {
-		return ""
+	spec, err := container.Detect(root, image, dockerfile)
+	if err != nil {
+		return nil
 	}
-	return HereHintText
+	return spec
+}
+
+// ProjectImage is the image the project at workDir brings for its jobs, or
+// nil: it has none, and the machine's default devcontainer isn't its own.
+func ProjectImage(workDir string) *model.Container {
+	root, err := gitship.RepoRoot(workDir)
+	if err != nil || root == "" {
+		return nil
+	}
+	if spec := projectSpec(root, workDir); !container.IsMachineDefault(spec) {
+		return spec
+	}
+	return nil
 }
 
 // systemDirs hold the tools a command runs, the same in every image.

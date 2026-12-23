@@ -255,6 +255,15 @@ func wrapNotFound(msg string, detail error) error {
 	return wrapped{error: notFoundError{msg: msg}, detail: detail}
 }
 
+// notHereError is a coordinator that didn't answer, for a job that doesn't
+// run in the checkout instead.
+type notHereError struct {
+	error
+	why string // "uses a GPU"
+}
+
+func (e notHereError) Unwrap() error { return e.error }
+
 // explain is err in plain words, with the exit code it means.
 func explain(err error) (msg string, code int) {
 	var usage usageError
@@ -262,6 +271,7 @@ func explain(err error) (msg string, code int) {
 	var skew *coord.SkewError
 	var refused *coord.RefusedError
 	var lost *coord.UnreachableError
+	var notHere notHereError
 	switch {
 	case errors.As(err, &usage):
 		return usage.msg, exitUsage
@@ -276,6 +286,8 @@ func explain(err error) (msg string, code int) {
 		return strings.Replace(err.Error(), refused.Error(), refused.Msg, 1), exitFailed
 	case errors.As(err, &lost) && lost.Sent:
 		return fmt.Sprintf("the coordinator may have job %s: takt wait %s. Its answer to the submit got lost, so nothing ran here.", lost.Job, lost.Job), exitUnreachable
+	case errors.As(err, &notHere):
+		return "can't reach the coordinator, and this job " + notHere.why + ", so it doesn't run in this checkout instead. Run it again once the coordinator answers. takt doctor says why it doesn't, and -v shows the details.", exitUnreachable
 	case coord.Unreachable(err):
 		return "can't reach the coordinator. takt doctor says why, and -v shows the details.", exitUnreachable
 	}

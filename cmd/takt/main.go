@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -668,8 +669,9 @@ func runApprove(stateDir, sub string, args []string) {
 // another machine with --machine or asks for another operating system. A
 // portable job runs in place too, in the checkout as it is: the work gets
 // done, and a git hook never blocks a commit because the fleet is away.
+// One that uses a GPU or asks for isolation doesn't (keptOffCheckout).
 func runHereWithoutCoordinator(err error, j model.Job, here []string) bool {
-	if otherOS(j, runtime.GOOS) {
+	if otherOS(j, runtime.GOOS) || keptOffCheckout(j) != "" {
 		return false
 	}
 	var lost *coord.UnreachableError
@@ -691,6 +693,23 @@ func runHereWithoutCoordinator(err error, j model.Job, here []string) bool {
 	return false
 }
 
+// keptOffCheckout says why j never runs in the checkout for want of a
+// coordinator, or "": it uses a GPU, which this machine is no stand-in for,
+// or asks for a sandbox, a VM or its project's image, which the checkout is
+// not. A --here job was sent to the checkout by whoever ran it.
+func keptOffCheckout(j model.Job) string {
+	switch {
+	case j.Here:
+		return ""
+	case sched.UsesGPU(j, j.Needs):
+		return "uses a GPU"
+	case j.Isolation == "isolated", j.Isolation == "sandbox", j.Needs.Sandbox(),
+		slices.Contains(j.Needs.Features, "macos-vm"), slices.Contains(j.Needs.Features, "windows-vm"):
+		return "asks for isolation"
+	}
+	return ""
+}
+
 // otherOS says whether j asks for an operating system other than goos
 // (--feature darwin, a Windows job): it can't run in place here.
 func otherOS(j model.Job, goos string) bool {
@@ -706,10 +725,14 @@ func otherOS(j model.Job, goos string) bool {
 }
 
 // runsHereLine is what takt run says when no coordinator answered and the
-// job runs here instead: which coordinator, once, and the memory cap when
-// there is one. The dial errors and URLs come only with -v.
-func runsHereLine(err error, memMB int, verbose bool) string {
+// job runs here instead: which coordinator, once, that it misses its
+// project's image when it has one, and the memory cap when there is one. The
+// dial errors and URLs come only with -v.
+func runsHereLine(err error, memMB int, hasImage, verbose bool) string {
 	line := "takt: " + coord.UnreachablePlain(err) + ", so this job runs here"
+	if hasImage {
+		line += ", outside its project image"
+	}
 	if memMB > 0 {
 		line += ", under a " + gb(memMB) + " memory cap"
 	}
@@ -934,8 +957,10 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	}
 	// runInPlace runs the job here under a scope with the same memory cap,
 	// and says so, when no coordinator answered: the work still gets done.
+	// asked is the job as it was asked for: shipping it picks a boundary.
+	asked := jobReq
 	runInPlace := func(err error) {
-		fmt.Fprintln(os.Stderr, runsHereLine(err, jobReq.Needs.MemMB, verbose))
+		fmt.Fprintln(os.Stderr, runsHereLine(err, jobReq.Needs.MemMB, asked.Container != nil, verbose))
 		res := worker.Exec(context.Background(), worker.ExecRequest{
 			JobID:      fmt.Sprintf("local-%d", time.Now().Unix()),
 			Command:    jobReq.Command,
@@ -953,13 +978,25 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 			os.Exit(res.ExitCode)
 		}
 	}
+	// noCoordinator handles a job that got no answer: it runs here, or ends
+	// takt with the reason.
+	noCoordinator := func(err error) {
+		if !asked.Here {
+			asked.Container = coord.ProjectImage(*cwd)
+		}
+		if block && runHereWithoutCoordinator(err, asked, thisMachineNames()) {
+			runInPlace(err)
+			return
+		}
+		if why := keptOffCheckout(asked); block && why != "" && coord.Unreachable(err) {
+			err = notHereError{error: err, why: why}
+		}
+		fatal(err)
+	}
 	if !jobReq.Here {
 		if err := client.Ship(context.Background(), &jobReq); err != nil {
-			if block && runHereWithoutCoordinator(err, jobReq, thisMachineNames()) {
-				runInPlace(err)
-				return
-			}
-			fatal(err)
+			noCoordinator(err)
+			return
 		}
 	}
 	// A --here job Takt's worker here can't run (a Windows service account
@@ -975,11 +1012,8 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 
 	j, err := client.Submit(context.Background(), jobReq)
 	if err != nil {
-		if block && runHereWithoutCoordinator(err, jobReq, thisMachineNames()) {
-			runInPlace(err)
-			return
-		}
-		fatal(err)
+		noCoordinator(err)
+		return
 	}
 	// The job's id before anything else: an agent that ran this in the
 	// background reads it from its output, and waits with it. A command

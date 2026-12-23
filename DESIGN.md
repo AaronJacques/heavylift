@@ -50,15 +50,17 @@ images before shipping. Ask before enabling downloads.
 
 Native execution uses the worker account and is suitable only for trusted
 projects. A separate checkout and a memory cap provide no filesystem sandbox.
-Only an explicit local job may run in place. An isolation requirement
-must survive retries and coordinator outages.
+While a coordinator answers, only an explicit local job runs in place. An
+isolation requirement must survive retries and coordinator outages.
 
 The CLI, named jobs and MCP share one isolation policy. `auto` follows the
 table above. `isolated` requires the project image or a guest for the target
 OS. `native` requires a trusted worker and skips guest setup. `sandbox`
 requires a native checkout and a working [MXC helper](integrations/mxc/README.md).
 The client resolves these constraints before shipment and the coordinator
-validates them again. A job that requires isolation never falls back to the
+validates them again. When no coordinator answers, a blocking `takt run`
+runs a portable job in the submitter's checkout, outside its project image,
+and says so. A job that requires isolation or a GPU never falls back to the
 submitter's checkout.
 
 Herdr Core owns the terminal session. Takt protects the agent process and

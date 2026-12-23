@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -55,6 +58,73 @@ func TestRunHereOnlyWithoutCoordinator(t *testing.T) {
 	}
 }
 
+// The checkout is no stand-in for a GPU machine or for the isolation a job
+// asks for: with no coordinator such a job doesn't run, and says why. What
+// a person sent to the checkout with --here still runs there.
+func TestNoGPUOrIsolatedJobRunsInPlace(t *testing.T) {
+	_, unreachable := coord.NewClient(t.TempDir()).Submit(context.Background(), model.Job{Command: "true"})
+	image := &model.Container{Source: "Dockerfile"}
+	for name, c := range map[string]struct {
+		job  model.Job
+		want bool
+	}{
+		"portable":             {model.Job{}, true},
+		"with an image":        {model.Job{Container: image}, true},
+		"native":               {model.Job{Isolation: "native"}, true},
+		"--feature cuda":       {model.Job{Needs: model.Needs{Features: []string{"cuda"}}}, false},
+		"--feature metal":      {model.Job{Needs: model.Needs{Features: []string{"metal"}}}, false},
+		"--gpu-mem":            {model.Job{Needs: model.Needs{GPUMemMB: 4096}}, false},
+		"a GPU devcontainer":   {model.Job{Container: &model.Container{GPU: true}}, false},
+		"--here --gpu-mem":     {model.Job{Here: true, Needs: model.Needs{GPUMemMB: 4096}}, true},
+		"--isolation isolated": {model.Job{Isolation: "isolated"}, false},
+		"--isolation sandbox":  {model.Job{Isolation: "sandbox"}, false},
+		"--feature mxc":        {model.Job{Needs: model.Needs{Features: []string{"mxc"}}}, false},
+		"--feature macos-vm":   {model.Job{Needs: model.Needs{Features: []string{"macos-vm"}}}, false},
+	} {
+		if got := runHereWithoutCoordinator(unreachable, c.job, nil); got != c.want {
+			t.Errorf("%s: run here = %v, want %v", name, got, c.want)
+		}
+	}
+
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "a"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git: %v: %s", err, out)
+		}
+	}
+	write := func(name, text string) {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ran := filepath.Join(dir, "ran")
+	run := func(args ...string) (string, int) {
+		_ = os.Remove(ran)
+		_, errOut, code := runTakt(t, shortStateDir(t), append(append([]string{"run", "--cwd", dir}, args...), "--", "touch", ran)...)
+		return errOut, code
+	}
+	write("Dockerfile", "FROM scratch\n")
+	if errOut, code := run(); code != 0 || !strings.Contains(errOut, "so this job runs here, outside its project image.") {
+		t.Errorf("with an image: exit %d: %s", code, errOut)
+	} else if _, err := os.Stat(ran); err != nil {
+		t.Error("it said it ran, and didn't")
+	}
+	for flag, why := range map[string]string{"--gpu-mem=4096": "this job uses a GPU", "--isolation=sandbox": "this job asks for isolation"} {
+		errOut, code := run(flag)
+		if _, err := os.Stat(ran); err == nil || code != exitUnreachable || !strings.Contains(errOut, why) {
+			t.Errorf("%s: exit %d, ran %v: %s", flag, code, err == nil, errOut)
+		}
+	}
+	// A devcontainer that requires a GPU, with no flag.
+	write(".devcontainer/devcontainer.json", `{"image": "webapp", "hostRequirements": {"gpu": true}}`)
+	if errOut, code := run(); code != exitUnreachable || !strings.Contains(errOut, "this job uses a GPU") {
+		t.Errorf("a GPU devcontainer: exit %d: %s", code, errOut)
+	}
+}
+
 // With the coordinator off, takt run printed the dial errors, an internal
 // URL, the same address twice and "mem=0MB". It says one line: which
 // coordinator, once, and a memory cap only when there is one; -v adds the
@@ -66,14 +136,17 @@ func TestRunsHereLineNamesTheCoordinatorOnce(t *testing.T) {
 	if !coord.Unreachable(err) {
 		t.Fatalf("no coordinator listening: %v", err)
 	}
-	line := runsHereLine(err, 0, false)
+	line := runsHereLine(err, 0, false, false)
 	if line != "takt: the coordinator (fresh-debian, 127.0.0.1) doesn't answer, so this job runs here." {
 		t.Fatalf("%q", line)
 	}
-	if line = runsHereLine(err, 2048, false); !strings.HasSuffix(line, "runs here, under a 2 GB memory cap.") {
+	if line = runsHereLine(err, 2048, false, false); !strings.HasSuffix(line, "runs here, under a 2 GB memory cap.") {
 		t.Fatalf("with a cap: %q", line)
 	}
-	if line = runsHereLine(err, 0, true); !strings.Contains(line, "\ntakt: connect to takt coordinator") || strings.Contains(line, "https://127.0.0.1:1, https://127.0.0.1:1") {
+	if line = runsHereLine(err, 2048, true, false); !strings.HasSuffix(line, "runs here, outside its project image, under a 2 GB memory cap.") {
+		t.Fatalf("with an image: %q", line)
+	}
+	if line = runsHereLine(err, 0, false, true); !strings.Contains(line, "\ntakt: connect to takt coordinator") || strings.Contains(line, "https://127.0.0.1:1, https://127.0.0.1:1") {
 		t.Fatalf("verbose: %q", line)
 	}
 	if got := noAnswerMessage(err); got != "The coordinator (fresh-debian, 127.0.0.1) doesn't answer." {
