@@ -167,7 +167,7 @@ An entry with `!` counts against another list only when it repeats that list's e
 
 There is no option or variable for it. To end `exclude` altogether, remove it from every branch and worktree, run `git fetch --prune`, and delete the file that the coordinator's refusal names. When a branch that nobody can change still has the list, keep `exclude` with only its entries, each with `!`: jobs then get every file, still without the history.
 
-A `takt.yml` elsewhere that can't be read, or a worktree whose folder isn't there, stops no job. `takt run` and `takt doctor` warn of it, and the lists that can be read hold. What only the unread one names is sent, so put it right soon: correct the file, reconnect to the server of a clone made with `--filter`, or run `git worktree prune`. A worktree on a drive that comes and goes isn't mentioned once it is locked (`git worktree lock`).
+A `takt.yml` elsewhere that can't be read, or a worktree whose folder isn't there, stops no job. `takt run` and `takt doctor` warn of it, and the lists that can be read hold. What only the unread one names is sent, so put it right soon: correct the file, commit the file itself where `takt.yml` is a link to one outside the repository, reconnect to the server of a clone made with `--filter`, or run `git worktree prune`. A worktree on a drive that comes and goes isn't mentioned once it is locked (`git worktree lock`).
 
 ### Start using it
 

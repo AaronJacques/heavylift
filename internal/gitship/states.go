@@ -108,18 +108,56 @@ func States(repoRoot, name string) (states []State, unread []string) {
 			unread = append(unread, fmt.Sprintf("%s can't be read: %v", file, err))
 		}
 	}
-	var lost []string
-	for _, c := range atTop(repoRoot, name, commits, func(c, body string) {
+	inCommit := func(c, body string) {
 		for _, from := range where[c] {
 			found(body, from, c, "")
 		}
-	}) {
+	}
+	links := map[string]string{} // out of the repository, by commit
+	var lost, astray []string
+	for _, c := range atTop(repoRoot, name, commits, inCommit, func(c, target string) { links[c] = target }) {
 		lost = append(lost, where[c]...)
+	}
+	for _, c := range commits {
+		target, ok := links[c]
+		if !ok {
+			continue
+		}
+		// What it leads to is on this machine, seen from a checkout.
+		read := false
+		for _, d := range dirs {
+			if data, ok := linked(d, target); ok {
+				read = true
+				inCommit(c, data)
+			}
+		}
+		if !read {
+			astray = append(astray, where[c]...)
+		}
+	}
+	if len(astray) > 0 {
+		unread = append(unread, fmt.Sprintf("%s of %s can't be read: it is a link to a file that isn't in the repository", name, andMore(astray)))
 	}
 	if len(lost) > 0 {
 		unread = append(unread, fmt.Sprintf("%s of %s can't be read: this clone doesn't have it (git clone --filter) and its server can't be reached, or it is damaged", name, andMore(lost)))
 	}
 	return states, unread
+}
+
+// linked reads the file that a link at the top of the checkout dir leads to.
+// A branch can name anything there, so nothing but a file is opened.
+func linked(dir, target string) (string, bool) {
+	if target == "" {
+		return "", false
+	}
+	if target = filepath.FromSlash(target); !filepath.IsAbs(target) {
+		target = filepath.Join(dir, target)
+	}
+	if st, err := os.Stat(target); err != nil || !st.Mode().IsRegular() {
+		return "", false
+	}
+	data, err := os.ReadFile(target)
+	return string(data), err == nil
 }
 
 func andMore(list []string) string {
@@ -171,8 +209,10 @@ func worktrees(repoRoot string, last func(sha, dir string)) (dirs, gone []string
 }
 
 // atTop calls found with the content that name has at the top of each of
-// commits, and returns those where it can't be read.
-func atTop(repoRoot, name string, commits []string, found func(commit, body string)) (lost []string) {
+// commits, and returns those where it can't be read. Where it is a link that
+// git can't follow it calls link, with the target if that is outside the
+// repository (from its top, or absolute), and with "" if it leads nowhere.
+func atTop(repoRoot, name string, commits []string, found func(commit, body string), link func(commit, target string)) (lost []string) {
 	env, asked := OwnEnv(), false
 	for len(commits) > 0 {
 		data, err := pipeGitEnv(repoRoot, env, strings.NewReader(strings.Join(commits, ":"+name+"\n")+":"+name+"\n"), "cat-file", "--batch", "--follow-symlinks")
@@ -186,7 +226,8 @@ func atTop(repoRoot, name string, commits []string, found func(commit, body stri
 				}
 				continue
 			}
-			// "<blob> blob <size>", or what became of a link: "dangling <size>".
+			// "<blob> blob <size>", or what became of a link: "symlink <size>"
+			// and its target, or "dangling", "loop" or "notdir" and the name.
 			size := -1
 			if len(f) == 2 || len(f) == 3 {
 				if s, err := strconv.Atoi(f[len(f)-1]); err == nil {
@@ -196,8 +237,14 @@ func atTop(repoRoot, name string, commits []string, found func(commit, body stri
 			if size < 0 || size >= len(rest) {
 				break
 			}
-			if data = rest[size+1:]; len(f) == 3 && f[1] == "blob" {
+			data = rest[size+1:]
+			switch {
+			case len(f) == 3 && f[1] == "blob":
 				found(commits[n], rest[:size])
+			case len(f) == 2 && f[0] == "symlink":
+				link(commits[n], rest[:size])
+			case len(f) == 2:
+				link(commits[n], "")
 			}
 		}
 		if n == len(commits) {

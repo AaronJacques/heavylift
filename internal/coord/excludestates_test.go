@@ -36,6 +36,21 @@ func cloneWithAnOldBranch(t *testing.T) (main, old, state string) {
 	return main, old, state
 }
 
+// linkOut leaves nothing of the clone's list but a branch, linked, where
+// takt.yml is a link to target. dir is the main checkout.
+func linkOut(t *testing.T, dir, target string) {
+	t.Helper()
+	gitIn(t, dir, "checkout", "-qfB", "linked", "old")
+	_ = os.Remove(filepath.Join(dir, "takt.yml"))
+	if err := os.Symlink(filepath.FromSlash(target), filepath.Join(dir, "takt.yml")); err != nil {
+		t.Skip(err)
+	}
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-qm", "link")
+	gitIn(t, dir, "checkout", "-q", "--detach", "HEAD~1")
+	gitIn(t, dir, "branch", "-qfD", "main")
+}
+
 func shipFrom(dir, state string, with ...string) (model.Job, error) {
 	j := model.Job{ID: "j", Command: "true", WorkDir: dir, WithDirs: with}
 	_, err := ShipProject(context.Background(), NewClient(state), nil, &j)
@@ -136,6 +151,12 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 		gitIn(t, main, "commit", "-qm", "link")
 		gitIn(t, main, "checkout", "-q", "--detach", "HEAD~2")
 		refused(t, old, state, nil, "takt.yml of the branch main")
+	})
+	t.Run("a link out of the repository, in the commit", func(t *testing.T) {
+		main, old, state := cloneWithAnOldBranch(t)
+		linkOut(t, main, "../shared.yml")
+		write(t, filepath.Dir(main), map[string]string{"shared.yml": "exclude: [prod.json, keys/]\n"})
+		refused(t, old, state, nil, "takt.yml of the branch linked")
 	})
 	t.Run("the clone was renamed", func(t *testing.T) { // another RepoID: the coordinator's mark doesn't hold
 		main, old, state := cloneWithAnOldBranch(t)
@@ -330,6 +351,19 @@ func TestWhatCannotBeReadElsewhereStopsNothing(t *testing.T) {
 	t.Run("a folder's broken one, and the word is in a command", func(t *testing.T) {
 		_, old, state := noList(t, "image: x\n")
 		write(t, old, map[string]string{"apps/takt.yml": "image: [\nprepare: rsync --exclude node_modules a b\n"})
+		warned(t, old, state)
+	})
+	for _, to := range []string{"../shared.yml", "ci/ignored.yml", "/dev/null"} {
+		t.Run("a link to a file that isn't here, "+to, func(t *testing.T) {
+			main, old, state := cloneWithAnOldBranch(t)
+			linkOut(t, main, to)
+			warned(t, old, state, "takt.yml of the branch linked", "can't be read: it is a link", "that one doesn't hold")
+		})
+	}
+	t.Run("a link to a file without a list", func(t *testing.T) {
+		main, old, state := cloneWithAnOldBranch(t)
+		linkOut(t, main, "../shared.yml")
+		write(t, filepath.Dir(main), map[string]string{"shared.yml": "image: x\n"})
 		warned(t, old, state)
 	})
 	t.Run("a worktree that isn't there", func(t *testing.T) {
