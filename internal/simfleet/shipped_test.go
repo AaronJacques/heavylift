@@ -68,3 +68,24 @@ func TestShippedBuildHasNoSimulation(t *testing.T) {
 		}
 	}
 }
+
+// A fleet's programs are built while its tests run, so Go's test cache
+// doesn't see them change: script/check has to run every test each time.
+func TestCheckRunsEveryTestEachTime(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "script", "check"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := 0
+	for l := range strings.Lines(string(raw)) {
+		if strings.HasPrefix(l, "go test ") {
+			runs++
+			if !strings.HasPrefix(l, "go test -count=1 ") {
+				t.Errorf("script/check may show an old result: %s", l)
+			}
+		}
+	}
+	if runs == 0 {
+		t.Error("script/check runs no tests")
+	}
+}
