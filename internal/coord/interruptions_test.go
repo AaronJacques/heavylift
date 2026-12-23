@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -33,17 +33,14 @@ func workingCalls(f *fakeWorker, seed uint64, res worker.ExecResult) map[string]
 			return nil, err
 		}
 		r := rand.New(rand.NewPCG(seed, uint64(req.Attempt)))
-		pause := func() error {
+		pause := func() {
 			select {
 			case <-ctx.Done():
-				return errors.New("the link broke")
+				panic(http.ErrAbortHandler) // the link broke: no answer gets back, not even an error
 			case <-time.After(time.Duration(r.IntN(150)) * time.Millisecond):
-				return nil
 			}
 		}
-		if err := pause(); err != nil {
-			return nil, err // it never got here
-		}
+		pause() // a link that breaks here is a start that never arrived
 		if _, err := start(ctx, args, bytes.NewReader(body), out); err != nil {
 			return nil, err
 		}
@@ -55,7 +52,8 @@ func workingCalls(f *fakeWorker, seed uint64, res worker.ExecResult) map[string]
 				f.results[key] = res
 			}
 		})
-		return nil, pause()
+		pause()
+		return nil, nil
 	}
 	calls["stop"] = func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
 		f.loseRuns(args[0] + "#")
