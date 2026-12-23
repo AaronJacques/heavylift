@@ -16,8 +16,12 @@ func (c *Coordinator) requeueWithoutGPU(j model.Job, name, why string) {
 	// the next probe on: until then the job would go straight back to it.
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if m, ok, _ := c.store.GetMachine(name); ok && m.Docker != nil {
-		m.Docker.GPUCaps = nil
+	if m, ok, _ := c.store.GetMachine(name); ok && (m.Docker != nil || m.WithDocker != nil) {
+		if m.Docker != nil {
+			m.Docker.GPUCaps = nil
+		} else {
+			m.WithDocker.Docker.GPUCaps = nil // Docker went meanwhile, too
+		}
 		m.Readiness = append(slices.DeleteFunc(m.Readiness, func(r model.ReadyItem) bool { return r.What == model.ContainerGPUWhat }),
 			model.ReadyItem{What: model.ContainerGPUWhat, Detail: model.ContainerGPUFailed + why,
 				RetryInSec: int(model.ContainerGPURetry / time.Second)})
@@ -25,14 +29,13 @@ func (c *Coordinator) requeueWithoutGPU(j model.Job, name, why string) {
 	}
 	// Its cancel or its time limit may have come first, while this waited for
 	// the lock: a job that is over stays over.
-	cur, ok, _ := c.store.GetJob(j.ID)
-	if !ok || cur.State != model.StateRunning || cur.Attempt() != j.Attempt() {
+	cur, ok := c.updateRunLocked(j, func(cur *model.Job) {
+		backToQueue(cur)
+		cur.Reason = "back in the queue: " + name + "'s Linux VM (WSL 2) had no GPU for it: " + why
+	})
+	if !ok {
 		return
 	}
-	j = cur
-	backToQueue(&j)
-	j.Reason = "back in the queue: " + name + "'s Linux VM (WSL 2) had no GPU for it: " + why
-	appendJobLog(j.LogPath, j.Reason)
-	_ = c.store.SaveJob(j)
+	appendJobLog(cur.LogPath, cur.Reason)
 	c.triggerTick()
 }

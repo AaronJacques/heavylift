@@ -1,6 +1,7 @@
 package coord
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -354,6 +355,29 @@ func TestAJobThatIsOverIsNotRequeuedWithoutItsGPU(t *testing.T) {
 		if m, _, _ := c.store.GetMachine("win-pc"); m.Docker.HasGPUCap("cuda") {
 			t.Errorf("%s: win-pc still offers its GPU", tc.name)
 		}
+	}
+}
+
+// A machine whose Docker went too, a moment after its GPU, is remembered
+// without the GPU: by what it could do before, the job would go there again.
+func TestAGPUThatIsGoneIsNotRemembered(t *testing.T) {
+	c, _, _ := powerCoord(t)
+	m := sleepyWindowsGPU("")
+	m.Docker.GPUCaps = []string{"cuda"}
+	if err := c.store.UpsertMachine(m); err != nil {
+		t.Fatal(err)
+	}
+	c.probeFn = func(context.Context, model.Machine) (model.Machine, error) { return dockerLess(m, false), nil }
+	if err := c.probeRemote(m, false); err != nil {
+		t.Fatal(err)
+	}
+	c.requeueWithoutGPU(cudaContainerJob(), "win-pc", "/dev/dxg is missing")
+	got, _, _ := c.store.GetMachine("win-pc")
+	if got.WithDocker == nil {
+		t.Fatal("its Docker isn't remembered: this shows nothing")
+	}
+	if got.LastWithDocker().Docker.HasGPUCap("cuda") {
+		t.Fatalf("remembered with its GPU: %+v", got.WithDocker)
 	}
 }
 
