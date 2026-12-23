@@ -19,6 +19,8 @@ type Machine struct {
 	LinuxVM bool `json:"linux_vm,omitempty"`
 	// IgnoresWake is a machine that sleeps through wake packets.
 	IgnoresWake bool `json:"ignores_wake,omitempty"`
+	// AnswersAfter is how long its worker takes to say how the machine is.
+	AnswersAfter time.Duration `json:"answers_after,omitempty"`
 	// Lacks are the coordinator's calls its worker is too old to know.
 	Lacks []string `json:"lacks,omitempty"`
 }

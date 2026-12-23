@@ -121,6 +121,7 @@ func simCalls(dir string, m Machine, asleep func()) map[string]link.Command {
 		if err != nil {
 			return nil, err
 		}
+		time.Sleep(m.AnswersAfter)
 		p := m.now()
 		p.PubKey, err = secrets.EnsureWorkerKey("")
 		return p, err

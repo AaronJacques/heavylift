@@ -16,8 +16,9 @@ import (
 
 // FallbackAfter is how long a regular machine must be offline without a
 // word before a fallback machine takes its work: a worker that restarts to
-// update, or a network blip, is back sooner.
-const FallbackAfter = 2 * time.Minute
+// update, or a network blip, is back sooner. Only a simulated fleet's is
+// shorter.
+var FallbackAfter = 2 * time.Minute
 
 // FallbackWhy is what FallbackFor went by, for the wait reason and the note
 // on a job's start.
