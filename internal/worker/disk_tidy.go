@@ -154,6 +154,13 @@ func (e *tidyEnv) checkoutItems(ctx context.Context) []tidyItem {
 					continue
 				}
 				used = latest(used, j.ended)
+				if !e.preview {
+					last, _ := lastAttempt(j.dirs)
+					dirs, _ := filepath.Glob(filepath.Join(e.jobs, sanitizeUnit(c.Name())+"-r*"))
+					if now, _ := lastAttempt(dirs); now == last { // none began meanwhile
+						dropDataCopies(e.root, last) // the runner ended without it, as when the machine went down
+					}
+				}
 			}
 			add(filepath.Join(repo, c.Name()), "the checkout of job "+c.Name(), used, checkoutMaxAge, removeCache)
 		}

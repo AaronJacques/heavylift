@@ -35,16 +35,22 @@ import (
 // Stop terminates every attempt of a job and everything it started.
 func Stop(jobID string) error {
 	defer StopContainers(jobID, -1)
-	return stopJob(sanitizeUnit(jobID), -1)
+	stopJob(sanitizeUnit(jobID), -1)
+	return nil
 }
 
 // StopAttempt terminates one attempt of a job and everything it started.
 func StopAttempt(jobID string, attempt int) error {
 	defer StopContainers(jobID, attempt)
-	return stopJob(sanitizeUnit(jobID), attempt)
+	stopJob(sanitizeUnit(jobID), attempt)
+	return nil
 }
 
-func stopJob(clean string, attempt int) error {
+func stopJob(clean string, attempt int) {
+	stopAndClear(clean, attempt, func() { stopProcesses(clean, attempt) })
+}
+
+func stopProcesses(clean string, attempt int) {
 	if hasSystemdUser() {
 		for _, unit := range jobUnits(clean, attempt) {
 			_ = exec.Command("systemctl", "--user", "stop", unit).Run()
@@ -58,7 +64,6 @@ func stopJob(clean string, attempt int) error {
 	for _, dir := range jobRuntimeDirs(clean, attempt) {
 		stopRuntimeDirProcesses(dir)
 	}
-	return nil
 }
 
 // jobUnits names every systemd unit an attempt can run in: the job scope

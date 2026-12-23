@@ -895,7 +895,7 @@ func receiveSnapshot(repoID string, refs []string, stdin io.Reader) error {
 }
 
 // collectArtifacts writes a gzipped tar of the files matching patterns in
-// a job's checkout (or workDir) to out.
+// a job's checkout (or workDir) to out, but none from its data folders.
 func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.Writer) error {
 	dir := workDir
 	if repoID != "" && jobID != "" {
@@ -903,6 +903,17 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 	}
 	var files []string
 	seen := map[string]bool{}
+	var data []fs.FileInfo
+	if repoID != "" && jobID != "" {
+		data = keptData(jobID)
+	}
+	isData := func(folder string) bool {
+		if len(data) == 0 {
+			return false
+		}
+		info, err := os.Stat(folder)
+		return err == nil && slices.ContainsFunc(data, func(d fs.FileInfo) bool { return os.SameFile(d, info) })
+	}
 	add := func(p string) {
 		if rel, err := filepath.Rel(dir, p); err == nil && !strings.HasPrefix(rel, "..") && !seen[rel] {
 			seen[rel] = true
@@ -916,6 +927,13 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 			if err != nil {
 				continue
 			}
+			in := false
+			for p := m; !in && len(p) > len(dir); p = filepath.Dir(p) {
+				in = isData(p)
+			}
+			if in {
+				continue
+			}
 			if st.Mode().IsRegular() {
 				add(m)
 				continue
@@ -924,6 +942,9 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 				// A folder (takt.yml's "artifacts: tmp/screenshots/")
 				// brings back the files in it.
 				_ = filepath.WalkDir(m, func(p string, d fs.DirEntry, err error) error {
+					if err == nil && d.IsDir() && isData(p) {
+						return fs.SkipDir
+					}
 					if err == nil && d.Type().IsRegular() {
 						add(p)
 					}

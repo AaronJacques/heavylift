@@ -398,7 +398,7 @@ func runMacJob(ctx context.Context, req ExecRequest, out io.Writer) ExecResult {
 	if err != nil {
 		return ExecResult{ExitCode: 1, InfraError: "git checkout: " + err.Error()}
 	}
-	removeData, bad := data.copyTo(ctx, workDir, out)
+	removeData, bad := data.copyTo(ctx, root, workDir, out)
 	if bad != nil {
 		return *bad
 	}

@@ -1,8 +1,11 @@
 package worker
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -139,6 +142,39 @@ func TestDataPlaceNeverFollowsALink(t *testing.T) {
 			t.Fatalf("a link at %s led out of the checkout: %v", link, err)
 		}
 	}
+	// The job may have put one where its own root was, or a folder on the way.
+	for _, link := range []string{"job", "job/app", "job/app/data"} {
+		base, own := t.TempDir(), t.TempDir()
+		rest, _ := strings.CutPrefix("job/app/data/images/keep.txt", link+"/")
+		keep := filepath.Join(own, filepath.FromSlash(rest))
+		write(keep)
+		at := filepath.Join(base, filepath.FromSlash(link))
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(own, at); err != nil {
+			t.Skip(err)
+		}
+		if err := removeDataCopy(filepath.Join(base, "job"), "app/data/images"); err == nil {
+			t.Errorf("a link at %s was followed", link)
+		}
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("a link at %s led to a person's files: %v", link, err)
+		}
+	}
+	// Nor one that stays beside the job: another job's checkout is there.
+	repo := t.TempDir()
+	other := filepath.Join(repo, "other", "app", "data", "images", "keep.txt")
+	write(other)
+	if err := os.Symlink("other", filepath.Join(repo, "job")); err != nil {
+		t.Skip(err)
+	}
+	if err := removeDataCopy(filepath.Join(repo, "job"), "app/data/images"); err == nil {
+		t.Error("a link to another job's checkout was followed")
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("a link led to another job's data: %v", err)
+	}
 	// What the repository tracks there makes way; beside it nothing changes.
 	root := t.TempDir()
 	write(filepath.Join(root, "data", "images", "tracked.jpg"))
@@ -196,5 +232,63 @@ func TestJobWithoutItsDataSaysWhatHelps(t *testing.T) {
 	req.Data[0].Path = "../x"
 	if got := run(); !strings.HasPrefix(got, "bad data folder") {
 		t.Errorf("a bad place: %q", got)
+	}
+}
+
+// Whatever kept a copy from being removed, no artifact comes from it: a
+// pattern that covers it would read all of it into memory.
+func TestArtifactsNeverComeFromDataFolders(t *testing.T) {
+	dataWorker(t, 50*gb, 100*gb)
+	req := ExecRequest{JobID: "20991231-000000-0000da7f", RepoID: strings.Repeat("a", 16), RepoPath: "app", With: []model.WithRepo{{Path: "lib"}},
+		Data: []model.DataSet{{Path: "data/images"}, {Path: "labels"}}}
+	run := JobRuntimeDir(req.JobID, 0)
+	t.Cleanup(func() { _ = os.RemoveAll(run) })
+	root := gitship.JobRoot("", req.RepoID, req.JobID)
+	raw, _ := json.Marshal(req)
+	for p, content := range map[string]string{
+		filepath.Join(run, "req.json"):                                      string(raw),
+		filepath.Join(root, "app", "data", "images", "a.jpg"):               "one",
+		filepath.Join(root, "app", "data", "images", "sub", "b.jpg"):        "two",
+		filepath.Join(root, "app", "labels"+removedData, "l.txt"):           "three",
+		filepath.Join(root, "app", "data", "result.txt"):                    "result",
+		filepath.Join(root, "app", "data", "images-small", "thumbnail.jpg"): "small",
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ pattern, want string }{
+		{"app/data", "app/data/images-small/thumbnail.jpg app/data/result.txt"},
+		{"app/data/*", "app/data/images-small/thumbnail.jpg app/data/result.txt"},
+		{"app/data/images/sub/*.jpg", ""},
+		{"app/*/*.txt", "app/data/result.txt"},
+	} {
+		var out bytes.Buffer
+		if err := collectArtifacts(req.RepoID, req.JobID, "", []string{c.pattern}, &out); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		if out.Len() > 0 {
+			gz, err := gzip.NewReader(&out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for tr := tar.NewReader(gz); ; {
+				h, err := tr.Next()
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, h.Name)
+			}
+		}
+		if s := strings.Join(got, " "); s != c.want {
+			t.Errorf("%s brings %q, want %q", c.pattern, s, c.want)
+		}
 	}
 }

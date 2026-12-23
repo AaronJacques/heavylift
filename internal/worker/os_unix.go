@@ -760,7 +760,7 @@ func runNativeCheckout(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	if err != nil {
 		return ExecResult{ExitCode: 1, InfraError: "git checkout: " + err.Error()}
 	}
-	removeData, bad := data.copyTo(ctx, repo, out)
+	removeData, bad := data.copyTo(ctx, root, repo, out)
 	if bad != nil {
 		return *bad
 	}

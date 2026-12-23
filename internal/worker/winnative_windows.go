@@ -42,7 +42,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 	if err != nil {
 		return ExecResult{ExitCode: 1, InfraError: "git checkout: " + err.Error()}
 	}
-	removeData, bad := data.copyTo(ctx, repoRoot, out)
+	removeData, bad := data.copyTo(ctx, root, repoRoot, out)
 	if bad != nil {
 		return *bad
 	}

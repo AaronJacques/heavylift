@@ -26,19 +26,23 @@ func jobObjectName(jobID string, attempt int) string {
 // Stop terminates every attempt of a job and everything it started.
 func Stop(jobID string) error {
 	defer stopWSLJob(jobID) // a container job's containers, in the WSL distro
-	for _, dir := range jobRuntimeDirs(sanitizeUnit(jobID), -1) {
-		stopAttemptDir(dir)
-	}
+	stopAttempts(sanitizeUnit(jobID), -1)
 	return nil
 }
 
 // StopAttempt terminates one attempt of a job and everything it started.
 func StopAttempt(jobID string, attempt int) error {
 	defer stopWSLJob(jobID)
-	for _, dir := range jobRuntimeDirs(sanitizeUnit(jobID), attempt) {
-		stopAttemptDir(dir)
-	}
+	stopAttempts(sanitizeUnit(jobID), attempt)
 	return nil
+}
+
+func stopAttempts(clean string, attempt int) {
+	stopAndClear(clean, attempt, func() {
+		for _, dir := range jobRuntimeDirs(clean, attempt) {
+			stopAttemptDir(dir)
+		}
+	})
 }
 
 // stopAttemptDir ends the attempt whose runtime directory is dir: its Job
@@ -114,7 +118,7 @@ func Reap(keep map[string]bool, grace time.Duration, owner string) ReapResult {
 	dirs, _ := os.ReadDir(base)
 	for _, d := range dirs {
 		key := d.Name()
-		job, _, ok := splitAttemptKey(key)
+		job, attempt, ok := splitAttemptKey(key)
 		if !ok || !d.IsDir() || keep[key] || !coordinatorJobID.MatchString(job) {
 			continue
 		}
@@ -129,7 +133,7 @@ func Reap(keep map[string]bool, grace time.Duration, owner string) ReapResult {
 		if !OwnsJob(job, owner) {
 			continue
 		}
-		stopAttemptDir(dir)
+		stopAttempts(job, attempt)
 		res.Reaped = append(res.Reaped, key)
 	}
 	if ReapWindowsVMs != nil {
