@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -68,6 +70,17 @@ func TestCompletionSubscription(t *testing.T) {
 	}
 }
 
+// listeners are the folders of the servers listening for a session's jobs.
+func listeners(t *testing.T, key string) []string {
+	t.Helper()
+	root, prefix := listenerDir(key)
+	dirs, err := filepath.Glob(filepath.Join(root, prefix+"*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dirs
+}
+
 func TestDetachedCLICompletionIsScopedToSubscriber(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("TAKT_SESSION", "first")
@@ -75,8 +88,17 @@ func TestDetachedCLICompletionIsScopedToSubscriber(t *testing.T) {
 	cs, c := agentSessionWith(t, &mcp.ClientOptions{ResourceUpdatedHandler: func(_ context.Context, r *mcp.ResourceUpdatedNotificationRequest) { updates <- r.Params.URI }})
 	ctx, cancel := context.WithTimeout(t.Context(), submitWait)
 	defer cancel()
+	before := listeners(t, "first")
 	if err := cs.Subscribe(ctx, &mcp.SubscribeParams{URI: completionURI}); err != nil {
 		t.Fatal(err)
+	}
+	// Subscribe returns before the server has it: a job handed over until
+	// then has nobody listening.
+	for !slices.ContainsFunc(listeners(t, "first"), func(d string) bool { return !slices.Contains(before, d) }) {
+		if ctx.Err() != nil {
+			t.Fatal("the server never listened")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	var want string
 	for _, key := range []string{"second", "first"} {
