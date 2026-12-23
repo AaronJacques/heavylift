@@ -1,6 +1,7 @@
 package gitship
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -131,7 +132,7 @@ func mainCheckout(dir string) string {
 		return filepath.Dir(resolve(string(b)))
 	}
 	for _, file := range []string{"config.worktree", "config"} {
-		if _, err := os.Stat(filepath.Join(dir, file)); err != nil {
+		if b, err := os.ReadFile(filepath.Join(dir, file)); err != nil || !bytes.Contains(bytes.ToLower(b), []byte("worktree")) {
 			continue
 		}
 		if out, err := outputGitEnv(dir, OwnEnv(), "config", "--file", filepath.Join(dir, file), "--get", "core.worktree"); err == nil {

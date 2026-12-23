@@ -194,25 +194,34 @@ func misnamed(root string) error {
 	return nil
 }
 
-// Excludes are the files snapshots of the repository at repoRoot leave out:
-// what its top-level takt.yml's exclude names, and that of each repository
-// it is a submodule of. An error means the list can't be known, and then
-// nothing of the repository may be sent.
-func Excludes(repoRoot string) (gitship.Excludes, error) {
-	var ex gitship.Excludes
+// level is a repository whose exclude holds for another: that one itself,
+// or one it is a submodule of, where it sits at prefix.
+type level struct {
+	root, prefix string
+	patterns     []string
+}
+
+func (l level) file() string { return filepath.Join(l.root, "takt.yml") }
+
+// levels are the repositories whose lists hold for the one at repoRoot, it
+// first. An error means a list can't be known, and then nothing of the
+// repository may be sent.
+func levels(repoRoot string) ([]level, error) {
+	var out []level
 	prefix := ""
 	for root := repoRoot; ; {
+		l := level{root: root, prefix: prefix}
 		if err := misnamed(root); err != nil {
 			return nil, err
 		}
-		file := filepath.Join(root, "takt.yml")
-		cfg := &Config{}
-		if there, err := exists(file); err != nil {
+		if there, err := exists(l.file()); err != nil {
 			return nil, err
 		} else if there {
-			if cfg, err = LoadYAML(file); err != nil {
+			cfg, err := LoadYAML(l.file())
+			if err != nil {
 				return nil, fmt.Errorf("%s: %w", root, err)
 			}
+			l.patterns = cfg.Exclude
 		}
 		// takt.toml has no exclude, and says so when it is given one.
 		if there, err := exists(filepath.Join(root, "takt.toml")); err != nil {
@@ -222,19 +231,38 @@ func Excludes(repoRoot string) (gitship.Excludes, error) {
 				return nil, err
 			}
 		}
-		if len(cfg.Exclude) > 0 {
-			ex = append(ex, gitship.ExcludeRule{File: file, Prefix: prefix, Patterns: cfg.Exclude})
-		}
+		out = append(out, l)
 		super, place, err := gitship.Superproject(root)
 		if err != nil {
 			return nil, err
 		}
 		if super == "" {
-			return ex, excludeBelow(repoRoot, ex)
+			return out, excludeBelow(repoRoot, excludes(out))
 		}
 		prefix = path.Join(place, prefix)
 		root = super
 	}
+}
+
+func excludes(levels []level) gitship.Excludes {
+	var ex gitship.Excludes
+	for _, l := range levels {
+		if len(l.patterns) > 0 {
+			ex = append(ex, gitship.ExcludeRule{File: l.file(), Prefix: l.prefix, Patterns: l.patterns})
+		}
+	}
+	return ex
+}
+
+// Excludes are the files snapshots of the repository at repoRoot leave out:
+// what its top-level takt.yml's exclude names, and that of each repository
+// it is a submodule of.
+func Excludes(repoRoot string) (gitship.Excludes, error) {
+	l, err := levels(repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	return excludes(l), nil
 }
 
 func exists(file string) (bool, error) {

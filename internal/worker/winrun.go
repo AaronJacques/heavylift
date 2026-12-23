@@ -94,11 +94,7 @@ func runWindowsRunCLI(args []string) int {
 // shipWindowsRun puts a snapshot of repoRoot, without the files takt.yml's
 // exclude names, into the bare repository req's VM is given.
 func shipWindowsRun(repoRoot string, req *ExecRequest) error {
-	ex, err := config.Excludes(repoRoot)
-	if err != nil {
-		return err
-	}
-	snap, err := gitship.TakeSnapshot(repoRoot, ex)
+	ex, snap, err := new(config.Lists).Take(repoRoot)
 	if err != nil {
 		return err
 	}

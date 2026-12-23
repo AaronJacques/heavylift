@@ -3,7 +3,6 @@ package coord
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -223,23 +222,18 @@ type shipments struct {
 	list  []shipment
 	kept  []string           // the files exclude keeps here: from the top of the job's own checkout, or absolute for a repository beside it
 	rules []gitship.Excludes // of each repository
-	used  map[string]bool    // the patterns that name a file, of any of them (PatternKey)
+	lists config.Lists
 }
 
 // take snapshots the repository at root, to be sent as ref, without the
 // files exclude names. place is where it is in the job's own checkout: "."
 // for that itself, "" for a repository beside it.
 func (s *shipments) take(root, ref, what, place string) (shipment, error) {
-	ex, err := config.Excludes(root)
-	if err != nil {
-		return shipment{}, err
-	}
-	snap, err := gitship.TakeSnapshot(root, ex)
+	ex, snap, err := s.lists.Take(root)
 	if err != nil {
 		return shipment{}, err
 	}
 	s.rules = append(s.rules, ex)
-	maps.Copy(s.used, snap.Used)
 	for _, f := range snap.Left {
 		if place == "" {
 			f = filepath.Join(root, filepath.FromSlash(f))
@@ -278,12 +272,12 @@ func (s *shipments) hasImage(spec *model.Container) error {
 // or the error that stops it. applies is false when no list is involved.
 func PreviewExclude(repoRoot string, cfg *config.Config, spec *model.Container) (applies bool, kept, unused []string, err error) {
 	// Most projects have no list: don't read all their files to say so.
-	ex, err := config.Excludes(repoRoot)
+	any, err := new(config.Lists).Any(repoRoot)
 	if err != nil {
 		return false, nil, nil, err
 	}
 	subs, err := gitship.Submodules(repoRoot)
-	if err == nil && len(ex) == 0 && len(subs) == 0 && (cfg == nil || len(cfg.With) == 0) {
+	if err == nil && !any && len(subs) == 0 && (cfg == nil || len(cfg.With) == 0) {
 		return false, nil, nil, nil
 	}
 	ships, err := takeSnapshots(repoRoot, cfg, &model.Job{WorkDir: repoRoot})
@@ -305,7 +299,7 @@ func (s *shipments) filtered() bool {
 func (s *shipments) unused() []string {
 	var out []string
 	for _, ex := range s.rules {
-		for _, p := range ex.Unused(s.used) {
+		for _, p := range ex.Unused(s.lists.Used) {
 			if !slices.Contains(out, p) {
 				out = append(out, p)
 			}
@@ -382,7 +376,7 @@ func sameDir(a, b string) bool {
 // one of them fails, nothing has left this machine. It records the
 // repositories beside and inside the job's own on j.
 func takeSnapshots(repoRoot string, cfg *config.Config, j *model.Job) (*shipments, error) {
-	s := &shipments{used: map[string]bool{}}
+	s := &shipments{}
 	own, err := s.take(repoRoot, fmt.Sprintf("refs/takt/snap-%d", time.Now().UnixNano()), "git snapshot", ".")
 	if err != nil {
 		return nil, fmt.Errorf("snapshot %s: %w", filepath.Base(repoRoot), err)
