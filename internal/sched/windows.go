@@ -254,6 +254,62 @@ func WSLGPURefusal(m model.Machine, j model.Job, n model.Needs) Refusal {
 	return Refusal{State: vm + "no GPU: its worker is older than the coordinator and can't check it; it takes the job once it updates"}
 }
 
+// OnceGPUChecked is m as it may be once its worker has said whether
+// containers reach its GPU: for whether a machine is worth waking, or
+// keeping awake, for a job. It is m itself unless that is still open: the
+// check is due or running, or the worker is from before it. A check that
+// failed is an answer.
+func OnceGPUChecked(m model.Machine) model.Machine {
+	if !NativeWindows(m) || m.Docker == nil || !m.HasFeature("cuda") || m.Docker.HasGPUCap("cuda") {
+		return m
+	}
+	for _, r := range m.Readiness {
+		if r.What == model.ContainerGPUWhat && strings.HasPrefix(r.Detail, model.ContainerGPUFailed) {
+			return m
+		}
+	}
+	return withContainerCuda(m)
+}
+
+func withContainerCuda(m model.Machine) model.Machine {
+	d := *m.Docker
+	d.GPUCaps = append(slices.Clone(d.GPUCaps), "cuda")
+	m.Docker = &d
+	return m
+}
+
+// AwayGPUWait names the Windows machine that container job j, sized n,
+// waits for when every machine that could run it is away and what keeps it
+// from that one is its containers' GPU, not proven yet or failed its
+// check; and why: "asleep, and its Linux VM (WSL 2) gives containers no GPU
+// yet: ...". open says there is no answer yet, so it is worth waking. on is
+// "" without such a machine.
+func AwayGPUWait(machines []model.Machine, j model.Job, n model.Needs) (on, why string, open bool) {
+	for _, m := range machines {
+		if m.Online && !m.Asleep() || StoppedFor(m, j) || !FeaturesFit(m, j, n) {
+			continue
+		}
+		if RunsKind(m, j, n) {
+			return "", "", false // it waits for that one, whatever this one says
+		}
+		if !NativeWindows(m) || m.Docker == nil || !RunsKind(withContainerCuda(m), j, n) || on != "" && open {
+			continue
+		}
+		worth := RunsKind(OnceGPUChecked(m), j, n)
+		if on != "" && !worth {
+			continue
+		}
+		away := "offline"
+		if m.Asleep() {
+			away = "asleep"
+		}
+		// Without when it checks again, or updates: not while it is away.
+		state, _, _ := strings.Cut(WSLGPURefusal(m, j, n).State, "; ")
+		on, why, open = m.Name, away+", and "+state, worth
+	}
+	return on, why, open
+}
+
 // windowsLinuxVMState is why Windows machine m, with no Linux VM running,
 // waits to take a container job, with what to do: what it lacks for WSL 2
 // and the command that fixes it (takt doctor's), that its Linux VM is off,

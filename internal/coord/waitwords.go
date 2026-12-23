@@ -178,6 +178,15 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 		if needs != "" {
 			short = "Waits for a machine with " + joinAnd(asked)
 		}
+		// A Windows machine that is away, and whose containers' GPU is open or
+		// failed its check: name it, and what the check said.
+		if on, why, open := sched.AwayGPUWait(all, j, n); on != "" {
+			short := "Waits for " + on
+			if open {
+				short += " to wake"
+			}
+			return waitWords{why: withNeeds("waits for "+on+": "+why, "; "), short: short, person: !open}
+		}
 		if why, ok := sched.GPUCapWait(all, n.Features); ok {
 			return waitWords{why: why, short: short}
 		}

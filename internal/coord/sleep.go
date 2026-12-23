@@ -494,7 +494,7 @@ func (c *Coordinator) powerTickForLocked(machines []model.Machine, running, unpl
 			if m.CommandPower && targets[j.ID] != m.Name {
 				continue
 			}
-			if targets[j.ID] == m.Name || sched.MachineFitsStatic(awake, j, sched.EffectiveNeeds(j, history), now) {
+			if targets[j.ID] == m.Name || sched.MachineFitsStatic(sched.OnceGPUChecked(awake), j, sched.EffectiveNeeds(j, history), now) {
 				name := m.Name
 				if c.wokeAt == nil {
 					c.wokeAt = map[string]time.Time{}
@@ -550,7 +550,7 @@ func (c *Coordinator) powerTickForLocked(machines []model.Machine, running, unpl
 		}
 		wanted := false
 		for _, j := range unplaced {
-			if sched.MachineFitsStatic(m, j, sched.EffectiveNeeds(j, history), now) {
+			if sched.MachineFitsStatic(sched.OnceGPUChecked(m), j, sched.EffectiveNeeds(j, history), now) {
 				wanted = true
 				break
 			}

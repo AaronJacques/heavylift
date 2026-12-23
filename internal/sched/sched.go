@@ -688,7 +688,17 @@ func Plan(snap Snapshot) []Action {
 				}
 			}
 			// Waits. An asleep machine it fits on is woken by the coordinator.
-			if w := wakeFor(snap, j, n, waking, now); w != "" && !j.Here {
+			w := wakeFor(snap, j, n, waking, now)
+			if w == "" {
+				// Or one that hasn't said yet whether containers reach its GPU.
+				open := snap
+				open.Machines = slices.Clone(snap.Machines)
+				for i, m := range open.Machines {
+					open.Machines[i] = OnceGPUChecked(m)
+				}
+				w = wakeFor(open, j, n, waking, now)
+			}
+			if w != "" && !j.Here {
 				waking[w] = waking[w].add(machines[w], j, n, n.Cores)
 				actions = append(actions, Action{Kind: ActionWait, JobID: j.ID, Machine: w, Reason: "waking " + w + " (no awake machine has room)"})
 			}
