@@ -50,6 +50,11 @@ func waitWordsFor(j model.Job, machines []model.MachineStatus, used map[string]s
 	if draining {
 		return waitWords{why: "coordinator draining for restart", short: "Waits for the coordinator to restart", n: n}
 	}
+	if m, ok := sched.Silent(plain, j, n, now); ok && (waking == "" || strings.HasPrefix(waking, "waking "+m.Name+" (")) {
+		w := silentWords(m, now)
+		w.n = n
+		return w
+	}
 	if waking != "" {
 		return waitWords{why: waking, short: heldSentence(waking), n: n}
 	}
@@ -76,6 +81,24 @@ func waitWordsFor(j model.Job, machines []model.MachineStatus, used map[string]s
 		w.why, w.room = clampNote+"; "+w.why, ""
 	}
 	return w
+}
+
+// silentAfter is how long a machine that connected may take to answer before
+// a wait for it says that someone has to look: its first probe takes seconds.
+const silentAfter = 2 * time.Minute
+
+// silentWords says that a job waits for m, which is connected but hasn't
+// answered since.
+func silentWords(m model.Machine, now time.Time) waitWords {
+	label := machineLabelFor(m)
+	if m.LinkedSince.IsZero() || now.Sub(m.LinkedSince) < silentAfter {
+		return waitWords{why: "waits for " + label + ", which has just connected", short: "Waits for " + label}
+	}
+	return waitWords{
+		why:    fmt.Sprintf("waits for %s, which is connected since %s but doesn't answer: restart Takt or the machine there", label, sched.SinceClock(m.LinkedSince, now)),
+		short:  label + " is connected but doesn't answer",
+		person: true,
+	}
 }
 
 // refusalWords words what keeps j from the machines that could run it:

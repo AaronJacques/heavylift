@@ -2,6 +2,7 @@ package coord
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -136,6 +137,18 @@ func TestAConnectedMachineIsNotAway(t *testing.T) {
 	}
 	st, err := c.Status()
 	if err != nil || len(st.Queued) != 1 || st.Queued[0].WaitReason != "waits for win-pc, which has just connected" {
+		t.Fatalf("status: %v, %+v", err, st.Queued)
+	}
+	if st.Queued[0].WaitNeedsPerson {
+		t.Fatal("someone is asked to look at a machine that has just connected")
+	}
+	// Still silent after minutes, someone has to look.
+	c.mu.Lock()
+	c.connectedAt["win-pc"] = time.Now().Add(-silentAfter)
+	c.mu.Unlock()
+	st, err = c.Status()
+	if err != nil || len(st.Queued) != 1 || !strings.HasPrefix(st.Queued[0].WaitReason, "waits for win-pc, which is connected since ") ||
+		!strings.Contains(st.Queued[0].WaitReason, "doesn't answer") || !st.Queued[0].WaitNeedsPerson {
 		t.Fatalf("status: %v, %+v", err, st.Queued)
 	}
 	answers()

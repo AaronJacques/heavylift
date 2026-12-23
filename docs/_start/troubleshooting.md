@@ -65,6 +65,7 @@ A [fallback machine](/add-machines/#a-laptop-you-work-on) takes a job only while
 - *waits for win-pc, offline since 14:02; laptop, the fallback machine, takes it at 14:04 unless win-pc is back*: nothing to do.
 - *needs cuda: waits for win-pc, off since 14:02; the fallback machine laptop runs no GPU jobs*: turn that machine on.
 - *win-pc is offline since 14:02, and laptop can't take it: it runs container jobs in its Linux VM, which is off*: run the command it names.
+- *waits for win-pc, which is connected since 14:02 but doesn't answer*: the machine is there, so the laptop doesn't stand in for it, but Takt's worker on it hangs. Restart that machine, or Takt's worker on it.
 
 To run a job on the laptop now, use `--machine laptop`, or `--here` for your checkout as it is.
 

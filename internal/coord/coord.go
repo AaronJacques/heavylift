@@ -2256,6 +2256,9 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 
 	c.mu.Lock()
 	c.sealedForLocked(queued) // their wait reasons name machines without their secrets
+	for i := range machines {
+		machines[i].LinkedSince = c.connectedAt[machines[i].Name]
+	}
 	draining := c.draining
 	held := make(map[string]string, len(c.held))
 	for k, v := range c.held {

@@ -100,6 +100,29 @@ func ableFor(machines []model.Machine, j model.Job, n model.Needs, now time.Time
 	return nil
 }
 
+// Silent is the machine j, sized n, waits for although its link is up: it
+// could run j and hasn't answered since it connected, while no machine that
+// answers could.
+func Silent(machines []model.Machine, j model.Job, n model.Needs, now time.Time) (model.Machine, bool) {
+	sent := j.Here || j.PinMachine != "" // only then to a fallback machine
+	for _, n := range []model.Needs{n, leastOf(n)} {
+		var silent *model.Machine
+		for i, m := range machines {
+			switch {
+			case m.Fallback && !sent || StoppedFor(m, j) || m.Draining() || m.Asleep() || !couldRun(m, j, n, now):
+			case m.Online:
+				return model.Machine{}, false
+			case m.Linked && silent == nil:
+				silent = &machines[i]
+			}
+		}
+		if silent != nil {
+			return *silent, true
+		}
+	}
+	return model.Machine{}, false
+}
+
 // leastOf is n at the smallest size a clamped job runs with (ClampNeeds).
 func leastOf(n model.Needs) model.Needs {
 	n.MemMB, n.Cores = min(n.MemMB, MinLearnedMemMB), 1

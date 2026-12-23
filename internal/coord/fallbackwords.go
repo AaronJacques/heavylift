@@ -71,11 +71,6 @@ func fallbackWords(j model.Job, n model.Needs, machines []model.Machine, ok bool
 		}
 		return waitWords{}, false
 	}
-	if i := slices.IndexFunc(why.Waiting, func(m model.Machine) bool { return m.Linked && !m.Online && !m.Asleep() }); i >= 0 &&
-		!slices.ContainsFunc(why.Waiting, func(m model.Machine) bool { return m.Online }) {
-		label := machineLabelFor(why.Waiting[i])
-		return waitWords{why: "waits for " + label + ", which has just connected", short: "Waits for " + label}, true
-	}
 	if len(why.Waiting) > 0 && why.Until.IsZero() {
 		return waitWords{}, false // one is there, or being woken: it waits for that one
 	}

@@ -287,6 +287,7 @@ type Machine struct {
 	// Online. Filled in where jobs are placed and their waits worded, never
 	// stored.
 	Linked      bool          `json:"-"`
+	LinkedSince time.Time     `json:"-"` // since when, for the wait reasons (zero: just now)
 	LastProbeAt time.Time     `json:"last_probe_at"`
 	Docker      *DockerEngine `json:"docker,omitempty"`      // Reachable Docker daemon, if any
 	WithDocker  *WithDocker   `json:"with_docker,omitempty"` // what it could do when it last had Docker, while it has none
