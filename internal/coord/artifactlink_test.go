@@ -21,6 +21,12 @@ import (
 // collect answers the nth try to collect it.
 func passedRun(t *testing.T, f *fakeWorker, left time.Duration, collect func(ctx context.Context, n int) ([]byte, error), res ...worker.ExecResult) (stateDir string, c *Coordinator, drop context.CancelFunc, j model.Job) {
 	t.Helper()
+	return passedRunOf(t, f, left, func(*model.Job) {}, collect, res...)
+}
+
+// passedRunOf is passedRun of a job that change has made another.
+func passedRunOf(t *testing.T, f *fakeWorker, left time.Duration, change func(*model.Job), collect func(ctx context.Context, n int) ([]byte, error), res ...worker.ExecResult) (stateDir string, c *Coordinator, drop context.CancelFunc, j model.Job) {
+	t.Helper()
 	stateDir = t.TempDir()
 	c, err := New(Config{StateDir: stateDir})
 	if err != nil {
@@ -30,6 +36,7 @@ func passedRun(t *testing.T, f *fakeWorker, left time.Duration, collect func(ctx
 		Submitter: "laptop", WorkDir: t.TempDir(), RepoID: "app-1", SnapshotRef: "refs/takt/snap-1", Artifacts: []string{"out.txt"},
 		LogPath: filepath.Join(c.logsDir, "20261201-190411-d0c5fd09.log"), TimeoutSec: 3600,
 		CreatedAt: time.Now().Add(-time.Hour), StartedAt: time.Now().Add(left - time.Hour)}
+	change(&j)
 	if err := c.store.SaveJob(j); err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +133,38 @@ func TestARefusedCollectionIsSaidAtOnce(t *testing.T) {
 	done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second)
 	if !strings.Contains(done.ArtifactsMissing, "no such checkout") || f.collected() != 1 {
 		t.Fatalf("missing %q after %d tries", done.ArtifactsMissing, f.collected())
+	}
+}
+
+// A file that exclude keeps isn't written back. The job's artifacts are
+// missing only when nothing else came, or when none could be written.
+func TestArtifactsThatExcludeKeepsAreNotMissing(t *testing.T) {
+	for name, c := range map[string]struct {
+		list    string
+		files   map[string]string
+		missing string // "" for none
+	}{
+		"the others are here": {"exclude: prod.json\n", map[string]string{"out.txt": "x", "prod.json": "{}"}, ""},
+		"it was the only one": {"exclude: prod.json\n", map[string]string{"prod.json": "{}"}, "prod.json"},
+		"no list to go by":    {"exclude: [\n", map[string]string{"out.txt": "x"}, "takt artifacts "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := gitRepo(t, map[string]string{"takt.yml": c.list, "prod.json": "the real one\n"})
+			data := artifactsTar(t, c.files)
+			_, co, _, j := passedRunOf(t, newFakeWorker(), time.Hour, func(j *model.Job) { j.Submitter, j.WorkDir = "", app },
+				func(context.Context, int) ([]byte, error) { return data, nil })
+			done := jobIn(t, co, j.ID, model.StateDone, 20*time.Second)
+			if (done.ArtifactsMissing == "") != (c.missing == "") || !strings.Contains(done.ArtifactsMissing, c.missing) {
+				t.Errorf("missing %q, want %q", done.ArtifactsMissing, c.missing)
+			}
+			log, err := os.ReadFile(j.LogPath)
+			if err != nil || !strings.Contains(string(log), "warning collecting artifacts") {
+				t.Errorf("the log says %s (%v)", log, err)
+			}
+			if c.missing == "" && !strings.Contains(string(log), "collected 1 artifact(s): out.txt") {
+				t.Errorf("the log says %s", log)
+			}
+		})
 	}
 }
 
