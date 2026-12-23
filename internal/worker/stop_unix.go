@@ -385,9 +385,9 @@ func Reap(keep map[string]bool, grace time.Duration, owner string) ReapResult {
 }
 
 // localJobAttempts finds every job attempt with live processes on this
-// machine (systemd scopes and runner services, or runtime directories whose
-// runner or what it left in its session is alive), keyed "<job>-r<attempt>", with the
-// time it started.
+// machine (systemd scopes and runner services, or runtime directories that
+// are alive, see runtimeDirAlive), keyed "<job>-r<attempt>", with the time
+// it started.
 func localJobAttempts() map[string]time.Time {
 	out := map[string]time.Time{}
 	note := func(key string, at time.Time) {
@@ -586,6 +586,14 @@ func parsePSStart(s string) (time.Time, bool) {
 	return t, err == nil
 }
 
+// runtimeDirAlive says whether the attempt in dir runs: its runner does, or
+// the runner is gone and some of the job isn't. A runner that wrote its
+// result saw the job end by itself. What such a job left running was meant
+// to stay, as the dev server a --here job starts, so it is nobody's to reap.
 func runtimeDirAlive(dir string, procs map[int]procInfo) bool {
-	return liveRunnerPID(dir, procs) > 0 || leftSession(dir, procs) > 0
+	if liveRunnerPID(dir, procs) > 0 {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(dir, "result.json"))
+	return os.IsNotExist(err) && leftSession(dir, procs) > 0
 }

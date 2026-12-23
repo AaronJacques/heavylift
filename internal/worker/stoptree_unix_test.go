@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -205,5 +206,35 @@ func TestStopForgetsASessionThatIsOver(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // its child is there
 	if got := treeTargets(listProcs(), 0, cmd.Process.Pid).pids; len(got) != 0 {
 		t.Fatalf("took %v of someone else's session", got)
+	}
+}
+
+// A runner that stops its job looks through its own session, where its
+// helpers are too, such as the ps that watches the job's memory.
+func TestStopLeavesTheRunnersHelpersAlone(t *testing.T) {
+	if os.Getenv("TAKT_TEST_LEADS") != "" { // the runner
+		helper := exec.Command("sleep", "60")
+		if err := helper.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = helper.Process.Kill(); _ = helper.Wait() }()
+		dir := t.TempDir()
+		job := exec.Command("sh", "-c", daemon+orphan)
+		job.Env = append(os.Environ(), "D="+dir)
+		if err := job.Run(); err != nil {
+			t.Fatal(err)
+		}
+		left := jobPID(t, dir, "orphan")
+		defer func() { _ = syscall.Kill(left, syscall.SIGKILL) }()
+		if got := treeTargets(listProcs(), 0, os.Getpid()).pids; !slices.Equal(got, []int{left}) {
+			t.Fatalf("took %v: the job's is %d, the helper %d", got, left, helper.Process.Pid)
+		}
+		return
+	}
+	runner := exec.Command(os.Args[0], "-test.run=^TestStopLeavesTheRunnersHelpersAlone$")
+	runner.Env = append(os.Environ(), "TAKT_TEST_LEADS=1", "TAKT_HERE_SHELL_HELPER=1")
+	detachProcess(runner)
+	if out, err := runner.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }

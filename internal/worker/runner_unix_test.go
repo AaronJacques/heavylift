@@ -146,16 +146,23 @@ wait`, n), 0)
 			t.Fatal("the job never came up")
 		}
 	}
-	stopGrace = runnerGrace
-	if err := StopAttempt("stop-once", 0); err != nil {
-		t.Fatal(err)
+	// Two TERMs sent at once arrive as one. So between the one to the job's
+	// group and any to its processes come a million groups nobody has.
+	job := treeTargets(listProcs(), runner, 0)
+	for i := range 1_000_000 {
+		job.groups = append(job.groups, 1<<30+i)
 	}
+	job.signal(syscall.SIGTERM)
+	var got []string
+	for end := time.Now().Add(30 * time.Second); len(got) < n && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		raw, _ := os.ReadFile(filepath.Join(dir, "terms"))
+		got = strings.Fields(string(raw))
+	}
+	job.groups = job.groups[:len(job.groups)-1_000_000]
+	job.signal(syscall.SIGKILL)
 	ended(t, runner)
-	raw, err := os.ReadFile(filepath.Join(dir, "terms"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := strings.Fields(string(raw))
+	raw, _ := os.ReadFile(filepath.Join(dir, "terms"))
+	got = strings.Fields(string(raw))
 	slices.Sort(got)
 	if all := len(got); all < n || len(slices.Compact(got)) != all {
 		t.Fatalf("%d processes got %d TERMs", n, all)
@@ -213,22 +220,27 @@ func TestAJobWithoutItsRunnerIsStoppedWhole(t *testing.T) {
 	}
 }
 
-// What a finished job left running is the reaper's too, as on Linux.
-func TestReapTakesWhatAFinishedJobLeft(t *testing.T) {
+// A job that ended by itself can leave something running on purpose, as
+// takt run --here -- sh -c 'npm run dev &' does: the reaper never takes it.
+func TestReapLeavesWhatAFinishedJobLeftRunning(t *testing.T) {
 	noOtherReapers(t)
 	const job = "20991231-000000-0000fee1"
-	dir, run, runner := startJob(t, job, orphan, 0)
+	dir, run, runner := startJob(t, job, "daemon server\n"+orphan, 0)
 	ended(t, runner)
 	if !fileExists(filepath.Join(run, "result.json")) {
 		t.Fatal("no result")
 	}
-	if !processRunning(jobPID(t, dir, "orphan")) {
-		t.Fatal("the orphan ended with its job: this shows nothing")
+	if leftSession(run, listProcs()) == 0 {
+		t.Fatal("nothing is left in the job's session: this shows nothing")
 	}
-	if res := Reap(nil, 0, ""); len(res.Reaped) != 1 {
-		t.Fatalf("reaped %v", res.Reaped)
+	if res := Reap(nil, 0, ""); len(res.Reaped) != 0 {
+		t.Errorf("reaped %v", res.Reaped)
 	}
-	gone(t, dir, "orphan")
+	for _, name := range []string{"server", "orphan"} {
+		if !processRunning(jobPID(t, dir, name)) {
+			t.Errorf("the reaper took the job's %s", name)
+		}
+	}
 }
 
 // A runner's number, and with it that of its session, goes to someone else
