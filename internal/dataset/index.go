@@ -93,7 +93,7 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 
 	var done, bytes atomic.Int64
 	var mu sync.Mutex
-	var secret []string
+	var secret []finding
 	read := func(ctx context.Context, which []int) error {
 		ctx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
@@ -117,7 +117,7 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 					}
 					if key {
 						mu.Lock()
-						secret = append(secret, l.folder+"/"+p)
+						secret = append(secret, finding{l.folder + "/" + p, true})
 						mu.Unlock()
 					}
 					files[i] = File{Path: p, Size: st.size, SHA256: sha}
@@ -134,7 +134,14 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 		wg.Wait()
 		return context.Cause(ctx)
 	}
-	// Those that may hold a key first: one is told of, with all others,
+	refuse := func() error {
+		if len(secret) == 0 {
+			return nil
+		}
+		slices.SortFunc(secret, func(a, b finding) int { return strings.Compare(a.path, b.path) })
+		return secretsError(l.folder, secret)
+	}
+	// Those most likely to hold a key first: one is told of, with all others,
 	// before gigabytes of images are read.
 	var mayHold, others []int
 	for _, i := range toRead {
@@ -144,15 +151,13 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 			others = append(others, i)
 		}
 	}
-	if err := read(ctx, mayHold); err != nil {
-		return Result{}, err
-	}
-	if len(secret) > 0 {
-		slices.Sort(secret)
-		return Result{}, secretsError(l.folder, secret)
-	}
-	if err := read(ctx, others); err != nil {
-		return Result{}, err
+	for _, which := range [][]int{mayHold, others} {
+		if err := read(ctx, which); err != nil {
+			return Result{}, err
+		}
+		if err := refuse(); err != nil {
+			return Result{}, err
+		}
 	}
 	m, err := NewManifest(files)
 	if err != nil {
@@ -171,7 +176,7 @@ var (
 )
 
 // hashFile hashes one file as it is at one moment: one that changes while it
-// is read is read again. key says that a file mayHoldKey names holds one.
+// is read is read again. key says that it holds a private key (searchFor).
 func hashFile(ctx context.Context, dir *os.Root, p string, buf []byte, midRead func(string)) (sha string, st stamp, key bool, err error) {
 	for range maxReads {
 		var same bool
@@ -211,9 +216,6 @@ func hashOnce(ctx context.Context, dir *os.Root, name string, buf []byte, midRea
 	before = stampOf(info)
 	h := sha256.New()
 	var finder *keyFinder
-	if mayHoldKey(name) {
-		finder = new(keyFinder)
-	}
 	var size int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -221,6 +223,9 @@ func hashOnce(ctx context.Context, dir *os.Root, name string, buf []byte, midRea
 		}
 		n, err := f.Read(buf)
 		h.Write(buf[:n])
+		if size == 0 {
+			finder = searchFor(name, before.size, buf[:n])
+		}
 		if finder != nil {
 			_, _ = finder.Write(buf[:n])
 		}

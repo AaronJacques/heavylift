@@ -170,7 +170,12 @@ func TestScanNamesSecretsNeverContents(t *testing.T) {
 		"serviceAccountKey.json": secret, "my-ServiceAccount.JSON": secret, "webapp-firebase-adminsdk-x1y2z-0123456789.json": secret,
 		"google-services.json": secret, "google-services-dev.json": secret, "GoogleService-Info.plist": secret, "GoogleService-Info-Dev.plist": secret,
 		".aws/config": secret, "x/.ssh/known_hosts": secret, ".gnupg/x": secret, ".git/config": secret, "sub/.git": secret,
-		"server.pem": key, "server.key": key}
+		"server.pem": key, "server.key": key,
+		"AuthKey_ABC123.p8": secret, "work.ppk": secret, "prod.env": secret, ".git-credentials": secret,
+		// A certificate, and those that vouch for it, come first.
+		"chain.pem":            strings.Repeat("-----BEGIN CERTIFICATE-----\n"+strings.Repeat("x", 2000)+"\n-----END CERTIFICATE-----\n", 40) + key,
+		"credentials.json.bak": secret, "serviceAccountKey.json.orig": secret, "service-account.json.old": secret, "a.p12~": secret,
+		"prod.env.save": secret, "id_rsa.bak.old": secret, "server.key.bak": key}
 	for name, content := range bad {
 		t.Run(strings.ReplaceAll(name, "/", "_"), func(t *testing.T) {
 			root := t.TempDir()
@@ -192,8 +197,9 @@ func TestScanNamesSecretsNeverContents(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, map[string]string{"d/.env.example": "x", "d/.env.sample": "x", "d/.env.template": "x", "d/id_rsa.pub": "x",
 		"d/ca.pem": "-----BEGIN CERTIFICATE-----\n", "d/piano.key": "notes", "d/environment": "x", "d/credentials.txt": "x",
-		"d/services.json": "{}", "d/Info.plist": "x"})
-	if l, err := Scan(root, "d"); err != nil || l.Files() != 10 {
+		"d/services.json": "{}", "d/Info.plist": "x",
+		"d/example.env": "x", "d/prod.env.template": "x", "d/prod.sample.env": "x", "d/id_rsa.pub.bak": "x", "d/notes.txt.old": "x", "d/ca.pem.bak": "x"})
+	if l, err := Scan(root, "d"); err != nil || l.Files() != 16 {
 		t.Errorf("what holds no secret was refused: %v", err)
 	}
 
@@ -204,8 +210,11 @@ func TestScanNamesSecretsNeverContents(t *testing.T) {
 	root = t.TempDir()
 	write(t, root, many)
 	_, err := Scan(root, "d")
-	refused(t, "seven", err, "d/4/.env (7 in all)")
+	refused(t, "seven", err, "d/4/.env (7 in all): names like these are those of such files.")
 	if err != nil && strings.Contains(err.Error(), "d/5/.env") {
 		t.Errorf("it names more than five: %v", err)
 	}
+	write(t, root, map[string]string{"d/0/server.key": key})
+	_, err = Scan(root, "d")
+	refused(t, "a key among them", err, "(8 in all): a private key is in d/0/server.key; the names of the others are")
 }

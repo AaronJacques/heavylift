@@ -224,15 +224,72 @@ func TestHashRefusesKeysInJSON(t *testing.T) {
 	refused(t, "a file that became a key", err, "d/labels.json")
 }
 
-func TestKeyFinderSeesOverSeams(t *testing.T) {
-	text := "--BEGIN PRIVATE KEY--"
-	for size := 1; size <= len(text); size++ {
-		k := new(keyFinder)
-		for at := 0; at < len(text); at += size {
-			_, _ = k.Write([]byte(text[at:min(at+size, len(text))]))
+// keyText is a private key as OpenSSL writes one, but for what is in it.
+func keyText(kind string) string {
+	line := strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj", 2)[:64]
+	return "-----BEGIN " + kind + "-----\n" + line + "\n" + line + "\n-----END " + kind + "-----\n"
+}
+
+// Keys turn up in any text people keep. What only speaks of them may well be
+// what a model learns from.
+func TestHashFindsKeysInText(t *testing.T) {
+	pkcs8 := keyText("PRIVATE KEY")
+	quoted := strings.ReplaceAll(pkcs8, "\n", `\n`)
+	hash := func(t *testing.T, files map[string]string) error {
+		t.Helper()
+		root, opt := t.TempDir(), Options{IndexDir: t.TempDir(), now: later}
+		write(t, root, map[string]string{"d/a.jpg": "one"})
+		write(t, root, files)
+		l, err := Scan(root, "d")
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !k.found {
-			t.Errorf("not found in pieces of %d", size)
+		_, err = l.Hash(context.Background(), opt)
+		return err
+	}
+	for name, content := range map[string]string{
+		"notes.txt":            "The key:\n" + pkcs8,
+		"upload":               pkcs8,
+		"explore.ipynb":        `{"cells": [{"source": ["key = '''` + strings.ReplaceAll(pkcs8, "\n", `\n", "`) + `"]}]}`,
+		"train.py":             `KEY = "` + quoted + `"`,
+		"webapp-0123.json.bak": `{"private_key": "` + quoted + `"}`,
+		"config.yaml.old":      "key: |\n  " + strings.ReplaceAll(pkcs8, "\n", "\n  "),
+		"old.txt":              strings.Replace(keyText("RSA PRIVATE KEY"), "-----\n", "-----\r\nProc-Type: 4,ENCRYPTED\r\nDEK-Info: AES-256-CBC,0123456789ABCDEF0123456789ABCDEF\r\n\r\n", 1),
+		"ssh.txt":              keyText("OPENSSH PRIVATE KEY"),
+		"mail.asc":             strings.Replace(keyText("PGP PRIVATE KEY BLOCK"), "-----\n", "-----\nVersion: 1\n\n", 1),
+		"late.csv":             strings.Repeat("1,2,3\n", 1<<20/3) + pkcs8,
+		// The line that announces it ends what is read at once.
+		"seam.txt": strings.Repeat("x", 1<<20-40) + pkcs8,
+	} {
+		refused(t, name, hash(t, map[string]string{"d/" + name: content}),
+			"d holds files that look like keys or passwords: d/"+name+" (1 in all): a private key is in d/"+name+". ")
+	}
+	if err := hash(t, map[string]string{
+		"d/manual.md":  "Paste it, from `-----BEGIN PRIVATE KEY-----` to `-----END PRIVATE KEY-----`:\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg...\n-----END PRIVATE KEY-----\n",
+		"d/blank.md":   "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("X", 64) + "\n-----END PRIVATE KEY-----\n",
+		"d/corpus.txt": "MY PRIVATE KEY IS " + strings.Repeat("aB3dE5gH7jK9", 10),
+		"d/cert.txt":   keyText("CERTIFICATE") + keyText("PUBLIC KEY"),
+		"d/tool.bin":   "\x7fELF\x00" + pkcs8, // programs carry some to test with
+		"d/huge.txt":   strings.Repeat("x", maxSearched) + pkcs8,
+	}); err != nil {
+		t.Errorf("what holds no key was refused: %v", err)
+	}
+}
+
+func TestKeyFinderSeesOverSeams(t *testing.T) {
+	for _, whole := range []bool{false, true} {
+		text := "--BEGIN PRIVATE KEY--"
+		if whole {
+			text = strings.Repeat("x", 3000) + keyText("PRIVATE KEY")
+		}
+		for size := 1; size <= len(text); size++ {
+			k := &keyFinder{whole: whole}
+			for at := 0; at < len(text); at += size {
+				_, _ = k.Write([]byte(text[at:min(at+size, len(text))]))
+			}
+			if !k.found {
+				t.Errorf("not found in pieces of %d", size)
+			}
 		}
 	}
 	k := new(keyFinder)

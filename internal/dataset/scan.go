@@ -49,9 +49,9 @@ func skipped(name string) bool {
 }
 
 // Scan lists the data folder at the slash-separated path folder in root. It
-// follows no link, reads no more than the start of what may be a key, and
+// follows no link, reads only what is named like a key but may be none, and
 // refuses a folder that can't travel whole or that holds keys or passwords,
-// as far as names tell: Hash looks into the JSON files.
+// as far as names tell: Hash looks into the files.
 func Scan(root, folder string) (*Listing, error) {
 	if !ValidPath(folder) {
 		return nil, fmt.Errorf("%q is not a folder inside the project", folder)
@@ -65,7 +65,7 @@ func Scan(root, folder string) (*Listing, error) {
 	for name := range strings.SplitSeq(folder, "/") {
 		at = path.Join(at, name)
 		if isSecretDir(name) {
-			return nil, secretsError(folder, []string{at + "/"})
+			return nil, secretsError(folder, []finding{{path: at + "/"}})
 		}
 		info, err := top.Lstat(filepath.FromSlash(at))
 		switch {
@@ -86,7 +86,8 @@ func Scan(root, folder string) (*Listing, error) {
 	defer dir.Close()
 
 	l := &Listing{root: root, folder: folder}
-	var secret, accents []string
+	var secret []finding
+	var accents []string
 	manifest := len(manifestHeader)
 	err = fs.WalkDir(dir.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -101,7 +102,7 @@ func Scan(root, folder string) (*Listing, error) {
 		}
 		if d.IsDir() {
 			if isSecretDir(name) {
-				secret = append(secret, full+"/")
+				secret = append(secret, finding{path: full + "/"})
 				return fs.SkipDir
 			}
 			return nil
@@ -119,7 +120,7 @@ func Scan(root, folder string) (*Listing, error) {
 			}
 		}
 		if isSecret {
-			secret = append(secret, full)
+			secret = append(secret, finding{full, maybe})
 			return nil
 		}
 		if !ValidPath(p) {
