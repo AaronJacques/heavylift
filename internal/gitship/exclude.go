@@ -226,13 +226,22 @@ func (e Excludes) Match(paths []string) (out map[string]bool, used map[string]bo
 type Uncovered struct {
 	Path, Pattern string
 	Rule          ExcludeRule
+	Back          bool // the other list says so: it takes Pattern back
+}
+
+// TakesBack says whether e has pattern p of another list for the same
+// repository (prefix) word for word, with a ! before it. Any other pattern
+// with ! may be older than p, and was never meant for it.
+func (e Excludes) TakesBack(prefix, p string) bool {
+	return slices.ContainsFunc(e, func(r ExcludeRule) bool { return r.Prefix == prefix && slices.Contains(r.Patterns, "!"+p) })
 }
 
 // Uncovered are the files of paths that a list in others keeps here and e
-// doesn't, unless e says of them that they may go (a pattern with !).
+// doesn't, by their names: those nobody decided about, and those e takes
+// back from every list that keeps them (Back).
 func (e Excludes) Uncovered(others Excludes, paths []string) ([]Uncovered, error) {
 	// All that any of them could name, in one go: most often nothing.
-	var all, may Excludes
+	var all Excludes
 	byPrefix := map[string]int{}
 	for _, r := range others {
 		i, ok := byPrefix[r.Prefix]
@@ -247,53 +256,53 @@ func (e Excludes) Uncovered(others Excludes, paths []string) ([]Uncovered, error
 			}
 		}
 	}
-	for _, r := range e {
-		a := ExcludeRule{Prefix: r.Prefix}
-		for _, p := range r.Patterns {
-			if name, ok := strings.CutPrefix(p, "!"); ok {
-				a.Patterns = append(a.Patterns, name)
-			}
-		}
-		if len(a.Patterns) > 0 {
-			may = append(may, a)
-		}
-	}
 	named, err := all.names(paths)
 	if err != nil || len(named) == 0 {
 		return nil, err
 	}
-	left := slices.Sorted(maps.Keys(named))
-	for _, covered := range []Excludes{e, may} {
-		hit, err := covered.names(left)
-		if err != nil {
-			return nil, err
-		}
-		left = slices.DeleteFunc(left, func(p string) bool { return hit[p] })
+	kept, err := e.names(slices.Sorted(maps.Keys(named)))
+	if err != nil {
+		return nil, err
 	}
-	var out []Uncovered
-	seen := map[string]bool{}
+	maps.DeleteFunc(named, func(p string, _ bool) bool { return kept[p] })
+	left := slices.Sorted(maps.Keys(named))
+	found := map[string]Uncovered{}
 	err = others.eachRule(left, func(r ExcludeRule, n *nameSet) error {
-		hit, err := n.match(r.Patterns)
-		if err != nil || len(hit) == 0 {
-			return err
-		}
-		for _, p := range r.Patterns {
-			if strings.HasPrefix(p, "!") {
-				continue
-			}
-			one, err := n.match([]string{p})
-			if err != nil {
+		back := func(p string) bool { return e.TakesBack(r.Prefix, p) }
+		// look takes in the files that patterns name, by those of them that by has.
+		look := func(patterns []string, by func(p string) bool, back bool) error {
+			hit, err := n.match(patterns)
+			if err != nil || len(hit) == 0 {
 				return err
 			}
-			for _, f := range left {
-				if one[f] && hit[f] && !seen[f] {
-					seen[f] = true
-					out = append(out, Uncovered{Path: f, Pattern: p, Rule: r})
+			for _, p := range slices.Backward(patterns) { // the last one decides
+				if strings.HasPrefix(p, "!") || !by(p) {
+					continue
+				}
+				one, err := n.match([]string{p})
+				if err != nil {
+					return err
+				}
+				for _, f := range left {
+					if was, ok := found[f]; one[f] && hit[f] && (!ok || was.Back && !back) {
+						found[f] = Uncovered{Path: f, Pattern: p, Rule: r, Back: back}
+					}
 				}
 			}
+			return nil
 		}
-		return nil
+		holds := slices.DeleteFunc(slices.Clone(r.Patterns), back)
+		if err := look(holds, func(string) bool { return true }, false); err != nil || len(holds) == len(r.Patterns) {
+			return err
+		}
+		return look(r.Patterns, back, true)
 	})
+	var out []Uncovered
+	for _, f := range left {
+		if u, ok := found[f]; ok {
+			out = append(out, u)
+		}
+	}
 	return out, err
 }
 
@@ -441,6 +450,7 @@ type Snapshot struct {
 	SHA  string
 	Left []string
 	Used map[string]bool // the patterns that matched a file (PatternKey)
+	Back []string        // the files in it that a list elsewhere keeps and its own takes back (config.Lists.Take)
 }
 
 type indexEntry struct{ mode, blob, path string }

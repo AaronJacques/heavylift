@@ -494,22 +494,25 @@ func projectChecks(dir string) (project string, out []check) {
 		return project, out // the list may be what can't be read
 	}
 	// What a job would leave here, while nothing has been sent yet.
-	applies, kept, unused, err := coord.PreviewExclude(root, cfg, spec)
+	pre, err := coord.PreviewExclude(root, cfg, spec)
 	if err != nil {
 		return project, append(out, mk("exclude", checkProblem, "No job can be sent: "+err.Error(), ""))
 	}
-	if applies {
-		msg := "exclude: " + coord.FilesStay(len(kept)) + " on this machine"
-		for i, f := range kept {
+	if pre.Applies {
+		msg := "exclude: " + coord.FilesStay(len(pre.Kept)) + " on this machine"
+		for i, f := range pre.Kept {
 			if i == 10 {
-				msg += fmt.Sprintf("\n      and %d more", len(kept)-i)
+				msg += fmt.Sprintf("\n      and %d more", len(pre.Kept)-i)
 				break
 			}
 			msg += "\n      " + f
 		}
 		out = append(out, mk("exclude", checkOK, msg, ""))
 	}
-	for _, p := range unused {
+	if len(pre.Back) > 0 {
+		out = append(out, mk("exclude", checkWarning, coord.TakenBack(pre.Back), ""))
+	}
+	for _, p := range pre.Unused {
 		out = append(out, mk("exclude", checkWarning, coord.UnusedExclude(p), ""))
 	}
 	return project, out

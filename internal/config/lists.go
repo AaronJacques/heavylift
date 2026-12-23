@@ -39,7 +39,7 @@ func (s *Lists) Take(root string) (gitship.Excludes, gitship.Snapshot, error) {
 	if err != nil {
 		return nil, gitship.Snapshot{}, err
 	}
-	if err := s.covered(l, ex, snap.SHA); err != nil {
+	if snap.Back, err = s.covered(l, ex, snap.SHA); err != nil {
 		return nil, gitship.Snapshot{}, err
 	}
 	if s.Used == nil {
@@ -52,20 +52,36 @@ func (s *Lists) Take(root string) (gitship.Excludes, gitship.Snapshot, error) {
 	return ex, snap, nil
 }
 
-func (s *Lists) covered(l []level, ex gitship.Excludes, sha string) error {
+// covered refuses commit sha when a list elsewhere keeps one of its files
+// here, and names those that l's own lists take back from there.
+func (s *Lists) covered(l []level, ex gitship.Excludes, sha string) (sent []string, err error) {
 	others, err := s.elsewhere(l)
-	if err != nil || len(others) == 0 {
-		return err
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range l {
+		if err := s.onlyBack(l); err != nil {
+			return nil, err
+		}
+	}
+	if len(others) == 0 {
+		return nil, nil
 	}
 	root := l[0].root
 	files, err := gitship.Files(root, sha)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	open, err := ex.Uncovered(others, files)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	for _, u := range open {
+		if u.Back {
+			sent = append(sent, u.Path)
+		}
+	}
+	open = slices.DeleteFunc(open, func(u gitship.Uncovered) bool { return u.Back })
 	history := ""
 	if len(open) == 0 && len(ex) == 0 && !gitship.Shallow(root) {
 		revs := []string{sha}
@@ -73,15 +89,15 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, sha string) error {
 			revs = append(revs, base)
 		}
 		if files, err = gitship.PastFiles(root, revs...); err != nil {
-			return err
+			return nil, err
 		}
 		if open, err = ex.Uncovered(others, files); err != nil {
-			return err
+			return nil, err
 		}
 		history = " in the git history"
 	}
 	if len(open) == 0 {
-		return nil
+		return sent, nil
 	}
 	first := open[0]
 	own := l[slices.IndexFunc(l, func(l level) bool { return l.prefix == first.Rule.Prefix })]
@@ -90,10 +106,34 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, sha string) error {
 		msg += fmt.Sprintf(" and %d more", len(open)-1)
 	}
 	msg += fmt.Sprintf(" would be sent, but must stay on this machine by exclude %q in %s", first.Pattern, first.Rule.File)
-	if len(own.patterns) > 0 {
-		return fmt.Errorf("%s. Add %q to exclude in %s, or bring in the branch that has it. Only if the project's owner decides that jobs may have it: write %q there instead", msg, first.Pattern, own.file(), "!"+first.Pattern)
+	back := "!" + first.Pattern
+	switch {
+	case len(own.patterns) == 0:
+		return nil, fmt.Errorf("%s. Bring that exclude into %s. Only if the project's owner decides to end it: remove it from every branch and worktree, or, for one nobody can change, write %q under exclude there", msg, own.file(), back)
+	case slices.Contains(own.patterns, first.Pattern):
+		return nil, fmt.Errorf("%s. An entry with ! in %s lets it go, and may be older than that list. Name the file there too. Only if the project's owner decides that jobs may have it: write %q as the first entry there", msg, own.file(), back)
 	}
-	return fmt.Errorf("%s. Bring that exclude into %s. Only if the project's owner decides to end it: remove it from every branch and worktree", msg, own.file())
+	return nil, fmt.Errorf("%s. Add %q to exclude in %s, or bring in the branch that has it. Only if the project's owner decides that jobs may have it: write %q as the first entry there instead", msg, first.Pattern, own.file(), back)
+}
+
+// onlyBack refuses a list with nothing but entries that take files back,
+// unless each has something to take back: it ends a list that a branch
+// nobody can change still has. A shallow clone may lack that branch.
+func (s *Lists) onlyBack(l level) error {
+	if len(l.patterns) == 0 || slices.ContainsFunc(l.patterns, func(p string) bool { return !strings.HasPrefix(p, "!") }) {
+		return nil
+	}
+	for _, p := range l.patterns {
+		if !s.listed(l.root, p[1:]) && !gitship.Shallow(l.root) {
+			return fmt.Errorf("%s: exclude: only takes files back with !, and no other branch or worktree lists %q, so nothing would stay on this machine; name what does (for a name that starts with !, write ? in its place)", l.file(), p[1:])
+		}
+	}
+	return nil
+}
+
+// listed says whether another state of the repository at root has pattern p.
+func (s *Lists) listed(root, p string) bool {
+	return slices.ContainsFunc(s.others[root], func(o otherList) bool { return slices.Contains(o.patterns, p) })
 }
 
 // elsewhere are the lists other states of l's repositories have and l
@@ -113,24 +153,31 @@ func (s *Lists) elsewhere(l []level) (gitship.Excludes, error) {
 			s.others[l.root] = lists
 		}
 		for _, o := range lists {
+			if holds(l.patterns, o.patterns) {
+				continue
+			}
 			r := gitship.ExcludeRule{File: o.where, Prefix: l.prefix}
-			more := false
 			for _, p := range o.patterns {
 				r.Patterns = append(r.Patterns, p)
-				if strings.HasPrefix(p, "!") || slices.Contains(l.patterns, p) {
+				if strings.HasPrefix(p, "!") {
 					continue
 				}
-				more = true
 				if pieces := strings.FieldsFunc(p, separates); len(pieces) > 1 {
 					r.Patterns = append(r.Patterns, pieces...) // a list without its dashes
 				}
 			}
-			if more {
-				out = append(out, r)
-			}
+			out = append(out, r)
 		}
 	}
 	return out, nil
+}
+
+// holds says at a glance that list keeps all that other does: a list that
+// takes nothing back, and has every entry of it.
+func holds(list, other []string) bool {
+	takesBack := func(p string) bool { return strings.HasPrefix(p, "!") }
+	return slices.Equal(list, other) || !slices.ContainsFunc(list, takesBack) &&
+		!slices.ContainsFunc(other, func(p string) bool { return !takesBack(p) && !slices.Contains(list, p) })
 }
 
 // otherLists reads every exclude in the clone root belongs to. One that
@@ -208,7 +255,7 @@ func (s *Lists) Check() error {
 		for _, p := range l.patterns {
 			used := s.Used[gitship.ExcludeRule{File: l.file()}.PatternKey(p)]
 			name := strings.TrimSpace(strings.TrimPrefix(p, "!"))
-			if !used && strings.ContainsFunc(name, separates) {
+			if !used && strings.ContainsFunc(name, separates) && !(p[0] == '!' && s.listed(l.root, p[1:])) {
 				return fmt.Errorf("%s: exclude: %q matches no file and reads like several patterns in one, so what they name would be sent: write one a line, each after \"- \" (for a space or comma in a file's name, write ? in its place)", l.file(), p)
 			}
 			if !strings.HasPrefix(p, "!") {
@@ -296,7 +343,9 @@ func (s *Lists) Keeps(root string, paths []string) (map[string]bool, error) {
 	}
 	open, err := ex.Uncovered(others, paths)
 	for _, u := range open {
-		keeps[u.Path] = true
+		if !u.Back {
+			keeps[u.Path] = true
+		}
 	}
 	return keeps, err
 }

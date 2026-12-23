@@ -222,6 +222,20 @@ func TestProjectChecksPreviewExclude(t *testing.T) {
 			t.Errorf("%q: %+v", yml, got)
 		}
 	}
+	// A list on another branch: a job from here is stopped, or named what it
+	// takes along all the same.
+	git(app, "checkout", "-qb", "list")
+	put(app, "takt.yml", "exclude: [prod.json, config/prod/]\n")
+	git(app, "add", "takt.yml")
+	git(app, "commit", "-qm", "list")
+	git(app, "checkout", "-q", "-")
+	if got := doctor("prepare: true\n"); len(got) != 1 || got[0].Status != checkProblem || !strings.Contains(got[0].Message, "takt.yml of the branch list") {
+		t.Errorf("a list on another branch: %+v", got)
+	}
+	got = doctor("exclude: [prod.json, '!config/prod/']\n")
+	if len(got) != 2 || got[1].Status != checkWarning || !strings.Contains(got[1].Message, "config/prod/00.json, ") || !strings.Contains(got[1].Message, "config/prod/10.json") {
+		t.Errorf("taken back: %+v", got)
+	}
 	put(app, "copy.json", "b\n")
 	if got := doctor("exclude: prod.json\n"); len(got) != 1 || got[0].Status != checkProblem || !strings.Contains(got[0].Message, "copy.json") {
 		t.Errorf("a copy: %+v", got)

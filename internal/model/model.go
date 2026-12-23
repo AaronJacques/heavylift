@@ -992,6 +992,9 @@ type Job struct {
 	// machine, and ExcludeUnused its patterns that match no file.
 	Excluded      int `json:"excluded,omitempty"`
 	ExcludeUnused int `json:"exclude_unused,omitempty"`
+	// ExcludeBack names the files that went along though exclude in another
+	// branch or worktree keeps them, as this one's takes them back with !.
+	ExcludeBack []string `json:"exclude_back,omitempty"`
 	// WithDirs are the other local repositories the job builds against, as
 	// the submitter asked for them (takt run --with, takt.yml with:):
 	// absolute paths on the submitting machine. ShipProject ships each one

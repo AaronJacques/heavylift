@@ -134,7 +134,7 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 			return nil, fmt.Errorf("ship %s: %w", s.what, err)
 		}
 	}
-	j.Excluded, j.ExcludeUnused = len(ships.kept), len(ships.unused())
+	j.Excluded, j.ExcludeUnused, j.ExcludeBack = len(ships.kept), len(ships.unused()), firstOf(ships.back, 20)
 	j.RepoID, j.SnapshotRef, j.GitCommit = own.repoID, own.ref, own.sha
 	// The default branch goes along, so checkouts have origin/main for tools
 	// that compare against it (undercover, changed-files lint).
@@ -221,6 +221,7 @@ type shipment struct {
 type shipments struct {
 	list  []shipment
 	kept  []string           // the files exclude keeps here: from the top of the job's own checkout, or absolute for a repository beside it
+	back  []string           // the files that go, though a list elsewhere keeps them: takt.yml takes them back
 	rules []gitship.Excludes // of each repository
 	lists config.Lists
 }
@@ -234,14 +235,18 @@ func (s *shipments) take(root, ref, what, place string) (shipment, error) {
 		return shipment{}, err
 	}
 	s.rules = append(s.rules, ex)
-	for _, f := range snap.Left {
-		if place == "" {
-			f = filepath.Join(root, filepath.FromSlash(f))
-		} else {
-			f = path.Join(place, f)
+	named := func(files []string) (out []string) {
+		for _, f := range files {
+			if place == "" {
+				f = filepath.Join(root, filepath.FromSlash(f))
+			} else {
+				f = path.Join(place, f)
+			}
+			out = append(out, f)
 		}
-		s.kept = append(s.kept, f)
+		return out
 	}
+	s.kept, s.back = append(s.kept, named(snap.Left)...), append(s.back, named(snap.Back)...)
 	sh := shipment{root: root, repoID: ex.StoreID(gitship.RepoID(root)), ref: ref, sha: snap.SHA, what: what, inside: place != "", filtered: len(ex) > 0}
 	s.list = append(s.list, sh)
 	return sh, nil
@@ -266,28 +271,35 @@ func (s *shipments) hasImage(spec *model.Container) error {
 	return nil
 }
 
+// Preview is what a job would do about exclude.
+type Preview struct {
+	Applies bool     // a list is involved
+	Kept    []string // the files that stay here
+	Back    []string // those that go, though a list elsewhere keeps them
+	Unused  []string // the patterns that match no file
+}
+
 // PreviewExclude is what a job from repoRoot would do about takt.yml's
 // exclude, its submodules' and its with: repositories' included, with
-// nothing sent: the files that stay here and the patterns that match none,
-// or the error that stops it. applies is false when no list is involved.
-func PreviewExclude(repoRoot string, cfg *config.Config, spec *model.Container) (applies bool, kept, unused []string, err error) {
+// nothing sent, or the error that stops it.
+func PreviewExclude(repoRoot string, cfg *config.Config, spec *model.Container) (Preview, error) {
 	// Most projects have no list: don't read all their files to say so.
 	any, err := new(config.Lists).Any(repoRoot)
 	if err != nil {
-		return false, nil, nil, err
+		return Preview{}, err
 	}
 	subs, err := gitship.Submodules(repoRoot)
 	if err == nil && !any && len(subs) == 0 && (cfg == nil || len(cfg.With) == 0) {
-		return false, nil, nil, nil
+		return Preview{}, nil
 	}
 	ships, err := takeSnapshots(repoRoot, cfg, &model.Job{WorkDir: repoRoot})
 	if err == nil {
 		err = ships.hasImage(spec)
 	}
 	if err != nil {
-		return false, nil, nil, err
+		return Preview{}, err
 	}
-	return ships.filtered(), ships.kept, ships.unused(), nil
+	return Preview{Applies: ships.filtered(), Kept: ships.kept, Back: ships.back, Unused: ships.unused()}, nil
 }
 
 // filtered says whether exclude applies to any of them.
@@ -314,6 +326,9 @@ func (s *shipments) notes() []string {
 	for _, p := range s.unused() {
 		out = append(out, "warning: "+UnusedExclude(p))
 	}
+	if len(s.back) > 0 {
+		out = append(out, "warning: "+TakenBack(firstOf(s.back, 20)))
+	}
 	switch {
 	case s.list[0].filtered:
 		out = append(out, FilesStay(len(s.kept))+" on this machine (exclude in takt.yml), and so does the git history: no origin/main, git log or git describe in the job")
@@ -328,6 +343,20 @@ func UnusedExclude(pattern string) string {
 	return "exclude " + pattern + " matches no file, so nothing is left out for it: check its spelling"
 }
 
+// TakenBack is what the submitter and the job's log read of files that go
+// along because takt.yml takes back another list's entry with !.
+func TakenBack(files []string) string {
+	return "takt.yml takes back with ! what exclude in another branch or worktree keeps on the submitting machine, so this is sent: " + strings.Join(files, ", ")
+}
+
+// firstOf are the first n of files, and how many more there are.
+func firstOf(files []string, n int) []string {
+	if len(files) <= n {
+		return files
+	}
+	return append(slices.Clone(files[:n]), fmt.Sprintf("and %d more (takt doctor in the project names them all)", len(files)-n))
+}
+
 // FilesStay says how many files exclude keeps here.
 func FilesStay(n int) string {
 	if n == 1 {
@@ -338,7 +367,8 @@ func FilesStay(n int) string {
 
 // excludeLines are what j's log says of takt.yml's exclude, whoever
 // submitted it and wherever their stderr went: how much stayed behind, but
-// no names, and the coordinator's older copies, from before the list.
+// no names, what goes though a list elsewhere keeps it, and the
+// coordinator's older copies, from before the list.
 func excludeLines(stateDir string, j model.Job) []string {
 	var out []string
 	if j.Excluded > 0 || gitship.Filtered(j.RepoID) {
@@ -353,6 +383,9 @@ func excludeLines(stateDir string, j model.Job) []string {
 	}
 	if j.ExcludeUnused > 0 {
 		out = append(out, fmt.Sprintf("warning: %d of the exclude patterns in takt.yml match no file, so nothing was left out for them: takt doctor in the project names them", j.ExcludeUnused))
+	}
+	if len(j.ExcludeBack) > 0 {
+		out = append(out, "warning: "+TakenBack(j.ExcludeBack))
 	}
 	seen := map[string]bool{}
 	for _, r := range append([]model.WithRepo{{RepoID: j.RepoID}}, j.With...) {

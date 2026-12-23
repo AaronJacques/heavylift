@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"takt.now/takt/internal/gitship"
 	"takt.now/takt/internal/model"
 )
 
@@ -65,6 +67,34 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 		_, old, state := cloneWithAnOldBranch(t)
 		write(t, old, map[string]string{"takt.yml": "exclude: prod.json\n"})
 		refused(t, old, state, nil, "keys/live.pem", `"keys/"`, "Add", filepath.Join(old, "takt.yml"))
+	})
+	t.Run("a ! from before the entry", func(t *testing.T) {
+		main, old, state := cloneWithAnOldBranch(t)
+		write(t, main, map[string]string{"takt.yml": "exclude: [prod.json, '*.pem', '!keys/*.pem', keys/live.pem]\n"})
+		write(t, old, map[string]string{"takt.yml": "exclude: [prod.json, '*.pem', '!keys/*.pem']\n"})
+		refused(t, old, state, nil, "keys/live.pem", `write "!keys/live.pem" as the first entry`)
+	})
+	t.Run("a ! that is wider than the other list's", func(t *testing.T) {
+		main, old, state := cloneWithAnOldBranch(t)
+		write(t, old, map[string]string{"keys/dev.pem": "dev\n", "takt.yml": "exclude: [prod.json, '*.pem', '!keys/*.pem']\n"})
+		write(t, main, map[string]string{"takt.yml": "exclude: [prod.json, '*.pem', '!keys/dev.pem']\n"})
+		gitIn(t, main, "commit", "-q", "--amend", "-am", "list")
+		refused(t, old, state, nil, "keys/live.pem would", "may be older than that list", `"!*.pem"`)
+	})
+	t.Run("a ! for another file", func(t *testing.T) {
+		_, old, state := cloneWithAnOldBranch(t)
+		write(t, old, map[string]string{"takt.yml": "exclude: [prod.json, '!keys/live.pem']\n"})
+		refused(t, old, state, nil, "keys/live.pem", `"keys/"`)
+	})
+	t.Run("only !, and one takes nothing back", func(t *testing.T) {
+		_, old, state := cloneWithAnOldBranch(t)
+		write(t, old, map[string]string{"takt.yml": "exclude: ['!prod.json', '!keys']\n"})
+		refused(t, old, state, nil, "only takes files back with !", `"keys"`)
+	})
+	t.Run("only !, and not all of the other list", func(t *testing.T) {
+		_, old, state := cloneWithAnOldBranch(t)
+		write(t, old, map[string]string{"takt.yml": "exclude: '!prod.json'\n"})
+		refused(t, old, state, nil, "keys/live.pem", `"keys/"`)
 	})
 	t.Run("no list", func(t *testing.T) {
 		main, old, state := cloneWithAnOldBranch(t)
@@ -192,8 +222,44 @@ func TestAListElsewhereThatStopsNothing(t *testing.T) {
 	t.Run("taken back", func(t *testing.T) {
 		_, old, state := cloneWithAnOldBranch(t)
 		write(t, old, map[string]string{"takt.yml": "exclude: [prod.json, '!keys/']\n"})
-		if j := sent(t, old, state); j.Excluded != 1 {
-			t.Errorf("%d files stayed", j.Excluded)
+		if j := sent(t, old, state); j.Excluded != 1 || !slices.Equal(j.ExcludeBack, []string{"keys/live.pem"}) {
+			t.Errorf("%d files stayed, taken back %q", j.Excluded, j.ExcludeBack)
+		}
+	})
+	t.Run("taken back, but for one", func(t *testing.T) {
+		main, old, state := cloneWithAnOldBranch(t)
+		write(t, main, map[string]string{"takt.yml": "exclude: [prod.json, '*.pem']\n"})
+		write(t, old, map[string]string{"keys/dev.pem": "dev\n", "takt.yml": "exclude: ['!*.pem', '!keys/', prod.json, '*.pem', '!dev.pem']\n"})
+		if j := sent(t, old, state); j.Excluded != 2 || !slices.Equal(j.ExcludeBack, []string{"keys/dev.pem"}) {
+			t.Errorf("%d files stayed, taken back %q", j.Excluded, j.ExcludeBack)
+		}
+	})
+	t.Run("ended, with a list left on a branch nobody can change", func(t *testing.T) {
+		_, old, state := cloneWithAnOldBranch(t)
+		write(t, old, map[string]string{"takt.yml": "exclude: ['!prod.json', '!keys/']\n"})
+		ctx, notes := WithNotes(context.Background())
+		j := model.Job{ID: "j", Command: "true", WorkDir: old}
+		if _, err := ShipProject(ctx, NewClient(state), nil, &j); err != nil {
+			t.Fatal(err)
+		}
+		// What goes is named as the job is sent, and in its log.
+		for where, said := range map[string]string{"takt run": strings.Join(notes.Lines(), "\n"), "the log": strings.Join(excludeLines(state, j), "\n")} {
+			if !strings.Contains(said, "is sent: keys/live.pem, prod.json") {
+				t.Errorf("%s: %s", where, said)
+			}
+		}
+		if !gitship.Filtered(j.RepoID) {
+			t.Errorf("with its history, to %s", j.RepoID)
+		}
+	})
+	t.Run("the list says the same, ! included", func(t *testing.T) {
+		main, old, state := cloneWithAnOldBranch(t)
+		for _, dir := range []string{main, old} {
+			write(t, dir, map[string]string{"takt.yml": "exclude: [prod.json, '*.pem', '!keys/live.pem']\n"})
+		}
+		gitIn(t, main, "commit", "-q", "--amend", "-am", "list")
+		if j := sent(t, old, state); len(j.ExcludeBack) > 0 {
+			t.Errorf("taken back %q", j.ExcludeBack)
 		}
 	})
 	t.Run("files this branch never had", func(t *testing.T) {

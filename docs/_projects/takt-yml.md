@@ -131,7 +131,7 @@ With a list, a job gets the working tree as a single commit, because old commits
 | Case | What Takt does |
 | :--- | :--- |
 | A list it can't read or apply | Sends nothing, and the job doesn't start. That includes `../` paths, `exclude` under a job, in `takt.toml`, `takt.yaml` or `.takt.yml`, after a `---`, merged in with `<<` or in a `takt.yml` below the top, and a misspelled `excludes`. |
-| A list that can't be what was meant | Sends nothing: a list of `!` entries only, an entry without a match that has a space or comma in it (`prod.json, config/prod/`), or a list that matches no file at all. When each of its patterns names a file of another branch or an earlier commit, the list only warns. |
+| A list that can't be what was meant | Sends nothing: a list of `!` entries only that take back [no other branch's entry](#other-branches), an entry without a match that has a space or comma in it (`prod.json, config/prod/`), or a list that matches no file at all. When each of its patterns names a file of another branch or an earlier commit, the list only warns. |
 | One pattern of several that matches no file | Warns, in `takt run`, the MCP result, the job's log and `takt doctor`. The job runs, as a file can be missing on some branches. |
 | A list in another branch or worktree of the clone names a file that would be sent | Sends nothing, and names the pattern and where it is. See [Other branches](#other-branches). |
 | A copy of an excluded file under another name | Sends nothing and names both files, also when the copy is of an older version. Three kinds aren't recognized: a copy that was edited, a build output with the content in it, and a copy of a file that was deleted from another folder in an earlier commit. List them too; `"*.bak"` and `"*.orig"` are worth an entry. |
@@ -157,11 +157,13 @@ Bring the entry into the branch, by hand or by merging the branch that has it. W
 
 ```yaml
 exclude:
+  - "!config/prod/"      # first: other branches still list it
   - prod.json
-  - "!config/prod/"      # was excluded, and other branches still list it
 ```
 
-There is no option or variable for it. To end `exclude` altogether, remove it from every branch and worktree, run `git fetch --prune`, and delete the file that the coordinator's refusal names. A `takt.yml` elsewhere whose `exclude` can't be read stops jobs too: correct it there, or delete that branch or worktree.
+An entry with `!` counts against another list only when it repeats that list's entry word for word. Every file that is sent this way is named by `takt run`, the job's log and `takt doctor`. So an exception for one file, `"!test/dev.pem"` after `"*.pem"`, needs `"!*.pem"` as the first entry too, as long as another branch has `"*.pem"` without the exception.
+
+There is no option or variable for it. To end `exclude` altogether, remove it from every branch and worktree, run `git fetch --prune`, and delete the file that the coordinator's refusal names. When a branch that nobody can change still has the list, keep `exclude` with only its entries, each with `!`: jobs then get every file, still without the history. A `takt.yml` elsewhere whose `exclude` can't be read stops jobs too: correct it there, or delete that branch or worktree.
 
 ### Start using it
 
