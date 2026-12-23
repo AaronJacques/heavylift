@@ -109,10 +109,11 @@ func makeDataRoom(store *dataset.Store, m dataset.Manifest, label string, need u
 		could += s.frees
 	}
 	if could >= need+reserve {
+		var failed error
 		for _, s := range slices.Backward(idle) {
 			freed, err := store.Remove(s.ID, now.Add(-dataRecentlyUsed), keep)
 			if err != nil && !errors.Is(err, dataset.ErrInUse) {
-				return err
+				failed = err // the next one may be enough
 			}
 			before := free
 			if now, _, ok := dataDisk(); ok {
@@ -122,6 +123,9 @@ func makeDataRoom(store *dataset.Store, m dataset.Manifest, label string, need u
 			if free = max(free, before+uint64(freed)); free >= need+reserve {
 				return nil
 			}
+		}
+		if failed != nil {
+			return fmt.Errorf("couldn't make room for more: %w", failed)
 		}
 	}
 	if label == "" {
@@ -232,9 +236,10 @@ type idleSet struct {
 }
 
 // idleData lists the sets that may go, the last used first, and the bytes
-// of the files the others name. Files in keep count for neither.
+// of the files the others name. Files in keep count for neither. None may go
+// when it can't be told which of them jobs wait for.
 func idleData(store *dataset.Store, now time.Time, keep map[string]bool) (idle []idleSet, kept uint64) {
-	pinned := store.Pins()
+	pinned, unsure := store.Pins()
 	counted := map[string]bool{}
 	for sha := range keep {
 		counted[sha] = true
@@ -249,7 +254,7 @@ func idleData(store *dataset.Store, now time.Time, keep map[string]bool) (idle [
 		return n
 	}
 	for _, s := range store.Sets() {
-		if pinned[s.ID] || now.Sub(s.LastUsed) < dataRecentlyUsed || store.Busy(s.ID) {
+		if unsure != nil || pinned[s.ID] || now.Sub(s.LastUsed) < dataRecentlyUsed || store.Busy(s.ID) {
 			kept += count(s.ID)
 		} else {
 			idle = append(idle, idleSet{Set: s})
@@ -282,10 +287,14 @@ func (e *tidyEnv) dataItems(context.Context) []tidyItem {
 		out = append(out, tidyItem{what: what, kind: tidyData, disk: e.cacheDisk, used: s.LastUsed, bytes: s.frees,
 			expired: e.now.Sub(s.LastUsed) > dataMaxAge || total > budget,
 			remove: func(context.Context) error {
-				if store.Pins()[s.ID] {
+				pinned, err := store.Pins()
+				if err != nil {
+					return err
+				}
+				if pinned[s.ID] {
 					return errInUse // a job came to need it since the pass began
 				}
-				_, err := store.Remove(s.ID, e.now.Add(-dataRecentlyUsed), nil)
+				_, err = store.Remove(s.ID, e.now.Add(-dataRecentlyUsed), nil)
 				if errors.Is(err, dataset.ErrInUse) {
 					return errInUse
 				}
@@ -294,7 +303,12 @@ func (e *tidyEnv) dataItems(context.Context) []tidyItem {
 	}
 
 	var old, recent []dataset.Leftover
-	for _, l := range store.Leftovers() {
+	left, err := store.Leftovers()
+	if err != nil { // the log says so
+		out = append(out, tidyItem{what: "files of data folders no job needs", kind: tidyData, disk: e.cacheDisk, expired: true,
+			remove: func(context.Context) error { return err }})
+	}
+	for _, l := range left {
 		age, limit := e.now.Sub(l.Changed), dataOrphanMaxAge
 		if l.Part {
 			limit = dataPartMaxAge
@@ -330,7 +344,8 @@ func (e *tidyEnv) dataStorage(ctx context.Context) (reclaimable, protected uint6
 	}
 	store := dataStore(e.root)
 	_, protected = idleData(store, e.now, nil)
-	for _, l := range store.Leftovers() {
+	left, _ := store.Leftovers()
+	for _, l := range left {
 		if e.now.Sub(l.Changed) <= dataRecentlyUsed {
 			protected += uint64(l.Bytes)
 		}

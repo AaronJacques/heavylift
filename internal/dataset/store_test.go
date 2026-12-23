@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -659,6 +660,15 @@ func TestRemoveKeepsWhatOthersUse(t *testing.T) {
 	}
 }
 
+func leftovers(t *testing.T, s *Store) []Leftover {
+	t.Helper()
+	left, err := s.Leftovers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return left
+}
+
 func TestLeftoversAreWhatNoSetNames(t *testing.T) {
 	s := Open(t.TempDir())
 	id := store(t, s, "d", map[string]string{"a": "one"})
@@ -669,7 +679,7 @@ func TestLeftoversAreWhatNoSetNames(t *testing.T) {
 	}
 	write(t, s.dir, map[string]string{"trees/" + sha("gone") + "/a": "x"})
 	var orphans, parts int
-	left := s.Leftovers()
+	left := leftovers(t, s)
 	for _, l := range left {
 		if l.Part {
 			parts++
@@ -693,7 +703,7 @@ func TestLeftoversAreWhatNoSetNames(t *testing.T) {
 	if got := blobs(t, s); !slices.Equal(got, want) {
 		t.Errorf("stored %q", got)
 	}
-	if left := s.Leftovers(); len(left) != 0 {
+	if left := leftovers(t, s); len(left) != 0 {
 		t.Errorf("still left: %+v", left)
 	}
 	if _, err := use(t, s, id).Tree(); err != nil {
@@ -718,7 +728,11 @@ func TestPins(t *testing.T) {
 	}
 	pinned := func() string {
 		var ids []string
-		for id := range s.Pins() {
+		all, err := s.Pins()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id := range all {
 			ids = append(ids, id)
 		}
 		slices.Sort(ids)
@@ -1007,3 +1021,137 @@ func TestStoredFileLeavesNoLockBehind(t *testing.T) {
 type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// Sending a large set again takes hours: while it can't be read what some
+// set needs, no file goes, and no other set either.
+func TestNothingGoesWhileInDoubt(t *testing.T) {
+	later := time.Now().Add(time.Hour)
+	begin := func(t *testing.T) (s *Store, first, second string, orphan []Leftover, all []string) {
+		s = Open(t.TempDir())
+		first = store(t, s, "d", map[string]string{"a": "one", "s": "shared"})
+		second = store(t, s, "d", map[string]string{"b": "two", "s": "shared"})
+		if _, err := s.Put(pack(t, "orphan")); err != nil {
+			t.Fatal(err)
+		}
+		return s, first, second, leftovers(t, s), blobs(t, s)
+	}
+	check := func(t *testing.T, s *Store, remove string, orphan []Leftover, all []string, back func()) {
+		t.Helper()
+		if left, err := s.Leftovers(); err == nil || len(left) != 0 {
+			t.Errorf("leftovers: %+v, %v", left, err)
+		}
+		if n, err := s.RemoveLeftovers(append(orphan, Leftover{path: s.blob(sha("two"))})); err == nil || n != 0 {
+			t.Errorf("removed %d bytes of leftovers: %v", n, err)
+		}
+		if n, err := s.Remove(remove, later, nil); err == nil || n != 0 {
+			t.Errorf("removed %d bytes of a set: %v", n, err)
+		}
+		if got := blobs(t, s); !slices.Equal(got, all) {
+			t.Errorf("stored then: %q, want %q", got, all)
+		}
+		back()
+		if n := len(s.Sets()); n != 2 {
+			t.Errorf("%d sets are left", n)
+		}
+		if n, err := s.RemoveLeftovers(leftovers(t, s)); err != nil || n != int64(len("orphan")) {
+			t.Errorf("read again, %d bytes of leftovers went: %v", n, err)
+		}
+	}
+	t.Run("another set's entry", func(t *testing.T) {
+		s, first, second, orphan, all := begin(t)
+		check(t, s, first, orphan, all, unreadable(t, s.set(second)))
+	})
+	t.Run("the set's own entry", func(t *testing.T) {
+		s, first, _, orphan, all := begin(t)
+		check(t, s, first, orphan, all, unreadable(t, s.set(first)))
+	})
+	t.Run("the folder of entries", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows says of a file in its place that there is none")
+		}
+		s, first, _, orphan, all := begin(t)
+		dir := filepath.Join(s.dir, "sets")
+		if err := errors.Join(os.Rename(dir, dir+".aside"), os.WriteFile(dir, nil, 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		check(t, s, first, orphan, all, func() {
+			if err := errors.Join(os.Remove(dir), os.Rename(dir+".aside", dir)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+	t.Run("when a set was used", func(t *testing.T) {
+		s, first, _, _, all := begin(t)
+		used := s.used(first)
+		if err := os.Remove(used); err != nil {
+			t.Fatal(err)
+		}
+		symlink(t, filepath.Base(used), used) // to itself
+		if n, err := s.Remove(first, later, nil); err == nil || n != 0 || !slices.Equal(blobs(t, s), all) {
+			t.Errorf("removed %d bytes: %v", n, err)
+		}
+		for _, set := range s.Sets() {
+			if set.ID == first {
+				t.Errorf("it is listed as last used %v", set.LastUsed)
+			}
+		}
+	})
+	t.Run("what jobs wait for", func(t *testing.T) {
+		s, first, _, _, _ := begin(t)
+		now := time.Now()
+		s.now = func() time.Time { return now }
+		if err := s.SetPins("one", []string{first}); err != nil {
+			t.Fatal(err)
+		}
+		back := unreadable(t, s.pinned())
+		if pins, err := s.Pins(); err == nil {
+			t.Errorf("pinned %v", pins)
+		}
+		if err := s.SetPins("two", nil); err == nil {
+			t.Error("a list nobody could read was replaced")
+		}
+		back()
+		if err := os.WriteFile(s.pinned(), []byte("{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if pins, err := s.Pins(); err == nil {
+			t.Errorf("of a damaged list: pinned %v", pins)
+		}
+		now = now.Add(8 * 24 * time.Hour)
+		if pins, err := s.Pins(); err != nil || len(pins) != 0 {
+			t.Errorf("a week later: pinned %v, %v", pins, err)
+		}
+		now = now.Add(-8 * 24 * time.Hour)
+		if err := s.SetPins("two", nil); err != nil {
+			t.Fatal(err)
+		}
+		if pins, err := s.Pins(); err != nil || len(pins) != 0 {
+			t.Errorf("said anew: pinned %v, %v", pins, err)
+		}
+	})
+}
+
+// A set that went for one damaged file is likely to be sent again soon: its
+// other files wait for that, however long ago they came.
+func TestDamagedSetKeepsItsOtherFiles(t *testing.T) {
+	s := Open(t.TempDir())
+	files := map[string]string{"a": "one", "b": "two", "s": "shared"}
+	id := store(t, s, "d", files)
+	store(t, s, "d", map[string]string{"s": "shared"})
+	spoil(t, s.blob(sha("one")))
+	verifyFinds(t, s, files, 1)
+	left := leftovers(t, s)
+	if len(left) != 1 || left[0].set != id || left[0].Bytes != int64(len("two")) || time.Since(left[0].Changed) > time.Minute {
+		t.Fatalf("left over: %+v", left)
+	}
+	if want, err := s.Missing(set(t, files)); err != nil || !slices.Equal(want, []Wanted{{sha("one"), 3, 0}}) {
+		t.Errorf("missing %v: %v", want, err)
+	}
+	n, err := s.RemoveLeftovers(left)
+	if want := []string{sha("shared")}; err != nil || n != int64(len("two")) || !slices.Equal(blobs(t, s), want) {
+		t.Errorf("%d bytes went: %v; stored %q", n, err, blobs(t, s))
+	}
+	if left := leftovers(t, s); len(left) != 0 {
+		t.Errorf("still left: %+v", left)
+	}
+}

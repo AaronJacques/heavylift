@@ -330,8 +330,8 @@ func TestReapWithoutDataLeavesPins(t *testing.T) {
 	sendData(t, "d", map[string]string{"a": "one"})
 	reap(`{"keep":[],"grace_sec":60,"owner":"o","data":["host/` + id + `","host/../x","elsewhere"]}`)
 	reap(`{"keep":[],"grace_sec":60,"owner":"o"}`)
-	if pins := dataStore(root).Pins(); len(pins) != 1 || !pins[id] {
-		t.Errorf("pinned %v", pins)
+	if pins, err := dataStore(root).Pins(); err != nil || len(pins) != 1 || !pins[id] {
+		t.Errorf("pinned %v: %v", pins, err)
 	}
 }
 
@@ -380,7 +380,11 @@ func TestTidyDataLeftovers(t *testing.T) {
 	left := func(after time.Duration) (n int) {
 		e := &tidyEnv{now: time.Now().Add(after), root: root, jobs: t.TempDir(), cacheDisk: disk}
 		runTidy(context.Background(), e.steps(), io.Discard)
-		return len(dataStore(root).Leftovers())
+		left, err := dataStore(root).Leftovers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(left)
 	}
 	if n := left(23 * time.Hour); n != 2 {
 		t.Errorf("after 23 hours: %d left", n)
@@ -410,4 +414,52 @@ func TestStorageCountsData(t *testing.T) {
 	if s := e.storage(t.Context()); s == nil || s.ReclaimableBytes != 3 || s.ProtectedBytes != 8 {
 		t.Errorf("storage %+v", s)
 	}
+}
+
+// While it can't be read what a set needs or what jobs wait for, a full
+// disk is no reason to remove what takes hours to send again.
+func TestTidyDataNothingWhileInDoubt(t *testing.T) {
+	// tidy makes reading path fail, and tidies a full disk 40 days from now.
+	tidy := func(t *testing.T, root string, disk *tidyDisk, path string) (stored int, log string) {
+		t.Helper()
+		_ = os.Remove(path)
+		if err := os.Mkdir(path, 0o755); err != nil { // which reads as no file
+			t.Fatal(err)
+		}
+		disk.free = 1 * gb
+		e := &tidyEnv{now: time.Now().Add(40 * 24 * time.Hour), root: root, jobs: t.TempDir(), cacheDisk: disk}
+		var out bytes.Buffer
+		runTidy(context.Background(), e.steps(), &out)
+		files, _ := filepath.Glob(filepath.Join(root, "data", "blobs", "*", "*"))
+		return len(files), out.String()
+	}
+	t.Run("what a set needs", func(t *testing.T) {
+		root, disk := dataWorker(t, 50*gb, 100*gb)
+		sendData(t, "data/first", map[string]string{"a": "one"})
+		waited := sendData(t, "data/second", map[string]string{"a": "two"})
+		if _, _, err := call[dataset.PutResult](t, dataPack(t, "orphan"), "data-put", "host"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "data", "pins.json"),
+			[]byte(`{"o":{"at":"`+time.Now().Add(40*24*time.Hour).Format(time.RFC3339)+`","sets":["`+waited+`"]}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		n, log := tidy(t, root, disk, filepath.Join(root, "data", "sets", waited))
+		if n != 3 || !strings.Contains(log, "can't tell what the data set "+waited[:12]+" needs") {
+			t.Errorf("%d of 3 files are left, and the log says %q", n, log)
+		}
+	})
+	t.Run("what jobs wait for", func(t *testing.T) {
+		root, disk := dataWorker(t, 50*gb, 100*gb)
+		sendData(t, "data/first", map[string]string{"a": "one"})
+		if n, log := tidy(t, root, disk, filepath.Join(root, "data", "pins.json")); n != 1 || len(heldData(root)) != 1 {
+			t.Errorf("the set went: %s", log)
+		}
+		// Nor does it make room for another data folder.
+		more := dataSet(t, map[string]string{"b": "two"})
+		disk.free = 5*gb + 1
+		if _, _, err := call[any](t, bytes.NewReader(more.Encode()), "data-missing", "host", "data/more"); err == nil || len(heldData(root)) != 1 {
+			t.Errorf("another folder came in its place: %v", err)
+		}
+	})
 }
