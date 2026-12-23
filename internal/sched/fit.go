@@ -251,6 +251,18 @@ func MachineFitsStatic(m model.Machine, j model.Job, n model.Needs, now time.Tim
 	return refuseStatic(m, j, n, now) == Refusal{}
 }
 
+// RefuseIdle says why j can't run on m even once m is awake, idle and takes
+// jobs, whatever j's size, or the zero Refusal when it can.
+func RefuseIdle(m model.Machine, j model.Job, now time.Time) Refusal {
+	m = OnceGPUChecked(awakeAs(m), now)
+	m.PausedSince, m.DrainingSince, m.ShutDownAt = time.Time{}, time.Time{}, time.Time{}
+	m.LidClosed, m.WakeFailures = false, 0
+	j.TriedMachines = nil
+	n := j.Needs
+	n.MemMB, n.Cores = 0, 1
+	return refuseStatic(m, j, n, now)
+}
+
 // MachineFitsNow says whether j, with n.Cores cores, starts on m now.
 func MachineFitsNow(m model.Machine, u Usage, j model.Job, n model.Needs, now time.Time) bool {
 	return refuseStatic(m, j, n, now) == Refusal{} && refuseNow(m, u, j, n) == Refusal{}

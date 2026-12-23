@@ -177,6 +177,15 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 	for i, m := range machines {
 		all[i] = m.Machine
 	}
+	// Without its data on a machine that can run it, nothing else matters.
+	if lost := lostData(all, j, now); len(lost.folders) > 0 {
+		why := lost.why()
+		if len(lost.useless) > 0 {
+			why += ": " + lost.fix()
+		}
+		return waitWords{why: why + "; Takt ends the job if that stays so for " + fmt.Sprint(int(noDataFor.Minutes())) + " minutes",
+			short: "Waits for its data", person: true}
+	}
 	// A machine building its Windows image says so first; then a machine
 	// that runs it once one of its settings is on names the command.
 	if why, ok := sched.WindowsVMWait(all, n.Features); ok && why != sched.WindowsVMsOff {
@@ -190,15 +199,19 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 		return waitWords{why: why, short: "Waits for machine setup", person: true}
 	}
 
+	// there says whether m counts as one that could run it: online or
+	// stopped, with the features it needs.
+	there := func(m model.MachineStatus) bool {
+		return (m.Online || sched.StoppedFor(m.Machine, j)) && sched.FeaturesFit(m.Machine, j, n) &&
+			(!n.NativeWindows() || sched.NativeWindows(m.Machine)) // windows-native is a placement rule, not a feature
+	}
 	// Only a machine with its data can take it: what the others are like
 	// doesn't matter.
 	if len(j.Data) > 0 {
-		if gone := goneData(all, j); len(gone) > 0 {
-			return waitWords{why: noDataWhy(gone) + "; Takt ends the job if that stays so for " + fmt.Sprint(int(noDataFor.Minutes())) + " minutes",
-				short: "Waits for its data", person: true}
-		}
-		machines = slices.DeleteFunc(slices.Clone(machines), func(m model.MachineStatus) bool { return !holdsDataOf(m.Machine, j) })
-		if !slices.ContainsFunc(machines, func(m model.MachineStatus) bool { return m.Online || sched.StoppedFor(m.Machine, j) }) {
+		machines = slices.DeleteFunc(slices.Clone(machines), func(m model.MachineStatus) bool {
+			return !holdsDataOf(m.Machine, j) || neverTakes(m.Machine, j, now) != ""
+		})
+		if !slices.ContainsFunc(machines, there) {
 			var names, parts []string
 			w := waitWords{person: true}
 			for _, m := range machines {
@@ -218,11 +231,8 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 	var could, stopped []model.MachineStatus
 	for _, m := range machines {
 		isStopped := sched.StoppedFor(m.Machine, j)
-		if (!m.Online && !isStopped) || !sched.FeaturesFit(m.Machine, j, n) {
+		if !there(m) {
 			continue
-		}
-		if n.NativeWindows() && !sched.NativeWindows(m.Machine) {
-			continue // windows-native is a placement rule, not a feature
 		}
 		if isStopped {
 			stopped = append(stopped, m)

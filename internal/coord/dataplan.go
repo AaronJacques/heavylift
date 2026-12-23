@@ -285,20 +285,20 @@ func usesGPU(j model.Job, n model.Needs) bool {
 // back into the fleet.
 const noDataFor = 5 * time.Minute
 
-// failWithoutDataLocked is queued without the jobs whose data no machine has
-// any more: only their submitters can send it again. It ends those.
+// failWithoutDataLocked is queued without the jobs whose data no machine that
+// can run them has any more: only their submitters can send it again. It ends
+// those.
 func (c *Coordinator) failWithoutDataLocked(machines []model.Machine, queued []model.Job, now time.Time) []model.Job {
 	since := map[string]time.Time{}
 	kept := queued[:0]
 	for _, j := range queued {
-		gone := goneData(machines, j)
-		if len(gone) > 0 {
+		if lost := lostData(machines, j, now); len(lost.folders) > 0 {
 			t, ok := c.noDataSince[j.ID]
 			if !ok {
 				t = now
 			}
 			if now.Sub(t) >= noDataFor {
-				c.failUnplaceableLocked(j, noDataWhy(gone)+": run it again, and Takt sends it again")
+				c.failUnplaceableLocked(j, lost.why()+": "+lost.fix())
 				continue
 			}
 			since[j.ID] = t
@@ -309,33 +309,103 @@ func (c *Coordinator) failWithoutDataLocked(machines []model.Machine, queued []m
 	return kept
 }
 
-// goneData are the data folders of j no machine has, when none has them all;
-// all of them when each is somewhere. A machine that is away still has them.
-func goneData(machines []model.Machine, j model.Job) []string {
-	if len(j.Data) == 0 || slices.ContainsFunc(machines, func(m model.Machine) bool { return holdsDataOf(m, j) }) {
-		return nil
+// lostFolders are the data folders of a job that none of the machines that
+// can run it has any more.
+type lostFolders struct {
+	folders []string
+	// useless are the machines that have some of them and can never run the
+	// job, and whyNot why.
+	useless, whyNot []string
+}
+
+// lostData are the data folders of j that keep it from every machine for
+// good: when none of those that can run it has them all, the ones none of
+// them has, or all when each is somewhere. A machine that is away, or that
+// someone has to set up or turn on, still has them.
+func lostData(machines []model.Machine, j model.Job, now time.Time) (lost lostFolders) {
+	if len(j.Data) == 0 {
+		return lost
 	}
-	var gone []string
-	for _, d := range j.Data {
-		one := j
-		one.Data = []model.DataSet{d}
-		if !slices.ContainsFunc(machines, func(m model.Machine) bool { return holdsDataOf(m, one) }) {
-			gone = append(gone, d.Path)
+	var able []model.Machine
+	never := map[string]string{}
+	for _, m := range machines {
+		if why := neverTakes(m, j, now); why != "" {
+			never[m.Name] = why
+		} else if able = append(able, m); holdsDataOf(m, j) {
+			return lost
 		}
 	}
+	one := func(d model.DataSet) model.Job {
+		j := j
+		j.Data = []model.DataSet{d}
+		return j
+	}
+	gone := slices.DeleteFunc(slices.Clone(j.Data), func(d model.DataSet) bool {
+		return slices.ContainsFunc(able, func(m model.Machine) bool { return holdsDataOf(m, one(d)) })
+	})
 	if len(gone) == 0 {
-		for _, d := range j.Data {
-			gone = append(gone, d.Path)
+		gone = j.Data
+	}
+	for _, d := range gone {
+		lost.folders = append(lost.folders, d.Path)
+	}
+	for _, m := range machines {
+		if why := never[m.Name]; why != "" && slices.ContainsFunc(gone, func(d model.DataSet) bool { return holdsDataOf(m, one(d)) }) {
+			lost.useless, lost.whyNot = append(lost.useless, machineLabelFor(m)), append(lost.whyNot, why)
 		}
 	}
-	return gone
+	return lost
 }
 
 func holdsDataOf(m model.Machine, j model.Job) bool {
 	return m.EphemeralJob == "" && sched.NoDataFor(m, j) == ""
 }
 
-func noDataWhy(gone []string) string { return "no machine has " + joinAnd(gone) + " any more" }
+// neverTakes says why m can never run j, its data aside, whatever runs there
+// and whatever someone sets up or turns on: "" when it may.
+func neverTakes(m model.Machine, j model.Job, now time.Time) string {
+	j.Data = nil
+	switch gpu := m.TotalGPUMemMB(j.Needs.Features...); {
+	case len(m.Features) == 0:
+		return "" // not probed yet: it may run anything
+	case j.SealedFor != nil && !slices.Contains(j.SealedFor, m.Name):
+		return sched.UnsealedFor(m.Name)
+	case j.PinMachine != "" && !m.HasFeature("on:"+j.PinMachine):
+		return "it was sent to " + j.PinMachine
+	case gpu > 0 && gpu < j.Needs.GPUMemMB:
+		return fmt.Sprintf("has %s GPU memory in all, needs %s", sched.GB(gpu), sched.GB(j.Needs.GPUMemMB))
+	case j.Container != nil && len(j.Container.Compose) > 0 && m.Docker != nil && !m.Docker.Compose:
+		return sched.RefuseIdle(m, j, now).String()
+	}
+	if available, route := machineRoute(m, j); available != nil || route != nil {
+		return ""
+	}
+	return sched.RefuseIdle(m, j, now).String()
+}
+
+// why says that the folders are lost, and where they are for nothing.
+func (l lostFolders) why() string {
+	folders := joinAnd(l.folders)
+	switch len(l.useless) {
+	case 0:
+		return "no machine has " + folders + " any more"
+	case 1:
+		return "only " + l.useless[0] + " has " + folders + ", and it can't run this job (" + l.whyNot[0] + ")"
+	}
+	var each []string
+	for i, name := range l.useless {
+		each = append(each, name+": "+l.whyNot[i])
+	}
+	return "only " + joinAnd(l.useless) + " have " + folders + ", and they can't run this job (" + strings.Join(each, " · ") + ")"
+}
+
+// fix is what brings the folders back.
+func (l lostFolders) fix() string {
+	if len(l.useless) > 0 {
+		return "run it again, and Takt sends " + joinAnd(l.folders) + " to a machine that can"
+	}
+	return "run it again, and Takt sends it again"
+}
 
 // sentLine is what j's log says of a data folder before the job runs.
 func sentLine(d model.DataSet) string {

@@ -789,6 +789,98 @@ func TestQueuedJobFailsWhenNoMachineHasItsData(t *testing.T) {
 	}
 }
 
+// Data that only a machine has that can never run the job is as good as gone:
+// the job ends after the same five minutes, and until then says which machine
+// has it, why that doesn't help and what does. One that could run it once it
+// is awake, or once someone does something there, is waited for.
+func TestDataOnAMachineThatCantRunTheJobIsLost(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	has := func(m *model.Machine) { m.Data = []model.DataHolding{{ID: id, Side: model.DataOnHost}} }
+	cuda := func(mb int) func(*model.Machine) {
+		return func(m *model.Machine) {
+			m.Features = append(m.Features, "cuda")
+			m.GPUs = []model.GPU{{Vendor: "nvidia", MemMB: mb, Caps: []string{"cuda"}}}
+			m.Docker.GPU = true
+		}
+	}
+	machine := func(name string, fs ...func(*model.Machine)) model.Machine {
+		return dataMachine(name, func(m *model.Machine) {
+			for _, f := range fs {
+				f(m)
+			}
+		})
+	}
+	job := model.Job{Command: "x", Project: "webapp", Detached: true, RepoID: "r", SnapshotRef: "s", Container: &model.Container{Image: "x"}, Data: []model.DataSet{{Path: "data/images", ID: id}}}
+	with := func(change func(*model.Job)) model.Job { j := job; change(&j); return j }
+	gpu := with(func(j *model.Job) { j.Needs.Features = []string{"cuda"} })
+	bigGPU := with(func(j *model.Job) { j.Needs.Features, j.Needs.GPUMemMB = []string{"cuda"}, 16384 })
+	pinned := with(func(j *model.Job) { j.PinMachine = "server" })
+
+	for name, c := range map[string]struct {
+		j        model.Job
+		machines []model.Machine
+		lost     string // why it ends, "" when it waits on
+		says     string // what it says while it waits on
+	}{
+		"no GPU there": {gpu, []model.Machine{machine("server", cuda(24576)), machine("laptop", has)},
+			"only laptop has data/images, and it can't run this job (missing feature cuda)", ""},
+		"sent to another": {pinned, []model.Machine{machine("server"), machine("laptop", has)},
+			"only laptop has data/images, and it can't run this job (it was sent to server)", ""},
+		"a small GPU": {bigGPU, []model.Machine{machine("server", cuda(24576)), machine("laptop", has, cuda(8192))},
+			"only laptop has data/images, and it can't run this job (has 8 GB GPU memory in all, needs 16 GB)", ""},
+		"two of them": {gpu, []model.Machine{machine("server", cuda(24576)), machine("laptop", has), machine("old", has)},
+			"only laptop and old have data/images, and they can't run this job (laptop: missing feature cuda · old: missing feature cuda)", ""},
+		"off": {gpu, []model.Machine{machine("laptop", has), machine("server", has, cuda(24576), func(m *model.Machine) { m.Online = false })},
+			"", "only server has its data; server: offline"},
+		"jobs off": {gpu, []model.Machine{machine("laptop", has), machine("server", has, cuda(24576), func(m *model.Machine) { m.PausedSince = time.Now() })},
+			"", "waits for server to run jobs again"},
+		"its Docker lost the GPU": {gpu, []model.Machine{machine("server", cuda(24576)), machine("gpubox", has, func(m *model.Machine) { m.GPUs = []model.GPU{{Vendor: "nvidia", MemMB: 24576}} })},
+			"", "only gpubox has its data; gpubox: needs cuda: gpubox's Docker can't use its GPU yet"},
+	} {
+		c1, _, _ := powerCoord(t)
+		for _, m := range c.machines {
+			if err := c1.store.UpsertMachine(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// As it is submitted: the pin is a feature from then on.
+		j, err := c1.Submit(c.j)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		waits := func(at time.Duration) bool {
+			c1.mu.Lock()
+			defer c1.mu.Unlock()
+			return len(c1.failWithoutDataLocked(c.machines, []model.Job{j}, time.Now().Add(at))) == 1
+		}
+		var st []model.MachineStatus
+		for _, m := range c.machines {
+			st = append(st, model.MachineStatus{Machine: m})
+		}
+		w := waitWordsFor(j, st, map[string]sched.Usage{}, "", nil, false, time.Now())
+		if !waits(0) || !waits(noDataFor-time.Second) {
+			t.Errorf("%s: gone too soon", name)
+		}
+		if waits(noDataFor+time.Second) != (c.lost == "") {
+			t.Errorf("%s: waits on: %v", name, c.lost != "")
+		}
+		if c.lost == "" {
+			if !strings.Contains(w.why, c.says) {
+				t.Errorf("%s: says %q, want %q", name, w.why, c.says)
+			}
+			continue
+		}
+		const fix = ": run it again, and Takt sends data/images to a machine that can"
+		if want := c.lost + fix + "; Takt ends the job if that stays so for 5 minutes"; w.why != want || !w.person {
+			t.Errorf("%s: says\n%s, want\n%s", name, w.why, want)
+		}
+		if got, _, _ := c1.store.GetJob(j.ID); got.State != model.StateFailed || got.Reason != c.lost+fix {
+			t.Errorf("%s: ended as %s: %s", name, got.State, got.Reason)
+		}
+	}
+}
+
 func TestSubmitKeepsAJobsData(t *testing.T) {
 	c, _, _ := powerCoord(t)
 	if err := c.store.UpsertMachine(dataMachine("server", nil)); err != nil {
