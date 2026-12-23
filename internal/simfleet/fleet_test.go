@@ -209,10 +209,11 @@ func TestSleepThenJobWakesThePC(t *testing.T) {
 	}
 }
 
-// A job whose machine lost its power is lost when no other machine fits it.
+// A job whose machine lost its power runs again once the machine is back,
+// when no other fits it. The power cut counts as no failure of the job's.
 func TestPowerOffMidJob(t *testing.T) {
 	f := Start(t, WinPC(), Laptop())
-	r := submit(t, f, "laptop", "power", 1000)
+	r := submit(t, f, "laptop", "power", 30)
 	beating(t, f, "power")
 	c := count(t, f, "power")
 	must(t, f.PowerOff("win-pc"))
@@ -220,15 +221,18 @@ func TestPowerOffMidJob(t *testing.T) {
 		t.Fatal("the job runs without power")
 	}
 	time.Sleep(2 * time.Second)
-	must(t, f.Boot("win-pc"))
-	if code := r.end(t); code == 0 {
-		t.Fatalf("a lost run exited 0\n%s", &r.out)
-	}
-	if j, err := f.Job(c.Jobs[0]); err != nil || j.State != model.StateLost {
-		t.Errorf("the job is %q, not lost: %v (%s)", j.State, err, j.Reason)
-	}
 	if c = count(t, f, "power"); c.Starts != 1 || c.Ends != 0 {
-		t.Fatalf("%d starts, %d ends, want one and none", c.Starts, c.Ends)
+		t.Fatalf("%d starts, %d ends without power, want one and none", c.Starts, c.Ends)
+	}
+	must(t, f.Boot("win-pc"))
+	if code := r.end(t); code != 0 {
+		t.Fatalf("takt run exited %d\n%s", code, &r.out)
+	}
+	if c = count(t, f, "power"); c.Starts != 2 || c.Ends != 1 || c.Jobs[0] != c.Jobs[1] {
+		t.Fatalf("%d starts, %d ends of jobs %v, want two starts of one job and one end", c.Starts, c.Ends, c.Jobs)
+	}
+	if j, err := f.Job(c.Jobs[0]); err != nil || j.State != model.StateDone || j.Machine != "win-pc" || j.RunnerLost != 1 || j.Retries != 0 {
+		t.Errorf("the job is %q on %q, its run lost %d times, retried %d: %v (%s)", j.State, j.Machine, j.RunnerLost, j.Retries, err, j.Reason)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -166,10 +167,29 @@ func TestAJobQueuedAcrossTheMoveFromLocalGetsItsSecret(t *testing.T) {
 }
 
 // The coordinator restarts while a job runs; the job's process is gone
-// when it comes back, so the job goes back to the queue and runs again on
-// another machine. That attempt gets its secret from the boxes kept across
+// when it comes back, so the job goes back to the queue and runs again: on
+// any machine as if just submitted, and on another one once its machines
+// lost it too often. That attempt gets its secret from the boxes kept across
 // the restart: nothing the submitter sent lived only in memory.
 func TestARetryAfterACoordinatorRestartMidJobGetsItsSecret(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		lost, wantLost, wantRetries int
+		on                          []string
+	}{
+		{"lost once", 0, 1, 0, []string{"buildbox", "gpubox"}},
+		{"lost too often", RunnerLostRequeues, RunnerLostRequeues, 1, []string{"buildbox"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retryAfterARestartGetsItsSecret(t, tc.lost, tc.wantLost, tc.wantRetries, tc.on)
+		})
+	}
+}
+
+// retryAfterARestartGetsItsSecret runs that for a job whose runs were lost
+// that often before, and checks how often they then were, how often it was
+// retried and which machine it ended on.
+func retryAfterARestartGetsItsSecret(t *testing.T, lost, wantLost, wantRetries int, on []string) {
 	hostJobs(t)
 	stateDir := t.TempDir()
 	t.Setenv("TAKT_STATE_DIR", stateDir) // the in-process workers' key lives here
@@ -201,7 +221,7 @@ func TestARetryAfterACoordinatorRestartMidJobGetsItsSecret(t *testing.T) {
 	// Mid-job: its attempt on gpubox is running when the coordinator stops,
 	// and doesn't outlive it.
 	j, _, _ = c1.store.GetJob(j.ID)
-	j.State, j.Machine, j.StartedAt = model.StateRunning, "gpubox", time.Now()
+	j.State, j.Machine, j.StartedAt, j.RunnerLost = model.StateRunning, "gpubox", time.Now(), lost
 	if err := c1.store.SaveJob(j); err != nil {
 		t.Fatal(err)
 	}
@@ -225,8 +245,9 @@ func TestARetryAfterACoordinatorRestartMidJobGetsItsSecret(t *testing.T) {
 	if done.State != model.StateDone || done.ExitCode != 0 {
 		t.Fatalf("expected done/0 on its retry, got %s/%d (reason=%q)", done.State, done.ExitCode, done.Reason)
 	}
-	if done.Machine != "buildbox" || done.Retries != 1 {
-		t.Fatalf("expected a retry on buildbox, got machine %q, retries %d", done.Machine, done.Retries)
+	if !slices.Contains(on, done.Machine) || done.Attempt() != j.Attempt()+1 || done.RunnerLost != wantLost || done.Retries != wantRetries {
+		t.Fatalf("got attempt %d on %q, its run lost %d times, retried %d; want the next attempt on one of %v, %d and %d",
+			done.Attempt(), done.Machine, done.RunnerLost, done.Retries, on, wantLost, wantRetries)
 	}
 	checkSecretSeen(t, stateDir, done, len(secretVal), secretVal)
 }
