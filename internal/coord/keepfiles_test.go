@@ -117,6 +117,29 @@ func TestArtifactsNeverReplaceAnExcludedFile(t *testing.T) {
 			t.Errorf("left %q", left)
 		}
 	})
+	t.Run("over what is no file, or read-only", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs /dev/null and permissions that hold")
+		}
+		app := project(t)
+		if err := os.Symlink(os.DevNull, filepath.Join(app, "build.log")); err != nil {
+			t.Skip(err)
+		}
+		if written, err := writeArtifacts(app, artifactsTar(t, map[string]string{"build.log": "log", "a.txt": "a"})); err != nil || len(written) != 2 {
+			t.Errorf("wrote %q, %v", written, err)
+		}
+		if to, err := os.Readlink(filepath.Join(app, "build.log")); err != nil || to != os.DevNull {
+			t.Errorf("build.log leads to %q now, %v", to, err)
+		}
+		write(t, app, map[string]string{"mine.txt": "mine"})
+		_ = os.Chmod(filepath.Join(app, "mine.txt"), 0o444)
+		if written, err := writeArtifacts(app, artifactsTar(t, map[string]string{"mine.txt": "new"})); !errors.Is(err, os.ErrPermission) || len(written) > 0 {
+			t.Errorf("wrote %q, %v", written, err)
+		}
+		if got := read(t, app, "mine.txt"); got != "mine" {
+			t.Errorf("mine.txt is %q", got)
+		}
+	})
 	t.Run("from another disk", func(t *testing.T) {
 		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 			t.Skip("a folder nothing can be moved out of stands in for one")

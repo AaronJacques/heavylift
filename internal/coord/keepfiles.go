@@ -123,7 +123,8 @@ func waitingRoom(repo string) (string, error) {
 // moveArtifact puts the file from at rel under root as a file of its own:
 // written into the one that is there, it would change every other name (a
 // hard link) that has, one that exclude keeps among them. A link at rel
-// stays one, and the file keeps its permissions.
+// stays one, and the file keeps its permissions: one that can't be written
+// isn't replaced either.
 func moveArtifact(root, rel, from string) error {
 	dst, err := throughLinks(filepath.Join(root, rel), 0)
 	if err != nil {
@@ -133,7 +134,20 @@ func moveArtifact(root, rel, from string) error {
 		return err
 	}
 	mode := os.FileMode(0)
-	if st, err := os.Stat(dst); err == nil && st.Mode().IsRegular() {
+	if st, err := os.Stat(dst); err == nil {
+		if !st.Mode().IsRegular() { // build.log is a link to /dev/null, say
+			in, err := os.Open(from)
+			if err != nil {
+				return err
+			}
+			defer in.Close()
+			return writeArtifact(root, rel, in)
+		}
+		if f, err := os.OpenFile(dst, os.O_WRONLY, 0); err == nil {
+			f.Close()
+		} else if os.IsPermission(err) {
+			return err // renaming would only ask the folder
+		}
 		mode = st.Mode().Perm()
 	} else if st, err := os.Stat(from); err == nil {
 		mode = st.Mode().Perm()
