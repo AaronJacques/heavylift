@@ -22,11 +22,14 @@ import (
 // next tick, and the machine's worker applies the new priority at once, to
 // the jobs already running there too.
 func (c *Coordinator) SetInteractive(name string, on bool, from string) error {
+	c.mu.Lock()
 	m, ok, err := c.store.GetMachine(name)
 	if err != nil {
+		c.mu.Unlock()
 		return err
 	}
 	if !ok {
+		c.mu.Unlock()
 		return fmt.Errorf("no machine named %q", name)
 	}
 	if m.InteractiveMode() != on || m.Interactive == nil {
@@ -40,7 +43,9 @@ func (c *Coordinator) SetInteractive(name string, on bool, from string) error {
 		fmt.Fprintf(os.Stderr, "takt: Interactive mode %s for %s, from %s\n", state, name, from)
 	}
 	m.Interactive = &on
-	if err := c.store.UpdateMachine(m); err != nil {
+	err = c.store.SetSettings(m)
+	c.mu.Unlock()
+	if err != nil {
 		return err
 	}
 	c.triggerTick()
@@ -55,21 +60,35 @@ func (c *Coordinator) SetInteractive(name string, on bool, from string) error {
 // The values stay set while Interactive mode is off, and the scheduler books
 // by them from its next tick. Nothing is saved when either is out of bounds.
 func (c *Coordinator) SetInteractiveKeep(name string, cores, memMB *int, from string) error {
-	m, ok, err := c.store.GetMachine(name)
+	m, was, err := c.setInteractiveKeep(name, cores, memMB, from)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return fmt.Errorf("no machine named %q", name)
+	c.triggerTick()
+	if m.InteractiveKeepMemMB != was.InteractiveKeepMemMB {
+		c.applyInteractive(name)
 	}
-	was := m
+	return nil
+}
+
+func (c *Coordinator) setInteractiveKeep(name string, cores, memMB *int, from string) (m, was model.Machine, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m, ok, err := c.store.GetMachine(name)
+	if err != nil {
+		return m, was, err
+	}
+	if !ok {
+		return m, was, fmt.Errorf("no machine named %q", name)
+	}
+	was = m
 	if cores != nil {
 		switch n := *cores; {
 		case n == 0:
 		case m.Cores < 2:
-			return fmt.Errorf("%s has %d cores, so Interactive mode can't keep any free", name, m.Cores)
+			return m, was, fmt.Errorf("%s has %d cores, so Interactive mode can't keep any free", name, m.Cores)
 		case n < 1 || n > m.Cores-1:
-			return fmt.Errorf("Interactive mode can keep 1 to %d of %s's %d cores, not %d", m.Cores-1, name, m.Cores, n)
+			return m, was, fmt.Errorf("Interactive mode can keep 1 to %d of %s's %d cores, not %d", m.Cores-1, name, m.Cores, n)
 		}
 		m.InteractiveKeepCores = *cores
 		if sched.KeepCores(m) == sched.KeepCores(model.Machine{Cores: m.Cores}) {
@@ -80,9 +99,9 @@ func (c *Coordinator) SetInteractiveKeep(name string, cores, memMB *int, from st
 		switch n, most := *memMB, sched.MaxKeepMemMB(m); {
 		case n == 0:
 		case most < sched.MinKeepMemMB:
-			return fmt.Errorf("%s has %s of memory, too little to set what Interactive mode keeps", name, sched.GB(m.MemTotalMB))
+			return m, was, fmt.Errorf("%s has %s of memory, too little to set what Interactive mode keeps", name, sched.GB(m.MemTotalMB))
 		case n < sched.MinKeepMemMB || n > most:
-			return fmt.Errorf("Interactive mode can keep %s to %s of %s's %s of memory, not %s", sched.GB(sched.MinKeepMemMB), sched.GB(most), name, sched.GB(m.MemTotalMB), sched.GB(n))
+			return m, was, fmt.Errorf("Interactive mode can keep %s to %s of %s's %s of memory, not %s", sched.GB(sched.MinKeepMemMB), sched.GB(most), name, sched.GB(m.MemTotalMB), sched.GB(n))
 		}
 		m.InteractiveKeepMemMB = *memMB
 		if *memMB == sched.InteractiveMemMB {
@@ -96,14 +115,7 @@ func (c *Coordinator) SetInteractiveKeep(name string, cores, memMB *int, from st
 		fmt.Fprintf(os.Stderr, "takt: Interactive mode keeps %d cores and %s on %s (%d and %s before), from %s\n",
 			sched.KeepCores(m), sched.GB(sched.KeepMemMB(m)), name, sched.KeepCores(was), sched.GB(sched.KeepMemMB(was)), from)
 	}
-	if err := c.store.UpdateMachine(m); err != nil {
-		return err
-	}
-	c.triggerTick()
-	if m.InteractiveKeepMemMB != was.InteractiveKeepMemMB {
-		c.applyInteractive(name)
-	}
-	return nil
+	return m, was, c.store.SetSettings(m)
 }
 
 // InteractiveApplyTimeout bounds how long the coordinator waits for a worker to

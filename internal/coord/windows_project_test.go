@@ -43,7 +43,7 @@ func TestWindowsProjectImageLease(t *testing.T) {
 	for _, n := range []string{"workstation", "laptop"} {
 		m, _, _ := c.store.GetMachine(n)
 		m.WindowsVMs = &off
-		_ = c.store.UpsertMachine(m)
+		_ = c.store.SetSettings(m)
 	}
 	r := c.windowsImageLease("gpubox", worker.WinLeaseRequest{Op: "project", Arch: "amd64", Key: "fedcba9876543210", Project: "ruby_llm"}, now)
 	if r.Action != "build" || r.Share {

@@ -285,18 +285,23 @@ func (c *Coordinator) trackRun(j model.Job) func() {
 // sleep, its auto-sleep, Interactive and capability settings and whether
 // someone stopped using it or drained it.
 func keepCoordinatorFields(updated *model.Machine, cur model.Machine) {
-	updated.AsleepSince, updated.AutoSleep, updated.PausedSince = cur.AsleepSince, cur.AutoSleep, cur.PausedSince
-	updated.DrainingSince, updated.RemoveWhenDrained = cur.DrainingSince, cur.RemoveWhenDrained
-	updated.Interactive, updated.InteractiveApplied = cur.Interactive, cur.InteractiveApplied
-	updated.AutoSleepAfterSec, updated.InteractiveKeepCores, updated.InteractiveKeepMemMB = cur.AutoSleepAfterSec, cur.InteractiveKeepCores, cur.InteractiveKeepMemMB
-	updated.WindowsVMs, updated.MacOSVMs, updated.LinuxVM = cur.WindowsVMs, cur.MacOSVMs, cur.LinuxVM
-	updated.MacNative = cur.MacNative
-	updated.SubmitOff, updated.Fallback = cur.SubmitOff, cur.Fallback
+	updated.AsleepSince, updated.InteractiveApplied = cur.AsleepSince, cur.InteractiveApplied
+	keepSettings(updated, cur)
 	// A Windows job's own worker says nothing of its job in its probe: lose
 	// this and it shows up as a machine of its own and gets settings.
 	updated.EphemeralJob = cur.EphemeralJob
 	updated.Coordinator = cur.Coordinator
 	updated.VMsByDefault = cur.VMsByDefault
+}
+
+// keepSettings copies onto updated what people set for the machine, as the
+// store keeps it whatever is written over it.
+func keepSettings(updated *model.Machine, cur model.Machine) {
+	updated.PausedSince, updated.DrainingSince, updated.RemoveWhenDrained = cur.PausedSince, cur.DrainingSince, cur.RemoveWhenDrained
+	updated.AutoSleep, updated.AutoSleepAfterSec, updated.CommandPower = cur.AutoSleep, cur.AutoSleepAfterSec, cur.CommandPower
+	updated.Interactive, updated.InteractiveKeepCores, updated.InteractiveKeepMemMB = cur.Interactive, cur.InteractiveKeepCores, cur.InteractiveKeepMemMB
+	updated.WindowsVMs, updated.MacOSVMs, updated.MacNative, updated.LinuxVM = cur.WindowsVMs, cur.MacOSVMs, cur.MacNative, cur.LinuxVM
+	updated.SubmitOff, updated.Fallback = cur.SubmitOff, cur.Fallback
 }
 
 // PauseResult is what stop-using and use-again answer: the machine, how

@@ -61,6 +61,9 @@ func change(t *testing.T, c *Coordinator, name string, edit func(m *model.Machin
 	defer c.mu.Unlock()
 	m, _, _ := c.store.GetMachine(name)
 	edit(&m)
+	if err := c.store.SetSettings(m); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.store.UpsertMachine(m); err != nil {
 		t.Fatal(err)
 	}

@@ -114,6 +114,40 @@ func TestAMachineJoinsNotUsed(t *testing.T) {
 	}
 }
 
+// Someone turns jobs off, or on again, just as the machine connects. Its
+// link's write of the record it read before put back what was there: jobs
+// went to a machine someone had just stopped, or never to one in use again.
+func TestJobsOffWinsOverAConnectingLink(t *testing.T) {
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.probeFn = idleProbe
+	if err := c.AddMachine(model.Machine{Name: "win-pc", OS: "windows", Arch: "amd64"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 200 {
+		off := i%2 == 0
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.linkConnected("win-pc", link.Hello{Machine: "win-pc", OS: "windows", Arch: "amd64", Version: model.BuildVersion})
+		}()
+		if _, err := c.StopUsing("win-pc", off); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetInteractive("win-pc", off, "a test"); err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		if m, _, _ := c.store.GetMachine("win-pc"); m.Paused() != off || m.InteractiveMode() != off {
+			t.Fatalf("round %d: jobs off %v and Interactive mode %v, someone set both to %v", i, m.Paused(), m.InteractiveMode(), off)
+		}
+	}
+}
+
 // takt join-command --host puts the address a tunnel or a tailnet reaches
 // the coordinator at first: the line fetches the installer from it, and the
 // worker tries it first.

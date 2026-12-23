@@ -2,6 +2,7 @@ package store
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -208,5 +209,43 @@ func TestMachineUpdatesPreserveSubmissionPolicy(t *testing.T) {
 			t.Fatalf("after stale update: submit off=%v cores=%d err=%v", got.SubmitOff, got.Cores, err)
 		}
 		snapshot = got
+	}
+}
+
+// Whoever writes a whole record, a link that just connected or a probe, may
+// hold one from before someone set something: neither what was turned on
+// meanwhile nor what was turned off goes back.
+func TestAStaleRecordUndoesNothingPeopleSet(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "takt.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	yes, no, at := true, false, time.Now().UTC().Truncate(time.Second)
+	set := model.Machine{Name: "win-pc", OS: "windows", SubmitOff: true, Fallback: true,
+		PausedSince: at, DrainingSince: at, RemoveWhenDrained: true,
+		AutoSleep: true, AutoSleepAfterSec: 600, Interactive: &yes, InteractiveKeepCores: 2, InteractiveKeepMemMB: 4096,
+		WindowsVMs: &yes, MacOSVMs: &no, MacNative: true, LinuxVM: &yes}
+	plain := model.Machine{Name: "win-pc", OS: "windows"}
+	if err := s.UpsertMachine(plain); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ now, stale model.Machine }{{set, plain}, {plain, set}} {
+		for _, err := range []error{s.SetSubmitOff("win-pc", tc.now.SubmitOff), s.SetFallback("win-pc", tc.now.Fallback), s.SetAdmission(tc.now), s.SetSettings(tc.now)} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, write := range map[string]func(model.Machine) error{"UpsertMachine": s.UpsertMachine, "UpdateMachine": s.UpdateMachine} {
+			tc.stale.Cores++ // what the writer came to say
+			if err := write(tc.stale); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.now
+			want.Cores = tc.stale.Cores
+			if got, _, err := s.GetMachine("win-pc"); err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s over it: %v\n got %+v\nwant %+v", name, err, got, want)
+			}
+		}
 	}
 }

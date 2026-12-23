@@ -444,7 +444,7 @@ func (c *Coordinator) SetAutoSleep(name string, on bool, from string) error {
 		fmt.Fprintf(os.Stderr, "takt: auto-sleep %s for %s, from %s\n", state, name, from)
 	}
 	m.AutoSleep = on
-	return c.store.UpdateMachine(m)
+	return c.store.SetSettings(m)
 }
 
 // SetAutoSleepAfter sets how long a machine stays idle before auto-sleep
@@ -452,6 +452,8 @@ func (c *Coordinator) SetAutoSleep(name string, on bool, from string) error {
 // and logs who asked, as SetAutoSleep does. 0 is Takt's own time again
 // (model.DefaultAutoSleepAfter). It stays set while auto-sleep is off.
 func (c *Coordinator) SetAutoSleepAfter(name string, after time.Duration, from string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	m, ok, err := c.store.GetMachine(name)
 	if err != nil {
 		return err
@@ -480,7 +482,7 @@ func (c *Coordinator) SetAutoSleepAfter(name string, after time.Duration, from s
 		m.AutoSleepAfterSec = sec
 		fmt.Fprintf(os.Stderr, "takt: %s sleeps after %s idle (%s before), from %s\n", name, model.IdleWords(m.SleepsAfter()), model.IdleWords(was), from)
 	}
-	return c.store.UpdateMachine(m)
+	return c.store.SetSettings(m)
 }
 
 func (c *Coordinator) runningOn(name string) int {

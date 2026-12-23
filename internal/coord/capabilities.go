@@ -64,27 +64,42 @@ func (c *Coordinator) SetCapabilityFrom(name, key string, on bool, from string) 
 	if label == "" {
 		return fmt.Errorf("no setting %q (one of %s)", key, strings.Join(capabilityKeys, ", "))
 	}
-	m, ok, err := c.store.GetMachine(name)
+	changed, err := c.setCapabilityFrom(name, key, label, on, from)
 	if err != nil {
 		return err
 	}
+	if key == "windows_vms" && !on {
+		c.releaseWindowsLease(name)
+	}
+	c.triggerTick()
+	go c.applyCapabilities(name, changed && on)
+	return nil
+}
+
+func (c *Coordinator) setCapabilityFrom(name, key, label string, on bool, from string) (changed bool, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m, ok, err := c.store.GetMachine(name)
+	if err != nil {
+		return false, err
+	}
 	if !ok {
-		return fmt.Errorf("no machine named %q", name)
+		return false, fmt.Errorf("no machine named %q", name)
 	}
 	if m.EphemeralJob != "" {
-		return fmt.Errorf("%s is a Windows job's own VM; it has no settings", name)
+		return false, fmt.Errorf("%s is a Windows job's own VM; it has no settings", name)
 	}
 	if key == "macos_native" {
 		if !on || m.OS != "darwin" || !m.HasFeature("macos-native-supported") {
-			return fmt.Errorf("native macOS jobs require a current per-user Mac worker")
+			return false, fmt.Errorf("native macOS jobs require a current per-user Mac worker")
 		}
 	} else if why := m.CapabilityWhyNot(key); on && why != "" {
 		if fix := m.CapabilityFix(key); fix != "" {
-			return fmt.Errorf("%s can't run %s yet: %s. Do this once on it: %s", name, label, why, fix)
+			return false, fmt.Errorf("%s can't run %s yet: %s. Do this once on it: %s", name, label, why, fix)
 		}
-		return fmt.Errorf("%s can't run %s: %s", name, label, why)
+		return false, fmt.Errorf("%s can't run %s: %s", name, label, why)
 	}
-	changed := m.CapabilityOn(key) != on || key == "macos_vms" && m.MacOSVMs == nil
+	changed = m.CapabilityOn(key) != on || key == "macos_vms" && m.MacOSVMs == nil
 	if changed {
 		state := "off"
 		if on {
@@ -97,15 +112,10 @@ func (c *Coordinator) SetCapabilityFrom(name, key string, on bool, from string) 
 	}
 	setCapability(&m, key, on)
 	maskCapabilities(&m)
-	if err := c.store.UpdateMachine(m); err != nil {
-		return err
+	if err := c.store.SetSettings(m); err != nil {
+		return false, err
 	}
-	if key == "windows_vms" && !on {
-		c.releaseWindowsLease(name)
-	}
-	c.triggerTick()
-	go c.applyCapabilities(name, changed && on)
-	return nil
+	return changed, c.store.UpdateMachine(m)
 }
 
 // maskCapabilities takes off m what its settings turn off, so the scheduler
@@ -221,6 +231,7 @@ func (c *Coordinator) migrateCapabilities() {
 			keepMac = true
 		}
 		if m.WindowsVMs != nil && maskCapabilities(&m) || keepMac {
+			_ = c.store.SetSettings(m)
 			_ = c.store.UpdateMachine(m)
 		}
 	}

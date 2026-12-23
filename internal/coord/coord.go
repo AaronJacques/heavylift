@@ -661,11 +661,18 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 			c.mu.Unlock()
 			return nil
 		}
-		updated.AutoSleep, updated.CommandPower = cur.AutoSleep, cur.CommandPower
+		// So do the settings, but for one this probe decided and nobody
+		// has set since.
+		vms := updated.WindowsVMs
+		keepSettings(&updated, cur)
+		if decided = decided && cur.WindowsVMs == nil; decided {
+			updated.WindowsVMs = vms
+			_ = c.store.SetSettings(updated)
+		}
+		maskCapabilities(&updated)
 		if !cur.AsleepSince.Equal(m.AsleepSince) && !lidChanged {
 			updated.AsleepSince = cur.AsleepSince
 		}
-		updated.PausedSince, updated.DrainingSince, updated.RemoveWhenDrained = cur.PausedSince, cur.DrainingSince, cur.RemoveWhenDrained
 		updated.KeepWithDocker(cur)
 		woke := false
 		if c.linkDroppedAt[m.Name].After(linkUp) {

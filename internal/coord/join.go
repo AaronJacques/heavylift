@@ -1094,10 +1094,16 @@ func (c *Coordinator) linkConnected(name string, hello link.Hello) {
 		m = model.Machine{Name: name, OS: hello.OS, Arch: hello.Arch}
 	}
 	m.Coordinator = self
-	// Joined with Run jobs here off: in the write that records it, before
+	// Joined with Run jobs here off: with the write that records it, before
 	// any probe makes it online, so no fleet job lands there first.
 	if c.tokens.takeNotUsed(name) && !m.Paused() {
 		m.PausedSince = time.Now()
+		c.mu.Lock()
+		if cur, ok, _ := c.store.GetMachine(name); ok {
+			cur.PausedSince = m.PausedSince
+			_ = c.store.SetAdmission(cur)
+		}
+		c.mu.Unlock()
 		fmt.Fprintf(os.Stderr, "takt: %s joined with Run jobs here off, as its join line asked\n", name)
 	}
 	m.VMsByDefault = hello.VMsByDefault && hello.OS == "windows"

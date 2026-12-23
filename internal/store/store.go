@@ -112,9 +112,34 @@ CREATE TABLE IF NOT EXISTS machine_order (
 	return nil
 }
 
-// UpsertMachine preserves the current submission policy on conflict.
-// Probes and link changes can be holding a snapshot from before the
-// administrator changed it. Only a rename transfers an existing policy.
+// peoplesKeys are the keys of a machine's record that people set, and the
+// coordinator's own power commands. Whoever writes a whole record, a probe or
+// a link that just connected, may hold one from before someone changed them:
+// on a machine that is there, they change only through SetAdmission,
+// SetSettings and the setters of one key.
+var peoplesKeys = []string{
+	"submit_off", "fallback", "command_power", "_wake", "_sleep",
+	"paused_since", "draining_since", "remove_when_drained",
+	"auto_sleep", "auto_sleep_after_sec", "interactive", "interactive_keep_cores", "interactive_keep_mem_mb",
+	"windows_vms", "macos_vms", "macos_native", "linux_vm",
+}
+
+// keepPeoplesKeys is the SQL for a record written over a machine that is
+// there, with what people set as it is.
+var keepPeoplesKeys = func() string {
+	keep := make([]string, len(peoplesKeys))
+	for i, k := range peoplesKeys {
+		is := "machines.data -> '" + k + "'"
+		if k == "interactive" { // saved as Desktop mode before
+			is = "coalesce(" + is + ", machines.data -> 'desktop')"
+		}
+		keep[i] = "'" + k + "', " + is
+	}
+	return "json_patch(excluded.data,json_object(" + strings.Join(keep, ",") + "))"
+}()
+
+// UpsertMachine writes a machine's record, but for what people set on one
+// that is there (peoplesKeys). Only a rename transfers that.
 func (s *Store) UpsertMachine(m model.Machine) error {
 	return s.writeMachine(m, false, false)
 }
@@ -126,11 +151,26 @@ func (s *Store) UpdateMachine(m model.Machine) error {
 
 // SetAdmission changes only the admission fields, never stale probe data.
 func (s *Store) SetAdmission(m model.Machine) error {
-	patch, err := json.Marshal(map[string]any{"paused_since": m.PausedSince, "draining_since": m.DrainingSince, "remove_when_drained": m.RemoveWhenDrained})
+	return s.patchMachine(m.Name, map[string]any{"paused_since": m.PausedSince, "draining_since": m.DrainingSince, "remove_when_drained": m.RemoveWhenDrained})
+}
+
+// SetSettings changes only m's settings: auto-sleep, Interactive mode and
+// what it runs besides containers. The caller holds the lock it read m under.
+func (s *Store) SetSettings(m model.Machine) error {
+	return s.patchMachine(m.Name, map[string]any{
+		"auto_sleep": m.AutoSleep, "auto_sleep_after_sec": m.AutoSleepAfterSec,
+		"interactive": m.Interactive, "interactive_keep_cores": m.InteractiveKeepCores, "interactive_keep_mem_mb": m.InteractiveKeepMemMB,
+		"windows_vms": m.WindowsVMs, "macos_vms": m.MacOSVMs, "macos_native": m.MacNative, "linux_vm": m.LinuxVM,
+	})
+}
+
+// patchMachine sets keys of a machine's record, or removes those that are nil.
+func (s *Store) patchMachine(name string, keys map[string]any) error {
+	patch, err := json.Marshal(keys)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec("UPDATE machines SET data=json_patch(data,?) WHERE name=?", string(patch), m.Name)
+	_, err = s.db.Exec("UPDATE machines SET data=json_patch(data,?) WHERE name=?", string(patch), name)
 	return err
 }
 
@@ -143,14 +183,7 @@ func (s *Store) writeMachine(m model.Machine, rename, existing bool) error {
 		`INSERT INTO machines(name, data) SELECT ?1,?2 WHERE NOT ?4 OR EXISTS (SELECT 1 FROM machines WHERE name=?1)
 		 ON CONFLICT(name) DO UPDATE SET data=CASE
 		   WHEN ?3 THEN excluded.data
-		   ELSE json_patch(excluded.data,json_object(
-             'submit_off', machines.data -> 'submit_off',
-             'fallback', machines.data -> 'fallback',
-             'command_power', machines.data -> 'command_power',
-             '_wake', machines.data -> '_wake',
-             '_sleep', machines.data -> '_sleep',
-             'draining_since', machines.data -> 'draining_since',
-             'remove_when_drained', machines.data -> 'remove_when_drained'))
+		   ELSE `+keepPeoplesKeys+`
 		 END`,
 		m.Name, string(raw), rename, existing,
 	)
