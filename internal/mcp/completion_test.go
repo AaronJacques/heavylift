@@ -10,10 +10,14 @@ import (
 	"takt.now/takt/internal/model"
 )
 
+// submitWait only stops a test that hangs. Submitting a job ships this
+// repository with git, which takes seconds on a busy computer.
+const submitWait = time.Minute
+
 func TestCompletionSubscription(t *testing.T) {
 	updates := make(chan string, 2)
 	cs, c := agentSessionWith(t, &mcp.ClientOptions{ResourceUpdatedHandler: func(_ context.Context, r *mcp.ResourceUpdatedNotificationRequest) { updates <- r.Params.URI }})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), submitWait)
 	defer cancel()
 	if err := cs.Subscribe(ctx, &mcp.SubscribeParams{URI: completionURI}); err != nil {
 		t.Fatal(err)
@@ -69,7 +73,7 @@ func TestDetachedCLICompletionIsScopedToSubscriber(t *testing.T) {
 	t.Setenv("TAKT_SESSION", "first")
 	updates := make(chan string, 4)
 	cs, c := agentSessionWith(t, &mcp.ClientOptions{ResourceUpdatedHandler: func(_ context.Context, r *mcp.ResourceUpdatedNotificationRequest) { updates <- r.Params.URI }})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), submitWait)
 	defer cancel()
 	if err := cs.Subscribe(ctx, &mcp.SubscribeParams{URI: completionURI}); err != nil {
 		t.Fatal(err)
