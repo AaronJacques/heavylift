@@ -202,12 +202,16 @@ func TestWriteHookUpgradeKeepsOtherBashHooksOnBash(t *testing.T) {
 func TestHerdrProfileHooks(t *testing.T) {
 	home, _ := agentsHome(t, "claude", "codex")
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".state"))
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, key := range []string{"claude", "codex"} {
 		dir := filepath.Join(home, "work", key)
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		write(t, filepath.Join(home, ".config/takt/accounts", key, "profiles.json"), `{"active":"work","profiles":[{"id":"primary"},{"id":"work","home":"`+dir+`"}]}`)
+		write(t, filepath.Join(config, "takt", "accounts", key, "profiles.json"), `{"active":"work","profiles":[{"id":"primary"},{"id":"work","home":"`+dir+`"}]}`)
 	}
 	lines, ok := HookCheck(home)
 	if ok || strings.Count(strings.Join(lines, "\n"), "takt herdr setup") != 2 {
