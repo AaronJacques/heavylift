@@ -132,17 +132,6 @@ func (c *Coordinator) noteHeld(j model.Job, m model.Machine) bool {
 	return held
 }
 
-// heldOn are the jobs running on m that stay there while Takt can't reach it.
-func (c *Coordinator) heldOn(m model.Machine) (held []model.Job) {
-	running, _ := c.store.ListJobsByStates(model.StateRunning)
-	for _, j := range running {
-		if j.Machine == m.Name && j.AttachedTo == "" && c.staysPut(j, m, time.Now()) {
-			held = append(held, j)
-		}
-	}
-	return held
-}
-
 // hostNow is the machine m runs on (itself, unless it is a Windows job's
 // VM) as it is stored now, not as it was when its job started.
 func (c *Coordinator) hostNow(m model.Machine) model.Machine {

@@ -96,7 +96,7 @@ takt machine set laptop --jobs on
 
 Or turn **Run jobs here** off in its ⋯ menu on the dashboard. Its running jobs go back to the queue under the same id, uncounted as failures, and run elsewhere. `takt status` and the dashboard say **jobs off**: Takt runs nothing there and never wakes it until someone turns Run jobs here on again.
 
-If Takt can't reach the machine, it can't stop a job there either. A job that only this machine could go on with, or that runs on a [fallback machine](/add-machines/#a-laptop-you-work-on), stays with it, so nothing runs twice. The command names such a job, and `takt cancel ID` gives it up.
+If Takt can't reach the machine, it can't stop a job there either. A job that only this machine could go on with, or that runs on a [fallback machine](/add-machines/#a-laptop-you-work-on), stays with it, so nothing runs twice. The command names such a job. Once the machine is back, the same command stops it; `takt cancel ID` gives it up at any time.
 
 Jobs off means someone may be using the machine, so auto-sleep, if on, waits for them: a Mac sleeps once nobody has touched it, or been logged in remotely, for its auto-sleep time. Linux and Windows workers can't tell yet, so such a machine stays awake.
 

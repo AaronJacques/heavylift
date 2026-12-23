@@ -211,6 +211,35 @@ func TestJobsOffKeepsAHeldJob(t *testing.T) {
 	}
 }
 
+// Its machine back with its jobs off, a job held there goes on. Jobs off once
+// more reaches the machine now, and stops the job as the first would have.
+func TestJobsOffAgainStopsWhatStayed(t *testing.T) {
+	shortWaits(t)
+	d := deadLaptop(t, shippedJob())
+	d.drop()
+	first, err := d.c.StopUsing("laptop", true)
+	if err != nil || first.Requeued != 0 || len(first.Held) != 1 {
+		t.Fatalf("jobs off: %+v %v", first, err)
+	}
+	d.back(t)
+	waitFor(t, "the laptop to be back", 20*time.Second, func() bool {
+		got, _, _ := d.c.store.GetJob(d.j.ID)
+		m, _, _ := d.c.store.GetMachine("laptop")
+		return m.Online && !got.Held
+	})
+	again, err := d.c.StopUsing("laptop", true)
+	if err != nil || again.Requeued != 1 || len(again.Held) != 0 || !again.Machine.PausedSince.Equal(first.Machine.PausedSince) {
+		t.Fatalf("jobs off again: %+v %v", again, err)
+	}
+	startedTimes(t, d.other, 1)
+	if s := d.host.stops(); len(s) != 1 || s[0] != d.j.ID {
+		t.Fatalf("the laptop was told to stop %v", s)
+	}
+	if again, err = d.c.StopUsing("laptop", true); err != nil || again.Requeued != 0 {
+		t.Fatalf("with nothing there any more: %+v %v", again, err)
+	}
+}
+
 // Nor does anything else people change meanwhile move a held job: they were
 // told that Takt doesn't start it twice.
 func TestAHeldJobStaysWhateverIsSetMeanwhile(t *testing.T) {

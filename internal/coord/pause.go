@@ -51,7 +51,7 @@ func (c *Coordinator) selfName() string {
 // StopUsing stops using a machine (on), or uses it again. Stopping sends
 // every job running there back to the queue, but for those held there while
 // it is out of reach; stopping a stopped machine keeps the time it was first
-// stopped. Either ends a drain.
+// stopped, and stops what stayed there since. Either ends a drain.
 func (c *Coordinator) StopUsing(name string, on bool) (PauseResult, error) {
 	// Under c.mu, as DrainMachine: a drained machine the tick removes
 	// meanwhile stays removed.
@@ -61,8 +61,10 @@ func (c *Coordinator) StopUsing(name string, on bool) (PauseResult, error) {
 		c.mu.Unlock()
 		return PauseResult{}, err
 	}
+	again := on && m.Paused()
 	switch {
-	case on && !m.Paused():
+	case again:
+	case on:
 		m.PausedSince = time.Now()
 		fmt.Fprintf(os.Stderr, "takt: jobs off on %s\n", m.Name)
 	case !on && (m.Paused() || m.Draining()):
@@ -70,14 +72,12 @@ func (c *Coordinator) StopUsing(name string, on bool) (PauseResult, error) {
 		fmt.Fprintf(os.Stderr, "takt: jobs on for %s again\n", m.Name)
 	default:
 		c.mu.Unlock()
-		res := PauseResult{Machine: m}
-		if on {
-			res.Held = jobIDs(c.heldOn(m))
-		}
-		return res, nil
+		return PauseResult{Machine: m}, nil // it runs jobs already
 	}
-	m.DrainingSince, m.RemoveWhenDrained = time.Time{}, false
-	err = c.store.SetAdmission(m)
+	if !again {
+		m.DrainingSince, m.RemoveWhenDrained = time.Time{}, false
+		err = c.store.SetAdmission(m)
+	}
 	c.mu.Unlock()
 	if err != nil {
 		return PauseResult{}, err
@@ -87,6 +87,9 @@ func (c *Coordinator) StopUsing(name string, on bool) (PauseResult, error) {
 		var held []model.Job
 		res.Requeued, held = c.requeueFrom(m, machineLabelFor(m)+" was stopped, so this job went back to the queue", RequeueStopWait)
 		for _, j := range held {
+			if again {
+				break // said the first time
+			}
 			line := "Run jobs here is off on " + m.Name + " now, but " + heldWords(j, m, time.Now())
 			appendJobLog(j.LogPath, line)
 			fmt.Fprintf(os.Stderr, "takt: job %s: %s\n", j.ID, line)
