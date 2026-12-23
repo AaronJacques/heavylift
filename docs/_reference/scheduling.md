@@ -155,7 +155,7 @@ A machine set to `--fallback on` (a laptop someone works on) stands in for the o
 
 | A regular machine that could run the job | Away? |
 | :--- | :--- |
-| online, even when it is full, has jobs off, is draining or just failed the job | no |
+| online or just connected, even when it is full, has jobs off, is draining or just failed the job | no |
 | asleep or dropped off, and Takt can wake it | once a wake went unanswered for 3 minutes |
 | shut down, its lid closed, or asleep with no way to wake it | yes |
 | offline without a word | after 2 minutes |

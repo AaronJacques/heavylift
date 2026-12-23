@@ -675,6 +675,16 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 	return err
 }
 
+// fleet is the machines as jobs are placed on them: as stored, with
+// whether each one's link is up now.
+func (c *Coordinator) fleet() ([]model.Machine, error) {
+	ms, err := c.store.ListMachines()
+	for i := range ms {
+		ms[i].Linked = c.hub.Connected(ms[i].Name)
+	}
+	return ms, err
+}
+
 // markOffline records that a machine's link is down. Its jobs keep running
 // on its worker, and their attach loops pick them up again when it
 // reconnects.
@@ -753,7 +763,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	if err := checkWith(&j); err != nil {
 		return j, err
 	}
-	machines, err := c.store.ListMachines()
+	machines, err := c.fleet()
 	if err != nil {
 		return j, err
 	}
@@ -924,7 +934,7 @@ func (c *Coordinator) scheduleTick() {
 		c.mu.Unlock()
 		return
 	}
-	machines, err := c.store.ListMachines()
+	machines, err := c.fleet()
 	if err != nil {
 		c.mu.Unlock()
 		return
@@ -1856,7 +1866,7 @@ func (c *Coordinator) handleMemoryCapOOM(j model.Job, m model.Machine, capMemMB,
 	// let a retry ask for more than any machine would place, and it waited
 	// in the queue forever.
 	bumped := sched.CapKillStep(observed)
-	machines, _ := c.store.ListMachines()
+	machines, _ := c.fleet()
 	bumped = c.largestPlaceable(machines, j, bumped, capMemMB, now)
 
 	stopped := worker.CapStopped(reason)
@@ -1944,7 +1954,7 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 		j.TriedAt = now
 		// Only requeue for retry elsewhere if another online machine can statically fit this job.
 		hasAlternative := false
-		if machines, merr := c.store.ListMachines(); merr == nil {
+		if machines, merr := c.fleet(); merr == nil {
 			n := sched.EffectiveNeeds(j, nil)
 			c.mu.Lock()
 			probe := []model.Job{j} // only where a box of its secrets is
@@ -2202,7 +2212,7 @@ func (c *Coordinator) AddMachine(m model.Machine) error {
 
 // Status builds a full coordinator status summary.
 func (c *Coordinator) Status() (model.StatusSummary, error) {
-	machines, err := c.store.ListMachines()
+	machines, err := c.fleet()
 	if err != nil {
 		return model.StatusSummary{}, err
 	}

@@ -282,8 +282,13 @@ type Machine struct {
 	PubKey       string             `json:"pub_key,omitempty"` // Base64 NaCl X25519 public key for sealed Takt secrets
 	Online       bool               `json:"online"`
 	OfflineSince time.Time          `json:"offline_since,omitempty"`
-	LastProbeAt  time.Time          `json:"last_probe_at"`
-	Docker       *DockerEngine      `json:"docker,omitempty"` // Reachable Docker daemon, if any
+	// Linked says its worker's link is up right now, as the hub has it: it
+	// may have dialed in and not have answered a probe yet, which makes it
+	// Online. Filled in where jobs are placed and their waits worded, never
+	// stored.
+	Linked      bool          `json:"-"`
+	LastProbeAt time.Time     `json:"last_probe_at"`
+	Docker      *DockerEngine `json:"docker,omitempty"` // Reachable Docker daemon, if any
 	// VMJobsMeasured says JobsMemMB holds what each container job uses in
 	// the machine's Docker VM (a Mac), as Docker reports it.
 	VMJobsMeasured bool `json:"vm_jobs_measured,omitempty"`

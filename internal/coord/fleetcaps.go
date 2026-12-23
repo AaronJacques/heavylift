@@ -542,7 +542,7 @@ func machinesWith(machines []model.Machine, f string) []string {
 
 // Capabilities says what the fleet can run, from the machines as stored.
 func (c *Coordinator) Capabilities() (FleetCapabilities, error) {
-	ms, err := c.store.ListMachines()
+	ms, err := c.fleet()
 	if err != nil {
 		return FleetCapabilities{}, err
 	}

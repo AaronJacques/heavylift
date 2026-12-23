@@ -1,6 +1,8 @@
 package coord
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -87,6 +89,60 @@ func TestAMissedWakeMovesTheJobAndTriesAgain(t *testing.T) {
 		j, _, _ := c.store.GetJob("j")
 		return j.LinkWait == "laptop"
 	})
+}
+
+// A regular machine that has just connected and not answered its first
+// probe yet is there: its record still says offline, since before Takt woke
+// it, and by that the fallback machine took the job it was woken for.
+func TestAConnectedMachineIsNotAway(t *testing.T) {
+	winPC, laptop := newFakeWorker(), newFakeWorker()
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	silent := make(chan struct{})
+	answers := sync.OnceFunc(func() { close(silent) })
+	t.Cleanup(answers)
+	c.probeFn = func(ctx context.Context, m model.Machine) (model.Machine, error) {
+		if m.Name == "win-pc" {
+			select {
+			case <-silent:
+			case <-ctx.Done():
+				return m, ctx.Err()
+			}
+		}
+		return linuxProbe(ctx, m)
+	}
+	linkWorkerCalls(t, c, "laptop", false, laptop.calls("laptop"))
+	if err := c.SetFallback("laptop", true, "a test"); err != nil {
+		t.Fatal(err)
+	}
+	err = c.store.UpsertMachine(model.Machine{Name: "win-pc", OS: "linux", Arch: "amd64", Cores: 16, MemTotalMB: 32768,
+		Features: []string{"linux", "amd64"}, OfflineSince: time.Now().Add(-time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.StartLoops()
+	dialLink(t, c, "win-pc", false, winPC.calls("win-pc"))
+	waitFor(t, "win-pc's link", 20*time.Second, func() bool { return c.hub.Connected("win-pc") })
+	j, err := c.Submit(shippedJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * time.Second) // a tick or more
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateQueued {
+		t.Fatalf("it didn't wait for win-pc's first answer: %s on %q (%s)", got.State, got.Machine, got.PlaceNote)
+	}
+	st, err := c.Status()
+	if err != nil || len(st.Queued) != 1 || st.Queued[0].WaitReason != "waits for win-pc, which has just connected" {
+		t.Fatalf("status: %v, %+v", err, st.Queued)
+	}
+	answers()
+	startedTimes(t, winPC, 1)
+	if s := laptop.starts(); len(s) != 0 {
+		t.Fatalf("laptop started %v", s)
+	}
 }
 
 // A job that learned to be bigger than its machine gives runs there with

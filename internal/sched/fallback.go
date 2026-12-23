@@ -130,11 +130,13 @@ func couldRun(m model.Machine, j model.Job, n model.Needs, now time.Time) bool {
 }
 
 // awayAt says whether regular machine m is away: it can't take work, and
-// Takt can't bring it back. When it only hasn't been offline for long
-// enough, at is when it counts as away.
+// Takt can't bring it back. One whose link is up is there, though until it
+// answers its first probe its record says offline since before it slept.
+// When it only hasn't been offline for long enough, at is when it counts
+// as away.
 func awayAt(m model.Machine, gaveUp bool, now time.Time) (away bool, at time.Time) {
 	switch {
-	case m.Online && !m.Asleep():
+	case (m.Online || m.Linked) && !m.Asleep():
 		return false, time.Time{}
 	case WakesForWork(m):
 		return gaveUp || m.WakeFailures > 0, time.Time{}

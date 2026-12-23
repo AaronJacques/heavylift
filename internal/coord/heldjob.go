@@ -31,7 +31,7 @@ func (c *Coordinator) staysPut(j model.Job, host model.Machine, now time.Time) b
 	if j.Here || host.Fallback {
 		return true
 	}
-	machines, err := c.store.ListMachines()
+	machines, err := c.fleet()
 	if err != nil {
 		return true
 	}

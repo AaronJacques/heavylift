@@ -56,6 +56,20 @@ func linkWorker(t *testing.T, c *Coordinator, name string, own bool) {
 // away does.
 func linkWorkerCalls(t *testing.T, c *Coordinator, name string, own bool, calls map[string]link.Command) context.CancelFunc {
 	t.Helper()
+	cancel := dialLink(t, c, name, own, calls)
+	for i := 0; i < 2000; i++ {
+		if m, ok, _ := c.store.GetMachine(name); ok && m.Online && c.hub.Connected(name) {
+			return cancel
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("%s never came online", name)
+	return cancel
+}
+
+// dialLink is linkWorkerCalls without the wait for the worker to show online.
+func dialLink(t *testing.T, c *Coordinator, name string, own bool, calls map[string]link.Command) context.CancelFunc {
+	t.Helper()
 	port := serveLink(t, c)
 	// The same machine each time a test links it again (after a coordinator
 	// restart, say), where a real worker dials with the token it has: its
@@ -73,13 +87,6 @@ func linkWorkerCalls(t *testing.T, c *Coordinator, name string, own bool, calls 
 	cfg := link.WorkerConfig{URL: "https://127.0.0.1:" + port, Token: tok, Pin: c.linkPin, Name: name}
 	hello := link.Hello{Machine: name, Version: model.BuildVersion, OS: workerOS(), Arch: runtime.GOARCH}
 	go func() { _ = link.Serve(ctx, cfg, hello, link.Handler(calls), func(string, ...any) {}) }()
-	for i := 0; i < 2000; i++ {
-		if m, ok, _ := c.store.GetMachine(name); ok && m.Online && c.hub.Connected(name) {
-			return cancel
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("%s never came online", name)
 	return cancel
 }
 
