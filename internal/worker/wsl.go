@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,6 +63,35 @@ type vmJobRequest struct {
 	// WSL says the VM is a Windows machine's WSL 2 distro: a job that asks
 	// for a GPU gets it the way WSL shows it (wslgpu.go).
 	WSL bool `json:"wsl,omitempty"`
+}
+
+// wslJobRequest is what the takt in a Windows machine's distro gets to run
+// container job req: the mirror to check it out from, where WSL sees it.
+func wslJobRequest(req ExecRequest) (vmJobRequest, error) {
+	mirror := req.RemoteGitURL
+	if mirror == "" {
+		mirror = filepath.Join(paths.CacheDir(), "mirrors", req.RepoID+".git")
+	}
+	seen, ok := wslPath(mirror)
+	if !ok {
+		return vmJobRequest{}, fmt.Errorf("WSL can't see %s (Takt's cache must be on a local drive; TAKT_CACHE_DIR moves it)", mirror)
+	}
+	req.SealedSecrets = "" // already opened into req.Env; it travels on stdin only
+	// The distro has no link config of its own: it reaches the registry with
+	// this machine's, which travels on stdin only like the secrets.
+	req.Registry = registryFor(req)
+	return vmJobRequest{WSL: true, Request: req, Mirror: seen}, nil
+}
+
+// wslJobResult reads the result the takt in the distro answered; ok is
+// false when it answered none. A job that found the GPU gone takes the
+// machine's offer back.
+func wslJobResult(raw []byte, now time.Time) (res ExecResult, ok bool) {
+	if json.Unmarshal(raw, &res) != nil {
+		return ExecResult{}, false
+	}
+	noteLostWSLGPU(res.InfraError, now)
+	return res, true
 }
 
 // tailBuffer keeps the last max bytes written to it.

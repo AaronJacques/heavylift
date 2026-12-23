@@ -216,8 +216,7 @@ func Probe(name string, freshPower bool) model.Machine {
 	m.LidClosed = lidSleeps()
 	m.WindowsVMHost = probeWindowsVMHost(freshPower)
 	m.LinuxVMHost = probeLinuxVMHost(freshPower)
-	m.Readiness = append(readiness(m), vmDiskNotes(m.VMDisks)...)
-	probeContainerGPU(&m, gpus, freshPower)
+	addReadiness(&m, readiness(m), gpus, freshPower)
 	addUpdateStatus(&m)
 	// Offer each GPU capability only where jobs can use it: CUDA on Linux
 	// only through Docker's NVIDIA runtime (a card can move to a machine
@@ -237,6 +236,16 @@ func Probe(name string, freshPower bool) model.Machine {
 		m.PubKey = pub
 	}
 	return m
+}
+
+// probeContainerGPUFn is probeContainerGPU; tests replace it.
+var probeContainerGPUFn = probeContainerGPU
+
+// addReadiness puts on m what it still needs: ready, as readiness says,
+// what its VMs' disks need, and what its containers' GPU does.
+func addReadiness(m *model.Machine, ready []model.ReadyItem, gpus []hostGPU, fresh bool) {
+	m.Readiness = append(ready, vmDiskNotes(m.VMDisks)...)
+	probeContainerGPUFn(m, gpus, fresh)
 }
 
 type redactingWriter struct {

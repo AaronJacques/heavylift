@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -341,5 +342,67 @@ func TestWSLIsAskedOnlyForACardAndALinuxVM(t *testing.T) {
 		if asked != tc.asked {
 			t.Errorf("%s: asked %v", tc.name, asked)
 		}
+	}
+}
+
+// The takt in the distro is told its Docker runs in WSL, or every GPU job
+// there would ask Docker for an NVIDIA runtime it doesn't have.
+func TestWSLJobRequestSaysItIsWSL(t *testing.T) {
+	t.Setenv("TAKT_REGISTRY", "off")
+	req := ExecRequest{JobID: "j", RepoID: "r", RemoteGitURL: `C:\ProgramData\takt\mirrors\r.git`, SealedSecrets: "sealed", Features: []string{"cuda"}}
+	vr, err := wslJobRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(vr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got vmJobRequest // as the distro reads it
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.WSL || got.Mirror != "/mnt/c/ProgramData/takt/mirrors/r.git" || got.Request.JobID != "j" || !slices.Equal(got.Request.Features, req.Features) || got.Request.SealedSecrets != "" {
+		t.Errorf("%+v", got)
+	}
+	req.RemoteGitURL = `\\nas\takt\r.git`
+	if _, err := wslJobRequest(req); err == nil || !strings.Contains(err.Error(), "WSL can't see") {
+		t.Errorf("a mirror on a network share: %v", err)
+	}
+}
+
+// The answer of a job that found the GPU gone takes the machine's offer
+// back; another job's doesn't, and no answer is none.
+func TestWSLJobResultNotesALostGPU(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	now := time.Now()
+	recordLinuxVMGPU(wslGPUCheck{Caps: []string{"cuda"}}, "k", now)
+	if res, ok := wslJobResult([]byte(`{"exit_code":3}`), now); !ok || res.ExitCode != 3 || len(loadLinuxVMGPU().Caps) != 1 {
+		t.Errorf("a job that failed: %+v %v, offer %+v", res, ok, loadLinuxVMGPU())
+	}
+	if _, ok := wslJobResult(nil, now); ok {
+		t.Error("no answer read as one")
+	}
+	raw, _ := json.Marshal(ExecResult{ExitCode: 1, InfraError: WSLGPULost + "gone"})
+	if res, ok := wslJobResult(raw, now); !ok || res.InfraError == "" || loadLinuxVMGPU().Caps != nil {
+		t.Errorf("a job without its GPU: %+v %v, offer %+v", res, ok, loadLinuxVMGPU())
+	}
+}
+
+// Every probe asks about the containers' GPU, and its note joins the others.
+func TestAProbeAsksAboutTheContainersGPU(t *testing.T) {
+	old := probeContainerGPUFn
+	t.Cleanup(func() { probeContainerGPUFn = old })
+	gpus := []hostGPU{{GPU: model.GPU{Vendor: "nvidia"}}}
+	probeContainerGPUFn = func(m *model.Machine, got []hostGPU, fresh bool) {
+		if len(got) != 1 || !fresh {
+			t.Errorf("asked with %v, fresh %v", got, fresh)
+		}
+		m.Readiness = append(m.Readiness, model.ReadyItem{What: model.ContainerGPUWhat})
+	}
+	var m model.Machine
+	addReadiness(&m, []model.ReadyItem{{What: "git"}}, gpus, true)
+	if len(m.Readiness) != 2 || m.Readiness[0].What != "git" || m.Readiness[1].What != model.ContainerGPUWhat {
+		t.Errorf("%+v", m.Readiness)
 	}
 }

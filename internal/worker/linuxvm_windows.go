@@ -382,19 +382,13 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 		// machine pulled its 25 GB Windows image onto the same disk.
 		fmt.Fprintln(out, "takt: this machine is getting its Windows image meanwhile (tens of GB on the same disk), so the Linux VM's disk is slower until that is done")
 	}
-	cache := paths.CacheDir()
-	mirror := req.RemoteGitURL
-	if mirror == "" {
-		mirror = filepath.Join(cache, "mirrors", req.RepoID+".git")
-	}
-	vr := vmJobRequest{WSL: true}
-	var ok bool
-	if vr.Mirror, ok = wslPath(mirror); !ok {
-		return ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): WSL can't see " + mirror + " (Takt's cache must be on a local drive; TAKT_CACHE_DIR moves it)"}
+	vr, err := wslJobRequest(req)
+	if err != nil {
+		return ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): " + err.Error()}
 	}
 	if len(req.Artifacts) > 0 {
 		// Where the coordinator collects artifacts from, as on any worker.
-		dir := filepath.Join(cache, "worktrees", req.RepoID, req.JobID)
+		dir := filepath.Join(paths.CacheDir(), "worktrees", req.RepoID, req.JobID)
 		_ = os.RemoveAll(dir)
 		if os.MkdirAll(dir, 0o755) == nil {
 			vr.ArtifactsTo, _ = wslPath(dir)
@@ -404,11 +398,12 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	if req.CanaryVersion != "" {
 		bin += "-canary" // never replaces the distro's live takt
 	}
-	req.SealedSecrets = "" // already opened into req.Env; it travels on stdin only
-	// The distro has no link config of its own: it reaches the registry with
-	// this machine's, which travels on stdin only like the secrets.
-	req.Registry = registryFor(req)
-	vr.Request = req
+	return runWSLJob(ctx, bin, vr, out)
+}
+
+// runWSLJob hands vr to the takt at bin in the distro, which runs, and is
+// that job's result.
+func runWSLJob(ctx context.Context, bin string, vr vmJobRequest, out io.Writer) ExecResult {
 	payload, _ := json.Marshal(vr)
 	cmd := wslCmd(ctx, wslExecArgs(wslUser, bin, "worker", "vm-container")...)
 	cmd.Stdin = bytes.NewReader(payload)
@@ -418,9 +413,7 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	cmd.Stdout = &result
 	cmd.Stderr = io.MultiWriter(out, stderr)
 	err := cmd.Run()
-	var res ExecResult
-	if json.Unmarshal(result.Bytes(), &res) == nil {
-		noteLostWSLGPU(res.InfraError, time.Now())
+	if res, ok := wslJobResult(result.Bytes(), time.Now()); ok {
 		return res
 	}
 	if ctx.Err() != nil {
