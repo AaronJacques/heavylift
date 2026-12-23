@@ -47,6 +47,10 @@ func TestSetupKeepsACoordinatorOnly(t *testing.T) {
 		{"--coordinator-only --user", isnt, "darwin", false, "leave out"},
 		{"--coordinator-only --whole-machine", is, "darwin", false, "leave out"},
 		{"--coordinator-only --cache /c", isnt, "darwin", false, "leave out"},
+		{"--coordinator-only --builds /b", isnt, "darwin", true, ""},
+		{"--builds /b", is, "darwin", true, ""},
+		{"--builds /b", isnt, "darwin", false, "goes with"},
+		{"--builds /b --whole-machine", is, "darwin", false, "goes with"},
 	} {
 		fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
@@ -80,10 +84,14 @@ sudo asks for your password once.
 	if runtime.GOOS != "windows" && out.String() != want {
 		t.Errorf("got:\n%s\nwant:\n%s", out, want)
 	}
-	p.runsJobs, p.moves = true, true
+	p.runsJobs, p.moves, p.builds = true, true, "/b"
 	say, out = collect()
 	p.print(say, true)
-	for _, line := range []string{"this Mac's worker, now.takt.worker, and its sudo rule removed", "your own Takt install moved into it, and its LaunchAgents removed"} {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	for _, line := range []string{"this Mac's worker, now.takt.worker, and its sudo rule removed", "your own Takt install moved into it, and its LaunchAgents removed",
+		"the builds for the fleet's machines in /var/db/takt/builds, copied from /b"} {
 		if !strings.Contains(out.String(), "· "+line+"\n") {
 			t.Errorf("it lacks %q:\n%s", line, out)
 		}
@@ -130,5 +138,22 @@ func TestACoordinatorOnlyMachineRunsNothingItself(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(filepath.Join(dir, "state")); len(left) != 0 {
 		t.Errorf("it left %v", left)
+	}
+}
+
+// system update takes --builds only where a coordinator serves them, and
+// then even with the program it already runs.
+func TestSystemUpdateTakesBuildsOnAMacCoordinator(t *testing.T) {
+	for _, c := range []struct {
+		goos        string
+		coordinator bool
+		want        string
+	}{
+		{"darwin", true, ""}, {"darwin", false, "no coordinator"}, {"linux", true, "for a Mac"},
+	} {
+		err := buildsWanted(installed{coordinator: c.coordinator}, c.goos)
+		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s, coordinator %v: %v", c.goos, c.coordinator, err)
+		}
 	}
 }

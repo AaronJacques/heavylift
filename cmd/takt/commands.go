@@ -102,7 +102,7 @@ func defineJoinCommandFlags(fs *flag.FlagSet) *joinCommandOptions {
 
 type setupOptions struct {
 	perUser, noAgents, asCoordinator, coordinatorOnly, whole, dryRun *bool
-	cache                                                            *string
+	cache, builds                                                    *string
 	move                                                             moveFlags
 }
 
@@ -113,6 +113,7 @@ func defineSetupFlags(fs *flag.FlagSet) *setupOptions {
 	o.asCoordinator = fs.Bool("coordinator", false, "Run a coordinator here even though this machine's worker belongs to another fleet")
 	o.coordinatorOnly = fs.Bool("coordinator-only", false, "On a Mac: run the coordinator from boot and never a job here. --whole-machine has it run jobs again")
 	o.cache = fs.String("cache", "", "For the whole machine: keep Takt's cache (images, build caches, VM images) in this folder")
+	o.builds = fs.String("builds", "", "With --coordinator-only: serve the fleet's machines the builds in this folder, which script/fleet-build made")
 	o.noAgents = fs.Bool("no-agents", false, "Don't install Takt's skill and MCP server for this machine's coding agents")
 	o.move = addMoveFlags(fs)
 	o.dryRun = fs.Bool("dry-run", false, "Say what takt setup would set up here, and change nothing")
@@ -500,7 +501,7 @@ var commands = []*command{
 		options: []optionGroup{
 			{"Who it runs for", []string{"user", "whole-machine", "coordinator", "coordinator-only", "no-agents"}},
 			{"Before changing anything", []string{"dry-run"}},
-			{"Where it keeps things", []string{"cache DIR"}},
+			{"Where it keeps things", []string{"cache DIR", "builds DIR"}},
 			{"Moving from a per-user install", []string{"wait DURATION", "running WHAT", "copy-cache"}},
 		},
 	},
@@ -738,7 +739,7 @@ var commands = []*command{
 	{
 		name: "system", passthrough: true, summary: "Install Takt for the whole machine (installers run it)",
 		about: "Install Takt for the whole machine. The installers run it under sudo.",
-		usage: []string{"sudo takt system install [options]", "sudo takt system update", "sudo takt system repair", "sudo takt system add-user NAME"},
+		usage: []string{"sudo takt system install [options]", "sudo takt system update [--builds DIR]", "sudo takt system repair", "sudo takt system add-user NAME"},
 	},
 	{
 		name: "agents", passthrough: true, summary: "Teach this person's coding agents (installers run it)",

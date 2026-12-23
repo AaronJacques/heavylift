@@ -97,16 +97,16 @@ func elevation(terminal bool, want string, look func(string) string, ask func(st
 // systemSetup is takt setup on a machine that can have a system install:
 // the coordinator and this machine's worker as Takt's account, from boot.
 // only leaves this machine the coordinator alone.
-func systemSetup(noAgents, asCoordinator, only bool, cache string, move moveFlags, args []string) {
+func systemSetup(noAgents, asCoordinator, only bool, cache, builds string, move moveFlags, args []string) {
 	if os.Geteuid() != 0 {
-		systemSetupPlan(asCoordinator, noAgents, only)
+		systemSetupPlan(asCoordinator, noAgents, only, builds)
 		asAdmin(append([]string{"setup"}, args...))
 		fatal(fmt.Errorf("neither sudo nor pkexec is here: run takt setup as root, or takt setup --user to set Takt up for you alone"))
 	}
 	exe, _ := os.Executable()
 	person := sysinstall.InvokingUser()
 	if only {
-		coordinatorOnlySetup(sysinstall.Options{CoordinatorOnly: true, Person: person, Exe: exe, Cache: cache, CopyCache: *move.copyCache, Ask: askYesNo(), Out: os.Stdout})
+		coordinatorOnlySetup(sysinstall.Options{CoordinatorOnly: true, Builds: builds, Person: person, Exe: exe, Cache: cache, CopyCache: *move.copyCache, Ask: askYesNo(), Out: os.Stdout})
 		return
 	}
 	// The machine keeps its role: a worker of another machine's fleet moves
@@ -281,6 +281,7 @@ func runSystem(args []string) {
 		// running build replaces the whole-machine install's (update.go).
 		fs := flag.NewFlagSet("system update", flag.ExitOnError)
 		quiet := fs.Bool("quiet", false, "Print nothing but errors (a package's script runs it so)")
+		builds := fs.String("builds", "", "On a Mac: serve the fleet's machines the builds in this folder (script/fleet-build)")
 		_ = fs.Parse(args[1:])
 		if runtime.GOOS == "windows" {
 			// The installer updates a Windows install, through the wizard and
@@ -294,7 +295,7 @@ func runSystem(args []string) {
 		if *quiet {
 			out = io.Discard
 		}
-		systemUpdate(out)
+		systemUpdate(out, *builds)
 	case "finish-leaving":
 		// What repair does after a removal, alone: a service manager that owns
 		// the rest of the setup (a NixOS module) runs it before each worker start.

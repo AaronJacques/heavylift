@@ -707,6 +707,9 @@ Before changing anything:
 Where it keeps things:
   --cache DIR         For the whole machine: keep Takt's cache (images,
                       build caches, VM images) in this folder
+  --builds DIR        With --coordinator-only: serve the fleet's machines
+                      the builds in this folder, which script/fleet-build
+                      made
 
 Moving from a per-user install:
   --wait DURATION     How long the move waits for jobs running in your

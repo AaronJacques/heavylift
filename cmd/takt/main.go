@@ -338,8 +338,13 @@ func runMachineSetup(args []string) {
 	if err != nil {
 		fatal(err)
 	}
+	if *o.builds != "" {
+		if err := sysinstall.CheckBuilds(*o.builds); err != nil {
+			fatal(err)
+		}
+	}
 	if *o.dryRun {
-		setupDryRun(*perUser, *whole, *asCoordinator, *noAgents, only)
+		setupDryRun(*perUser, *whole, *asCoordinator, *noAgents, only, *o.builds)
 		return
 	}
 	if *perUser && systemInstalled && runtime.GOOS == "darwin" {
@@ -347,7 +352,7 @@ func runMachineSetup(args []string) {
 		return
 	}
 	if !*perUser && sysinstall.Supported() == nil && (runtime.GOOS != "darwin" || *whole || only || systemInstalled) {
-		systemSetup(*noAgents, *asCoordinator, only, *cache, move, args)
+		systemSetup(*noAgents, *asCoordinator, only, *cache, *o.builds, move, args)
 		return
 	}
 	if runtime.GOOS == "darwin" && !*perUser {

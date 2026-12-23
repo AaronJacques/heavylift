@@ -42,8 +42,11 @@ type Options struct {
 	Moved                     []MovedJob        // what became of the jobs that ran in the per-user install during the move
 	MovedKeys                 []string          // their runtime directories' names
 	StopJobs                  []PersonJob       // the ones to stop, once the per-user services are (else they'd see them die and give up on them)
-	Exe                       string            // the takt program to install: the running one
-	Out                       io.Writer         // what the installer says
+	// Builds is a folder with this takt's builds for the fleet's machines,
+	// which the coordinator then serves them (a Mac); "" leaves what it has.
+	Builds string
+	Exe    string    // the takt program to install: the running one
+	Out    io.Writer // what the installer says
 }
 
 // MovedJob is what became of a job that ran in the person's per-user install

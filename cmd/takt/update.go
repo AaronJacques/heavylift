@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -178,7 +179,7 @@ func (w *wizard) updateSystem(in installed) {
 		return
 	}
 	if os.Geteuid() == 0 {
-		systemUpdate(w.out)
+		systemUpdate(w.out, "")
 		return
 	}
 	if v := programVersion(sys.Program()); v == model.BuildVersion {
@@ -195,13 +196,22 @@ func (w *wizard) updateSystem(in installed) {
 
 // systemUpdate is `takt system update`, as root: the running build
 // replaces the whole-machine install's, which keeps its config and role,
-// and its services restart.
-func systemUpdate(out io.Writer) {
+// and its services restart. builds is a folder of the fleet's builds its
+// coordinator serves from now on, "" for none.
+func systemUpdate(out io.Writer, builds string) {
 	sys, ok := paths.SystemInstall()
 	if !ok {
 		fatal(fmt.Errorf("Takt isn't installed for the whole machine here: the installer sets it up"))
 	}
 	in, _ := findInstalled(sys.State)
+	if builds != "" {
+		if err := buildsWanted(in, runtime.GOOS); err != nil {
+			fatal(err)
+		}
+		if err := sysinstall.CheckBuilds(builds); err != nil {
+			fatal(err)
+		}
+	}
 	from := programVersion(sys.Program())
 	to := model.BuildVersion
 	exe, _ := os.Executable()
@@ -209,7 +219,7 @@ func systemUpdate(out io.Writer) {
 	// it is already where the services run, which still run the build
 	// before it, and the install may still have a copy of its own to drop.
 	_, packaged := selfupdate.PackagedProgram(exe)
-	if from == to && !packaged {
+	if from == to && !packaged && builds == "" {
 		fmt.Fprintf(out, "Takt %s runs on %s already: nothing to update.\n", to, in.name)
 		return
 	}
@@ -217,7 +227,7 @@ func systemUpdate(out io.Writer) {
 		from = "" // sys.Program() is this very program
 	}
 	fmt.Fprintln(out, restarting(from, to, in))
-	_, res, err := sysinstall.Install(sysinstall.Options{Exe: exe, Out: out})
+	_, res, err := sysinstall.Install(sysinstall.Options{Exe: exe, Builds: builds, Out: out})
 	if err != nil {
 		fatal(err)
 	}
@@ -230,6 +240,17 @@ func systemUpdate(out io.Writer) {
 		coordV = coordinatorVersion("") // the coordinator it joined, over its link
 	}
 	fmt.Fprintln(out, updated(from, to, in, coordV))
+}
+
+// buildsWanted says why system update takes no --builds here.
+func buildsWanted(in installed, goos string) error {
+	switch {
+	case goos != "darwin":
+		return errors.New("--builds is for a Mac's coordinator so far")
+	case !in.coordinator:
+		return errors.New("this machine runs no coordinator, so it serves no builds: leave out --builds")
+	}
+	return nil
 }
 
 // serviceCommand runs a service manager's command; tests replace it.

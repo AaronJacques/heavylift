@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Builds this checkout for every machine of a fleet, in the folder layout a
+# coordinator serves builds from, for takt setup --coordinator-only --builds
+# and takt system update --builds:
+#   script/fleet-build <dir> [helper-directory [OS/arch ...]]
+# <dir> must be empty or new. The other arguments are script/release-build's.
+# The version is the latest release's number with this commit
+# (0.4.0+1a2b3c4d), which no worker takes for that release.
+set -euo pipefail
+out=${1:?usage: script/fleet-build <dir> [helper-directory [OS/arch ...]]}
+shift
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+cd "$(dirname "$0")/.."
+if [ -n "$(ls -A "$out")" ]; then
+  echo "fleet-build: $out isn't empty" >&2
+  exit 1
+fi
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "fleet-build: commit your changes first: the version names the commit it was built from" >&2
+  exit 1
+fi
+notes=(docs/releases/*.md)
+release=$(printf '%s\n' "${notes[@]##*/}" | sort -V | tail -n 1 | sed 's/\.md$//; s/-.*//')
+version="$release+$(git rev-parse --short=8 HEAD)"
+
+script/release-build "$version" "$out/work" "$@"
+for dir in "$out/work/takt_${version}_"*; do
+  target=${dir##*_"${version}"_}
+  target=${target/_/-}
+  if [ -f "$dir/takt.exe" ]; then
+    mv "$dir/takt.exe" "$out/takt-$target.exe"
+    mv "$dir/takt-worker.exe" "$out/takt-worker-$target.exe"
+  else
+    mv "$dir/takt" "$out/takt-$target"
+  fi
+done
+rm -r "$out/work"
+echo "$version" > "$out/VERSION" # last: a folder without it is no finished build
+echo "fleet-build: $version in $out"

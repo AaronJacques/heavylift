@@ -65,6 +65,11 @@ func Install(o Options) (paths.System, Result, error) {
 		sys = paths.SystemLayout("darwin")
 	}
 	var err error
+	if o.Builds != "" {
+		if err := CheckBuilds(o.Builds); err != nil {
+			return sys, res, err
+		}
+	}
 	if sys.Role, err = o.role(sys.Role); err != nil {
 		return sys, res, err
 	}
@@ -155,6 +160,13 @@ func Install(o Options) (paths.System, Result, error) {
 	}
 	if err := writeSudoers(sudoersPath, sys); err != nil {
 		res.Notes = append(res.Notes, err.Error())
+	}
+	if o.Builds != "" && coordinator {
+		// It starts again below.
+		stop := func() { _ = exec.Command("launchctl", "bootout", "system/"+CoordinatorLabel).Run() }
+		if err := replaceBuilds(sys, o.Builds, uid, gid, stop); err != nil {
+			return sys, res, fmt.Errorf("the fleet's builds: %w", err)
+		}
 	}
 	res.Notes = append(res.Notes, GrantPeople(sys)...)
 	// So Takt can sleep it when idle and wake it for work, once someone

@@ -61,8 +61,10 @@ type setupPlan struct {
 	power string
 	// only is a Mac that runs the coordinator and no jobs. runsJobs says it
 	// runs them until now, moves that the person's own install becomes this
-	// one, and notes what its owner should know first.
+	// one, builds is where the fleet's builds come from, and notes what its
+	// owner should know first.
 	only, runsJobs, moves bool
+	builds                string
 	notes                 []string
 }
 
@@ -157,6 +159,9 @@ func (p setupPlan) coordinatorOnlyLines() []string {
 		"one LaunchDaemon, " + sysinstall.CoordinatorLabel + ", started at boot with no one logged in",
 		fmt.Sprintf("the folders %s, %s, %s and %s", sys.Home, sys.Cache, sys.Bin, filepath.Dir(paths.SystemMarker())),
 		sys.Program() + ", a link to the takt in " + sys.Bin,
+	}
+	if p.builds != "" {
+		out = append(out, fmt.Sprintf("the builds for the fleet's machines in %s, copied from %s", filepath.Join(sys.Home, "builds"), p.builds))
 	}
 	if p.moves {
 		out = append(out, "your own Takt install moved into it, and its LaunchAgents removed")
@@ -561,9 +566,9 @@ func (w *wizard) plan(system bool, role string) setupPlan {
 }
 
 // onlyPlan is plan for a Mac that runs no jobs.
-func (w *wizard) onlyPlan() setupPlan {
+func (w *wizard) onlyPlan(builds string) setupPlan {
 	p := w.plan(true, roleNew)
-	p.only, p.notes = true, sysinstall.CoordinatorNotes()
+	p.only, p.builds, p.notes = true, builds, sysinstall.CoordinatorNotes()
 	sys, ok := paths.SystemInstall()
 	p.runsJobs = ok && !sys.CoordinatorOnly()
 	_, err := os.Stat(worker.LinkConfigPath())
@@ -650,7 +655,7 @@ func (w *wizard) dryRun(role string, perUser, whole bool) {
 
 // setupDryRun is takt setup --dry-run: what takt setup would set up here,
 // with nothing changed.
-func setupDryRun(perUser, whole, asCoordinator, noAgents, only bool) {
+func setupDryRun(perUser, whole, asCoordinator, noAgents, only bool, builds string) {
 	w := &wizard{out: os.Stdout}
 	if noAgents {
 		w.answers.agents = "off"
@@ -662,7 +667,7 @@ func setupDryRun(perUser, whole, asCoordinator, noAgents, only bool) {
 			return
 		}
 		w.say("")
-		w.onlyPlan().print(w.say, true)
+		w.onlyPlan(builds).print(w.say, true)
 		w.say("\nNothing changed. Run it without --dry-run to set Takt up.")
 		return
 	}
@@ -679,10 +684,10 @@ func setupDryRun(perUser, whole, asCoordinator, noAgents, only bool) {
 }
 
 // systemSetupPlan is what takt setup says before it asks for sudo.
-func systemSetupPlan(asCoordinator, noAgents, only bool) {
+func systemSetupPlan(asCoordinator, noAgents, only bool, builds string) {
 	w := &wizard{out: os.Stdout}
 	if only {
-		w.onlyPlan().print(w.say, false)
+		w.onlyPlan(builds).print(w.say, false)
 		return
 	}
 	if noAgents {
@@ -716,6 +721,8 @@ func (o *setupOptions) onlyCoordinator(sys paths.System, goos string) (bool, err
 		return false, usageErr("setup", "--coordinator-only is a setup of its own, for the whole machine with no cache for jobs: leave out --user, --whole-machine and --cache")
 	case is && *o.perUser:
 		return false, sysinstall.ErrCoordinatorOnly
+	case *o.builds != "" && !*o.coordinatorOnly && (!is || *o.whole):
+		return false, usageErr("setup", "--builds goes with --coordinator-only")
 	}
 	return *o.coordinatorOnly || is && !*o.whole, nil
 }

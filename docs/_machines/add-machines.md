@@ -111,6 +111,16 @@ It holds the queue, serves the dashboard on the Mac itself, and wakes sleeping m
 - `sudo takt setup` keeps the role, and so does an update. `sudo takt setup --whole-machine` gives the Mac a worker.
 - `sudo takt uninstall` removes what setup added and nothing else. Apple's Command Line Tools stay.
 
+To run a fleet on a build of your own, bring the builds for its other machines along, since no release has them. In a checkout with Go installed:
+
+```sh
+script/fleet-build ~/takt-builds                                   # every OS and architecture, about 200 MB
+cd ~/takt-builds                                                   # on the Mac, once the folder is copied there
+sudo ./takt-darwin-arm64 setup --coordinator-only --builds "$PWD"
+```
+
+The coordinator serves them, and workers move to its version by themselves. Later builds go in with `sudo ./takt-darwin-arm64 system update --builds "$PWD"`. Both refuse a folder of another version than the `takt` that installs it, and leave the builds that are there.
+
 A Mac that already is a worker of another fleet, or still runs jobs, is refused until it has left or they have ended.
 
 ## What Takt keeps on a machine
