@@ -16,8 +16,10 @@ import (
 // runs nothing there, and neither puts it to sleep nor wakes it. The jobs it
 // was running are stopped there for real and go back to the queue, as if
 // just submitted, so another machine with room takes them; jobs only it can
-// run wait until someone uses it again. In code and in the store the state
-// is still "paused" (PausedSince), so a stop outlasts upgrades.
+// run wait until someone uses it again. Out of reach, it can't be told to
+// stop one: a job held there (staysPut) stays, and is said to. In code and in
+// the store the state is still "paused" (PausedSince), so a stop outlasts
+// upgrades.
 //
 // Draining a machine is the gentle stop: Takt sends it no new job, but the
 // ones running there finish. Someone drains a machine to take it out of
@@ -43,8 +45,9 @@ func (c *Coordinator) selfName() string {
 }
 
 // StopUsing stops using a machine (on), or uses it again. Stopping sends
-// every job running there back to the queue; stopping a stopped machine
-// keeps the time it was first stopped. Either ends a drain.
+// every job running there back to the queue, but for those held there while
+// it is out of reach; stopping a stopped machine keeps the time it was first
+// stopped. Either ends a drain.
 func (c *Coordinator) StopUsing(name string, on bool) (PauseResult, error) {
 	// Under c.mu, as DrainMachine: a drained machine the tick removes
 	// meanwhile stays removed.
@@ -63,7 +66,11 @@ func (c *Coordinator) StopUsing(name string, on bool) (PauseResult, error) {
 		fmt.Fprintf(os.Stderr, "takt: jobs on for %s again\n", m.Name)
 	default:
 		c.mu.Unlock()
-		return PauseResult{Machine: m}, nil
+		res := PauseResult{Machine: m}
+		if on {
+			res.Held = jobIDs(c.heldOn(m))
+		}
+		return res, nil
 	}
 	m.DrainingSince, m.RemoveWhenDrained = time.Time{}, false
 	err = c.store.SetAdmission(m)
@@ -73,26 +80,38 @@ func (c *Coordinator) StopUsing(name string, on bool) (PauseResult, error) {
 	}
 	res := PauseResult{Machine: m}
 	if on {
-		res.Requeued = c.requeueFrom(m, machineLabelFor(m)+" was stopped, so this job went back to the queue", RequeueStopWait)
+		var held []model.Job
+		res.Requeued, held = c.requeueFrom(m, machineLabelFor(m)+" was stopped, so this job went back to the queue", RequeueStopWait)
+		for _, j := range held {
+			line := "Run jobs here is off on " + m.Name + " now, but " + heldWords(j, m, time.Now())
+			appendJobLog(j.LogPath, line)
+			fmt.Fprintf(os.Stderr, "takt: job %s: %s\n", j.ID, line)
+		}
+		res.Held = jobIDs(held)
 	}
 	c.triggerTick()
 	return res, nil
 }
 
-// requeueFrom sends every job running on m back to the queue, with note in
-// each one's log, and returns how many it sent.
-func (c *Coordinator) requeueFrom(m model.Machine, note string, stopWait time.Duration) int {
+// requeueFrom sends the jobs running on m back to the queue, with note in
+// each one's log, and returns how many it sent. Those that may go on there
+// out of Takt's reach (staysPut) stay, and are returned as held: whoever
+// takes a machine's jobs away comes through here.
+func (c *Coordinator) requeueFrom(m model.Machine, note string, stopWait time.Duration) (n int, held []model.Job) {
 	running, err := c.store.ListJobsByStates(model.StateRunning)
 	if err != nil {
-		return 0
+		return 0, nil
 	}
-	n := 0
 	for _, j := range running {
-		if j.Machine == m.Name && j.AttachedTo == "" && c.requeue(j.ID, m, note, stopWait) {
+		switch {
+		case j.Machine != m.Name || j.AttachedTo != "":
+		case c.staysPut(j, m, time.Now()):
+			held = append(held, j)
+		case c.requeue(j.ID, m, note, stopWait):
 			n++
 		}
 	}
-	return n
+	return n, held
 }
 
 // RequeueStopWait bounds how long a job sent back to the queue waits for
@@ -106,7 +125,8 @@ var RequeueStopWait = 2 * time.Minute
 // shares a scope, container or worker log with the old one, and it is held
 // until the old run is stopped on m and its goroutine has returned, so the
 // two never write the job's log or state at once, for up to stopWait (a
-// machine going to sleep may never answer).
+// machine going to sleep may never answer). When m's link turns out to be
+// gone, it is held for as long as it would have been on m (awaitStop).
 func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWait time.Duration) bool {
 	c.mu.Lock()
 	j, ok, _ := c.store.GetJob(jobID)
@@ -135,7 +155,7 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), stopWait)
 		defer cancel()
-		c.stopAttemptOn(ctx, m, old)
+		reached := c.stopAttemptOn(ctx, m, old)
 		if done != nil {
 			select {
 			case <-done:
@@ -148,6 +168,9 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 			_ = f.Close()
 		}
 		_ = os.Remove(attachOffsetPath(j.LogPath))
+		if !reached {
+			c.awaitStop(j, old, m)
+		}
 		c.mu.Lock()
 		delete(c.requeueing, j.ID)
 		c.mu.Unlock()
@@ -156,10 +179,45 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 	return true
 }
 
+// awaitStop holds j, back in the queue, while its last run old may go on on
+// m: the stop didn't get through, since m's link, which looks up for a while
+// after its network went, was gone. It returns once m is linked again and
+// told, or once nothing holds j there (staysPut).
+func (c *Coordinator) awaitStop(j, old model.Job, m model.Machine) {
+	for said := false; !c.isStopping(); {
+		cur, ok, _ := c.store.GetJob(j.ID)
+		host, joined, _ := c.store.GetMachine(m.Name)
+		if !ok || !joined || cur.State != model.StateQueued || cur.Attempt() != j.Attempt() {
+			return // cancelled, or m removed
+		}
+		if c.hub.Connected(m.Name) {
+			ctx, cancel := context.WithTimeout(context.Background(), LidStopWait)
+			c.stopAttemptOn(ctx, m, old)
+			cancel()
+			return
+		}
+		if !c.staysPut(old, host, time.Now()) {
+			return
+		}
+		old.Held = true
+		if !said {
+			said = true
+			why := heldWords(j, host, time.Now())
+			appendJobLog(j.LogPath, why)
+			fmt.Fprintf(os.Stderr, "takt: job %s: %s\n", j.ID, why)
+			c.mu.Lock()
+			c.requeueing[j.ID] = why
+			c.mu.Unlock()
+			c.triggerTick()
+		}
+		c.waitLinked(context.Background(), m.Name, time.Second)
+	}
+}
+
 // backToQueue makes a running job queued again as if just submitted, on a
 // new attempt, with no failure or retry counted.
 func backToQueue(j *model.Job) {
-	j.State, j.Starting = model.StateQueued, false
+	j.State, j.Starting, j.Held = model.StateQueued, false, false
 	j.Machine, j.VM, j.PlaceNote = "", "", ""
 	j.Requeues++
 	j.StartedAt = time.Time{}
@@ -179,17 +237,20 @@ func forgetResult(j *model.Job) {
 }
 
 // stopAttemptOn stops a job's run on m for real (its scope, container or
-// VM), as cancelling it does, and waits for the worker to answer.
-func (c *Coordinator) stopAttemptOn(ctx context.Context, m model.Machine, j model.Job) {
+// VM), as cancelling it does, and waits for the worker to answer. It says
+// whether it did.
+func (c *Coordinator) stopAttemptOn(ctx context.Context, m model.Machine, j model.Job) bool {
 	if c.stopFn != nil {
 		c.stopFn(m, j.ID)
-		return
+		return true
 	}
 	if err := c.remoteFor(m).StopJob(ctx, j.ID); err != nil {
 		// The reaper stops it once the worker answers: the job no longer
 		// runs on m, so nothing keeps its attempt there.
 		fmt.Fprintf(os.Stderr, "takt: stopping job %s on %s: %v\n", j.ID, m.Name, err)
+		return false
 	}
+	return true
 }
 
 // machineLabelFor names a machine for people.
@@ -238,11 +299,20 @@ func keepCoordinatorFields(updated *model.Machine, cur model.Machine) {
 	updated.VMsByDefault = cur.VMsByDefault
 }
 
-// PauseResult is what stop-using and use-again answer: the machine, and how
-// many of its running jobs went back to the queue.
+// PauseResult is what stop-using and use-again answer: the machine, how
+// many of its running jobs went back to the queue, and the IDs of those that
+// stay there because it is out of reach and may still run them.
 type PauseResult struct {
 	Machine  model.Machine `json:"machine"`
 	Requeued int           `json:"requeued"`
+	Held     []string      `json:"held,omitempty"`
+}
+
+func jobIDs(jobs []model.Job) (ids []string) {
+	for _, j := range jobs {
+		ids = append(ids, j.ID)
+	}
+	return ids
 }
 
 // DrainResult is what draining a machine answers: the machine, and how

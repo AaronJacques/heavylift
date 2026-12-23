@@ -1119,6 +1119,11 @@ type Job struct {
 	// that may never have run.
 	Starting bool `json:"starting,omitempty"`
 
+	// Held says its machine went out of reach while no other could take it,
+	// or on a fallback machine: it stays there until that machine is back,
+	// whatever is set or joins meanwhile (coord.staysPut).
+	Held bool `json:"held,omitempty"`
+
 	// RunnerLost counts the times it went back to the queue because its
 	// machine restarted under it and lost its run.
 	RunnerLost int `json:"runner_lost,omitempty"`

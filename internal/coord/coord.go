@@ -762,7 +762,7 @@ func (c *Coordinator) CheckAgain(name string) (model.MachineStatus, error) {
 func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
 	// The coordinator's own, never the request's.
-	j.SubmitHash, j.Starting, j.RunnerLost, j.HandedBack = "", false, 0, false
+	j.SubmitHash, j.Starting, j.Held, j.RunnerLost, j.HandedBack = "", false, false, 0, false
 	forgetResult(&j)
 	if j.ID == "" {
 		j.ID = newJobID()

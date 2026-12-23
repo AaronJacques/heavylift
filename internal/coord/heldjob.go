@@ -14,7 +14,9 @@ import (
 // other regular machine can take the job, it is held: it stays with its
 // machine and goes on once that is back, rather than run a second time on
 // a fallback machine, or there from the start. So is one on a fallback
-// machine, whoever is back meanwhile.
+// machine, whoever is back meanwhile. People are told so, and it holds
+// whatever they set then: the machine's jobs off, its fallback role off,
+// another machine's jobs on. Only cancelling the job gives it up.
 
 // staysPut says whether j, running on host, stays there while Takt can't reach
 // host: not when host said it was shutting down or going to sleep, which
@@ -23,12 +25,13 @@ import (
 // job runs nowhere else, and one on a fallback machine always stays: the
 // regular machine it stood in for is often back by then, and a laptop loses
 // its network far more often than its jobs. Its link says whether host is
-// within reach, not its record, which a drop reaches a moment later.
+// within reach, not its record, which a drop reaches a moment later. Once
+// held, j stays so until host is linked again.
 func (c *Coordinator) staysPut(j model.Job, host model.Machine, now time.Time) bool {
 	if !j.CommandEndedAt.IsZero() || c.hub.Connected(host.Name) || !host.ShutDownAt.IsZero() || host.Asleep() {
 		return false
 	}
-	if j.Here || host.Fallback {
+	if j.Here || j.Held || host.Fallback {
 		return true
 	}
 	machines, err := c.fleet()
@@ -66,6 +69,12 @@ func heldWords(j model.Job, host model.Machine, now time.Time) string {
 // run elsewhere nor be started again unasked.
 func (c *Coordinator) waitForRun(ctx context.Context, j model.Job, m model.Machine, logFile io.Writer) (linked, over bool) {
 	said, until := false, time.Now().Add(AbandonedAfter)
+	j.Held = c.noteHeld(j, m)
+	defer func() {
+		if linked && j.Held {
+			c.updateRun(j, func(cur *model.Job) { cur.Held = false })
+		}
+	}()
 	for wait := LinkReattachWait; !c.waitLinked(ctx, m.Name, wait); {
 		if ctx.Err() != nil || c.isStopping() {
 			return false, false
@@ -97,6 +106,31 @@ func (c *Coordinator) waitForRun(ctx context.Context, j model.Job, m model.Machi
 		}
 	}
 	return true, false
+}
+
+// noteHeld records in job j, whose link to m just dropped, whether it stays
+// there, and returns it. From here on people are told that it does, so what
+// changes meanwhile, or a new coordinator, doesn't decide it afresh.
+func (c *Coordinator) noteHeld(j model.Job, m model.Machine) bool {
+	if cur, ok, _ := c.store.GetJob(j.ID); ok {
+		j.Held = cur.Held
+	}
+	held := c.staysPut(j, c.hostNow(m), time.Now())
+	if held != j.Held {
+		c.updateRun(j, func(cur *model.Job) { cur.Held = held })
+	}
+	return held
+}
+
+// heldOn are the jobs running on m that stay there while Takt can't reach it.
+func (c *Coordinator) heldOn(m model.Machine) (held []model.Job) {
+	running, _ := c.store.ListJobsByStates(model.StateRunning)
+	for _, j := range running {
+		if j.Machine == m.Name && j.AttachedTo == "" && c.staysPut(j, m, time.Now()) {
+			held = append(held, j)
+		}
+	}
+	return held
 }
 
 // hostNow is the machine m runs on (itself, unless it is a Windows job's

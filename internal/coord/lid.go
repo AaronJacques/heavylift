@@ -94,7 +94,7 @@ func (c *Coordinator) lidChanged(m model.Machine) {
 		c.triggerTick()
 		return
 	}
-	n := c.requeueFrom(m, m.Name+"'s lid was closed; back to the queue", LidStopWait)
+	n, _ := c.requeueFrom(m, m.Name+"'s lid was closed; back to the queue", LidStopWait)
 	fmt.Fprintf(os.Stderr, "takt: %s's lid was closed; it is asleep and takes no jobs until it opens (%d running job(s) went back to the queue)\n", m.Name, n)
 	if n > 0 {
 		jobs := "its running job went"
@@ -150,7 +150,7 @@ func (c *Coordinator) setAsleep(name string, asleep bool, now time.Time) {
 		c.triggerTick()
 		return
 	}
-	n := c.requeueFrom(m, m.Name+" went to sleep; back to the queue to run elsewhere", LidStopWait)
+	n, _ := c.requeueFrom(m, m.Name+" went to sleep; back to the queue to run elsewhere", LidStopWait)
 	fmt.Fprintf(os.Stderr, "takt: %s is going to sleep (%d running job(s) went back to the queue)\n", name, n)
 	if n > 0 {
 		jobs := "its running job went"

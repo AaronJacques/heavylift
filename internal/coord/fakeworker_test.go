@@ -33,6 +33,7 @@ type fakeWorker struct {
 	// error of onStart's is a start that never got there.
 	onStart   func(ctx context.Context) error
 	onStarted func(ctx context.Context)
+	onStop    func(ctx context.Context) error                  // runs before a stop is taken; its error is one that never got there
 	collect   func(ctx context.Context, n int) ([]byte, error) // answers the nth artifact collection
 }
 
@@ -136,7 +137,15 @@ func (f *fakeWorker) calls(name string) map[string]link.Command {
 		}
 		return worker.RunNone, nil
 	}
-	calls["stop"] = func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+	calls["stop"] = func(ctx context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+		f.mu.Lock()
+		onStop := f.onStop
+		f.mu.Unlock()
+		if onStop != nil {
+			if err := onStop(ctx); err != nil {
+				return nil, err
+			}
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.stopped = append(f.stopped, args[0])

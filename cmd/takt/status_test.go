@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"takt.now/takt/internal/coord"
 	"takt.now/takt/internal/model"
 )
 
@@ -41,6 +42,28 @@ func TestStatusRechecksMachinesThatNeedSetup(t *testing.T) {
 	writeMachines(&out, st, false)
 	if strings.Count(out.String(), "dnf install git") != 1 { // the offline machine's, not fedora's
 		t.Fatalf("still says to install git:\n%s", out.String())
+	}
+}
+
+// What takt machine set --jobs off answers, with the jobs that stay on a
+// machine out of reach and how to give them up.
+func TestJobsOffSaysWhatStays(t *testing.T) {
+	now := time.Date(2026, 12, 23, 14, 3, 0, 0, time.Local)
+	m := model.Machine{Name: "laptop", PausedSince: now}
+	const end = ". takt machine set laptop --jobs on lets it run jobs again"
+	for _, tc := range []struct {
+		requeued int
+		held     []string
+		want     string
+	}{
+		{0, nil, "Takt runs nothing there and doesn't sleep or wake it; nothing was running there"},
+		{2, nil, "Takt runs nothing there and doesn't sleep or wake it; the 2 jobs running there went back to the queue"},
+		{0, []string{"a"}, "Takt starts nothing there and doesn't sleep or wake it; Takt can't reach it, and 1 job may still run there, so Takt doesn't start it twice (takt cancel a gives it up)"},
+		{1, []string{"a", "b"}, "Takt starts nothing there and doesn't sleep or wake it; the 1 job running there went back to the queue; Takt can't reach it, and 2 jobs may still run there, so Takt doesn't start them twice (takt cancel gives one up: a, b)"},
+	} {
+		if got := jobsOffLine(coord.PauseResult{Machine: m, Requeued: tc.requeued, Held: tc.held}, now); got != "takt: jobs off on laptop since 14:03: "+tc.want+end {
+			t.Errorf("got %q", got)
+		}
 	}
 }
 

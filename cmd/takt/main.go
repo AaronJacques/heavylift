@@ -1848,20 +1848,38 @@ func runStopUsing(stateDir, name string, on bool) {
 	if err != nil {
 		fatal(machineErr(name, err))
 	}
-	m := res.Machine
-	label := displayMachineName(m)
 	if !on {
-		fmt.Printf("takt: jobs on for %s again; it takes jobs\n", label)
+		fmt.Printf("takt: jobs on for %s again; it takes jobs\n", displayMachineName(res.Machine))
 		return
 	}
-	requeued := "nothing was running there"
+	fmt.Println(jobsOffLine(res, time.Now()))
+}
+
+// jobsOffLine says what turning a machine's jobs off did.
+func jobsOffLine(res coord.PauseResult, now time.Time) string {
+	m := res.Machine
+	label := displayMachineName(m)
+	var became []string
 	if res.Requeued == 1 {
-		requeued = "the 1 job running there went back to the queue"
+		became = append(became, "the 1 job running there went back to the queue")
 	} else if res.Requeued > 1 {
-		requeued = fmt.Sprintf("the %d jobs running there went back to the queue", res.Requeued)
+		became = append(became, fmt.Sprintf("the %d jobs running there went back to the queue", res.Requeued))
 	}
-	fmt.Printf("takt: jobs off on %s since %s: Takt runs nothing there and doesn't sleep or wake it; %s. takt machine set %s --jobs on lets it run jobs again\n",
-		label, sched.SinceClock(m.PausedSince, time.Now()), requeued, m.Name)
+	runs := "runs"
+	switch n := len(res.Held); {
+	case n == 1:
+		became = append(became, fmt.Sprintf("Takt can't reach it, and 1 job may still run there, so Takt doesn't start it twice (takt cancel %s gives it up)", res.Held[0]))
+	case n > 1:
+		became = append(became, fmt.Sprintf("Takt can't reach it, and %d jobs may still run there, so Takt doesn't start them twice (takt cancel gives one up: %s)", n, strings.Join(res.Held, ", ")))
+	}
+	if len(res.Held) > 0 {
+		runs = "starts"
+	}
+	if became == nil {
+		became = []string{"nothing was running there"}
+	}
+	return fmt.Sprintf("takt: jobs off on %s since %s: Takt %s nothing there and doesn't sleep or wake it; %s. takt machine set %s --jobs on lets it run jobs again",
+		label, sched.SinceClock(m.PausedSince, now), runs, strings.Join(became, "; "), m.Name)
 }
 
 // machineStateLine is a machine's state in takt status.
