@@ -139,6 +139,22 @@ jobs:
 	}
 }
 
+// Only a key that was meant to be exclude stops jobs.
+func TestLoadYAMLKeysThatOnlyLookLikeExcludeWarn(t *testing.T) {
+	for _, body := range []string{
+		"exclusive: true\n", "include: a\n", "execute: a\n", "excuse: a\n",
+		"jobs: {t: {run: x, exclusive: true}}\n",
+		"secrets: {EXCLUDE_LIST: x}\nmacos: y\n",
+		"image: x\n---\nmacos: y\n---\n",
+		"x: &b {mem: 1G}\n<<: *b\n",
+	} {
+		dir := writeFiles(t, map[string]string{"takt.yml": body})
+		if _, _, err := FindAndLoad(dir); err != nil {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+}
+
 func TestLoadYAMLErrorsNameFileLineAndKey(t *testing.T) {
 	for body, want := range map[string]string{
 		"jobs:\n  test:\n    mem: 6G\n":                        "takt.yml:3: jobs.test: run is required",
@@ -166,6 +182,19 @@ func TestLoadYAMLErrorsNameFileLineAndKey(t *testing.T) {
 		"exclude: ~/prod.json\n":                                 "takt.yml:1: exclude: ~/prod.json: give a path",
 		"exclude: config\\prod.json\n":                           "write folders with /",
 		"exclude: a\nimage: x\nexclude: b\n":                     "takt.yml:3: exclude: is given twice",
+		"exclude_files: a\n":                                     "takt.yml:1: exclude_files: is not a key",
+		"exclude-files: a\n":                                     "takt.yml:1: exclude-files: is not a key",
+		"'exclude ': a\n":                                        "takt.yml:1: exclude : is not a key",
+		"Exclude: a\n":                                           "takt.yml:1: Exclude: is not a key",
+		"ex_clude: a\n":                                          "takt.yml:1: ex_clude: is not a key",
+		"execlude: a\n":                                          "takt.yml:1: execlude: is not a key",
+		"exlcude: a\n":                                           "takt.yml:1: exlcude: is not a key",
+		"exclusions: a\n":                                        "takt.yml:1: exclusions: is not a key",
+		"image: x\n---\nexclude: a\n":                            "takt.yml:3: exclude: Takt reads the first document only",
+		"image: x\n---\nexclude: [a\n":                           "takt.yml: exclude: Takt reads the first document only",
+		"x: &b {exclude: a}\n<<: *b\n":                           "takt.yml:1: exclude: Takt doesn't read what << merges in",
+		"x: &b {exclude: a}\n<<: [*b]\n":                         "takt.yml:1: exclude: Takt doesn't read what << merges in",
+		"x: &b {exclude: a}\njobs: {t: {run: x, <<: *b}}\n":      "takt.yml:1: exclude: Takt doesn't read what << merges in",
 		"excludes: prod.json\n":                                  "takt.yml:1: excludes: is not a key Takt reads, so the files it names would be sent",
 		"exlude: prod.json\n":                                    "takt.yml:1: exlude: is not a key",
 		"jobs:\n  test:\n    run: x\n    exclude: prod.json\n":   "takt.yml:4: jobs.test.exclude: is not a key",

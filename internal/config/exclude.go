@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"path"
@@ -57,10 +56,143 @@ func quoted(n *yaml.Node, s string) string {
 	return s
 }
 
-// meantExclude matches a key Takt doesn't read that was meant to be
-// exclude: under a job (jobs.test.exclude), or misspelled (excludes, exlude).
-// Other unknown keys only warn, but with this one files would travel.
-var meantExclude = regexp.MustCompile(`(?i)(^|\.)ex[clu]{2}[a-z]*$`)
+// meantExclude says whether a key Takt doesn't read was meant to be exclude:
+// under a job (jobs.test.exclude), one typing error away (exlude), or with
+// more to it (excludes, exclude_files, exclusions). Other unknown keys only
+// warn, but with this one files would travel. exclusive is a word of its own.
+func meantExclude(key string) bool {
+	key = strings.TrimRight(key, ". ")
+	key = strings.ToLower(key[strings.LastIndex(key, ".")+1:])
+	key = strings.Map(func(r rune) rune {
+		if r < 'a' || r > 'z' {
+			return -1
+		}
+		return r
+	}, key)
+	if key == "excl" || key == "exclu" || strings.HasPrefix(key, "exclusion") {
+		return true
+	}
+	for n := 6; n <= 8 && n <= len(key); n++ {
+		if oneEdit(key[:n], "exclude") {
+			return true
+		}
+	}
+	return false
+}
+
+// oneEdit says whether a is b, or b with one letter more, less, other than
+// it should be, or two next to one another swapped.
+func oneEdit(a, b string) bool {
+	i := 0
+	for i < len(a) && i < len(b) && a[i] == b[i] {
+		i++
+	}
+	a, b = a[i:], b[i:]
+	switch len(a) - len(b) {
+	case 0:
+		return len(a) < 2 || a[1:] == b[1:] || a[0] == b[1] && a[1] == b[0] && a[2:] == b[2:]
+	case 1:
+		return a[1:] == b
+	case -1:
+		return a == b[1:]
+	}
+	return false
+}
+
+// mentionsExclude is in a file that may have a list, for one that can't be
+// read as YAML.
+var mentionsExclude = regexp.MustCompile(`(?i)ex[clu]{2}|e?xclude`)
+
+// excludeKey finds a key in n that is exclude or was meant to be: at the
+// top, in windows, in a job, or in what << merges into one of them. in is
+// the key n is under.
+func excludeKey(n *yaml.Node, in string, depth int) *yaml.Node {
+	if n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	if depth > 20 { // an anchor inside itself
+		return nil
+	}
+	if n.Kind == yaml.SequenceNode && in == "<<" {
+		for _, m := range n.Content {
+			if k := excludeKey(m, in, depth+1); k != nil {
+				return k
+			}
+		}
+	}
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if in != "jobs" && meantExclude(k.Value) {
+			return k
+		}
+		if in == "jobs" || k.Value == "jobs" || k.Value == "windows" || k.Value == "<<" {
+			if found := excludeKey(v, k.Value, depth+1); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+
+// mergedExclude finds an exclude that << merges in, anywhere below n.
+func mergedExclude(n *yaml.Node, depth int) *yaml.Node {
+	if n.Kind == yaml.AliasNode || depth > 20 {
+		return nil
+	}
+	for i, c := range n.Content {
+		if n.Kind == yaml.MappingNode && i%2 == 1 && n.Content[i-1].Value == "<<" {
+			if k := excludeKey(c, "<<", 0); k != nil {
+				return k
+			}
+		}
+		if k := mergedExclude(c, depth+1); k != nil {
+			return k
+		}
+	}
+	return nil
+}
+
+// hasExclude says whether data, a takt.yml, has a list or may have one.
+func hasExclude(data []byte) bool {
+	root, err := (&ymlParser{}).top(data)
+	if err != nil {
+		return mentionsExclude.Match(data)
+	}
+	return root != nil && excludeKey(root, "", 0) != nil
+}
+
+// misnamed refuses a list in a file at root that looks like takt.yml and
+// that Takt doesn't read: takt.yaml, .takt.yml, or Takt.yml, which is
+// takt.yml on some systems only.
+func misnamed(root string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		switch name := e.Name(); strings.ToLower(name) {
+		case "takt.yml", "takt.yaml", ".takt.yml", ".takt.yaml":
+			if name == "takt.yml" {
+				continue
+			}
+			file := filepath.Join(root, name)
+			if st, err := os.Stat(file); err != nil || st.IsDir() {
+				continue
+			}
+			data, err := os.ReadFile(file)
+			if err != nil {
+				return err
+			}
+			if hasExclude(data) {
+				return fmt.Errorf("%s: Takt reads takt.yml only, so the files its exclude names would be sent; rename it", file)
+			}
+		}
+	}
+	return nil
+}
 
 // Excludes are the files snapshots of the repository at repoRoot leave out:
 // what its top-level takt.yml's exclude names, and that of each repository
@@ -70,6 +202,9 @@ func Excludes(repoRoot string) (gitship.Excludes, error) {
 	var ex gitship.Excludes
 	prefix := ""
 	for root := repoRoot; ; {
+		if err := misnamed(root); err != nil {
+			return nil, err
+		}
 		file := filepath.Join(root, "takt.yml")
 		cfg := &Config{}
 		if there, err := exists(file); err != nil {
@@ -128,16 +263,14 @@ func excludeBelow(repoRoot string, ex gitship.Excludes) error {
 		if err != nil {
 			return err
 		}
-		if !bytes.Contains(bytes.ToLower(data), []byte("exclu")) {
-			continue
-		}
-		var cfg *Config
+		has := false
 		if strings.EqualFold(filepath.Ext(p), ".yml") {
-			cfg, err = LoadYAML(p)
-		} else {
-			cfg, err = LoadTOML(p)
+			has = hasExclude(data)
+		} else if mentionsExclude.Match(data) {
+			_, err := LoadTOML(p)
+			has = err != nil
 		}
-		if err != nil || len(cfg.Exclude) > 0 {
+		if has {
 			found = append(found, f)
 		}
 	}

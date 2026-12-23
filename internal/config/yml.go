@@ -1,7 +1,9 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -50,19 +52,12 @@ func LoadYAML(path string) (*Config, error) {
 	}
 	p := &ymlParser{file: filepath.Base(path), dir: filepath.Dir(path)}
 	cfg := &Config{}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("%s: %v", p.file, strings.TrimPrefix(err.Error(), "yaml: "))
+	root, err := p.top(data)
+	if err != nil {
+		return nil, err
 	}
-	if len(doc.Content) == 0 {
-		return cfg, nil // empty or comments only
-	}
-	root := doc.Content[0]
-	if isNull(root) {
+	if root == nil {
 		return cfg, nil
-	}
-	if root.Kind != yaml.MappingNode {
-		return nil, p.errf(root, "", "expected keys (image, prepare, secrets, windows, with, exclude, local, move, hook, jobs) at the top")
 	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		k, v := root.Content[i], root.Content[i+1]
@@ -139,6 +134,45 @@ func LoadYAML(path string) (*Config, error) {
 	return cfg, nil
 }
 
+// top is the mapping at data's top, nil when there is nothing in it. An
+// exclude where Takt doesn't look for one is an error: in a second document,
+// or merged in with <<.
+func (p *ymlParser) top(data []byte) (*yaml.Node, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil && err != io.EOF {
+		return nil, fmt.Errorf("%s: %v", p.file, strings.TrimPrefix(err.Error(), "yaml: "))
+	}
+	for {
+		var more yaml.Node
+		err := dec.Decode(&more)
+		if err == io.EOF {
+			break
+		}
+		var stray *yaml.Node
+		if err == nil && len(more.Content) > 0 {
+			stray = excludeKey(more.Content[0], "", 0)
+		}
+		if stray != nil || err != nil && mentionsExclude.Match(data) {
+			return nil, p.errf(stray, "exclude", "Takt reads the first document only, up to ---, so the files named after it would be sent; put exclude there")
+		}
+		if err != nil {
+			break
+		}
+	}
+	if len(doc.Content) == 0 || isNull(doc.Content[0]) {
+		return nil, nil // empty or comments only
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return nil, p.errf(root, "", "expected keys (image, prepare, secrets, windows, with, exclude, local, move, hook, jobs) at the top")
+	}
+	if n := mergedExclude(root, 0); n != nil {
+		return nil, p.errf(n, "exclude", "Takt doesn't read what << merges in, so the files it names would be sent; write exclude: itself at the top of takt.yml")
+	}
+	return root, nil
+}
+
 type ymlParser struct {
 	file         string
 	dir          string
@@ -159,7 +193,7 @@ func (p *ymlParser) errf(n *yaml.Node, key, format string, args ...any) error {
 
 func (p *ymlParser) unknown(n *yaml.Node, key string) {
 	p.unknownKeys = append(p.unknownKeys, key)
-	if p.meantExclude == nil && meantExclude.MatchString(key) {
+	if p.meantExclude == nil && meantExclude(key) {
 		p.meantExclude = p.errf(n, key, "is not a key Takt reads, so the files it names would be sent; write it as exclude: at the top of takt.yml")
 	}
 }

@@ -73,7 +73,7 @@ func LoadTOML(path string) (*Config, error) {
 				break
 			}
 		}
-		if meantExclude.MatchString(key) {
+		if meantExclude(key) {
 			return nil, fmt.Errorf("%s: exclude is read from takt.yml only: move it there", path)
 		}
 		if !table {

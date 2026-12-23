@@ -90,6 +90,10 @@ func TestExcludeInTheWrongPlace(t *testing.T) {
 		"in a folder's takt.toml": {map[string]string{"apps/takt.toml": "exclude = [\"prod.json\"]\n"}, "at the repository's top"},
 		"in takt.toml":            {map[string]string{"takt.toml": "exclude = [\"prod.json\"]\n"}, "takt.yml only"},
 		"beside a takt.toml":      {map[string]string{"takt.yml": "exclude: prod.json\n", "takt.toml": "exclude = \"x\"\n"}, "takt.yml only"},
+		"in takt.yaml":            {map[string]string{"takt.yaml": "exclude: prod.json\n"}, "Takt reads takt.yml only"},
+		"in .takt.yml":            {map[string]string{".takt.yml": "exclude: [prod.json\n", "takt.yml": "image: x\n"}, "Takt reads takt.yml only"},
+		"in .Takt.yaml":           {map[string]string{".Takt.yaml": "jobs: {t: {exlude: prod.json}}\n"}, "Takt reads takt.yml only"},
+		"takt.yaml without one":   {map[string]string{"takt.yaml": "image: x\nexclusive: true\n"}, ""},
 		"a folder without a list": {map[string]string{"apps/web/takt.yml": "prepare: echo excluded\n"}, ""},
 		"a folder kept back":      {map[string]string{"takt.yml": "exclude: third_party/\n", "third_party/x/takt.yml": "exclude: y\n"}, ""},
 	} {
