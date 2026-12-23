@@ -69,7 +69,7 @@ func dataMissing(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	store := dataStore(cacheRoot())
-	want, err := store.Missing(m)
+	want, err := store.Lacks(m)
 	if err != nil {
 		return err
 	}
@@ -77,8 +77,15 @@ func dataMissing(args []string, in io.Reader, out io.Writer) error {
 	for _, w := range want {
 		need += uint64(w.Size - w.Have)
 	}
-	if err := makeDataRoom(store, m, label, need); err != nil {
+	if err := makeDataRoom(store, m, label, need, time.Now()); err != nil {
 		return err
+	}
+	// Only now is something about to come. A transfer that was refused, or
+	// has nothing to send, must not keep the leftovers.
+	if len(want) > 0 {
+		if want, err = store.Missing(m); err != nil {
+			return err
+		}
 	}
 	return writeWanted(out, want)
 }
@@ -92,36 +99,47 @@ func writeWanted(out io.Writer, want []dataset.Wanted) error {
 }
 
 // makeDataRoom makes sure need more bytes fit on the disk. When they don't,
-// data sets nobody uses go, oldest first, if that is enough; files of m stay.
-func makeDataRoom(store *dataset.Store, m dataset.Manifest, label string, need uint64) error {
+// what old transfers left goes, then data sets nobody uses, oldest first, if
+// that is enough; files of m stay.
+func makeDataRoom(store *dataset.Store, m dataset.Manifest, label string, need uint64, now time.Time) error {
 	free, size, ok := dataDisk()
 	reserve := size / 100 * minFreePercent
 	if need == 0 || !ok || free >= need+reserve {
 		return nil
 	}
-	now := time.Now()
 	keep := map[string]bool{}
 	for _, f := range m.Files {
 		keep[f.SHA256] = true
 	}
 	idle, _ := idleData(store, now, keep)
+	old, recent, _, _ := dataLeftovers(store, now, keep)
+	left := append(old, recent...)
 	could := free
 	for _, s := range idle {
 		could += s.frees
 	}
+	for _, l := range left {
+		could += uint64(l.Bytes)
+	}
 	if could >= need+reserve {
 		var failed error
-		for _, s := range slices.Backward(idle) {
-			freed, err := store.Remove(s.ID, now.Add(-dataRecentlyUsed), keep)
+		enough := func(freed int64, err error) bool {
 			if err != nil && !errors.Is(err, dataset.ErrInUse) {
 				failed = err // the next one may be enough
 			}
 			before := free
-			if now, _, ok := dataDisk(); ok {
-				free = now
+			if f, _, ok := dataDisk(); ok {
+				free = f
 			}
 			// A disk may take a moment to count what was removed.
-			if free = max(free, before+uint64(freed)); free >= need+reserve {
+			free = max(free, before+uint64(freed))
+			return free >= need+reserve
+		}
+		if len(left) > 0 && enough(store.RemoveLeftovers(left, now.Add(-dataRecentlyUsed), keep)) {
+			return nil
+		}
+		for _, s := range slices.Backward(idle) {
+			if enough(store.Remove(s.ID, now.Add(-dataRecentlyUsed), keep)) {
 				return nil
 			}
 		}
@@ -317,7 +335,7 @@ func (e *tidyEnv) dataItems(context.Context) []tidyItem {
 			}})
 	}
 
-	old, recent, _, err := e.dataLeftovers(store)
+	old, recent, _, err := dataLeftovers(store, e.now, nil)
 	if err != nil { // the log says so
 		out = append(out, tidyItem{what: "files of data folders no job needs", kind: tidyData, disk: e.cacheDisk, expired: true,
 			remove: func(context.Context) error { return err }})
@@ -328,7 +346,7 @@ func (e *tidyEnv) dataItems(context.Context) []tidyItem {
 		}
 		it := tidyItem{what: what, kind: tidyData, disk: e.cacheDisk, expired: expired,
 			remove: func(context.Context) error {
-				_, err := store.RemoveLeftovers(left, e.now.Add(-dataRecentlyUsed))
+				_, err := store.RemoveLeftovers(left, e.now.Add(-dataRecentlyUsed), nil)
 				if errors.Is(err, dataset.ErrInUse) {
 					return errInUse
 				}
@@ -345,17 +363,17 @@ func (e *tidyEnv) dataItems(context.Context) []tidyItem {
 	return out
 }
 
-// dataLeftovers sorts what no data set needs by its age: past its rule,
-// recent, and what stays whatever the disk has. All of it stays while a
+// dataLeftovers sorts what no data set needs, but for files in keep, by its
+// age: past its rule, recent, and what stays whatever the disk has. All stays while a
 // transfer goes on, and dataRecentlyUsed after: the next pack or the end of
 // the transfer counts on what came before, which may be days old.
-func (e *tidyEnv) dataLeftovers(store *dataset.Store) (old, recent, kept []dataset.Leftover, err error) {
-	left, err := store.Leftovers()
-	if e.now.Sub(store.LastArrival()) <= dataRecentlyUsed {
+func dataLeftovers(store *dataset.Store, now time.Time, keep map[string]bool) (old, recent, kept []dataset.Leftover, err error) {
+	left, err := store.Leftovers(keep)
+	if now.Sub(store.LastArrival()) <= dataRecentlyUsed {
 		return nil, nil, left, err
 	}
 	for _, l := range left {
-		age, limit := e.now.Sub(l.Changed), dataOrphanMaxAge
+		age, limit := now.Sub(l.Changed), dataOrphanMaxAge
 		if l.Part {
 			limit = dataPartMaxAge
 		}
@@ -379,7 +397,7 @@ func (e *tidyEnv) dataStorage(ctx context.Context) (reclaimable, protected uint6
 	}
 	store := dataStore(e.root)
 	_, protected = idleData(store, e.now, nil)
-	_, _, kept, _ := e.dataLeftovers(store)
+	_, _, kept, _ := dataLeftovers(store, e.now, nil)
 	for _, l := range kept {
 		protected += uint64(l.Bytes)
 	}

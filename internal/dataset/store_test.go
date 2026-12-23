@@ -673,7 +673,7 @@ func TestRemoveKeepsWhatOthersUse(t *testing.T) {
 
 func leftovers(t *testing.T, s *Store) []Leftover {
 	t.Helper()
-	left, err := s.Leftovers()
+	left, err := s.Leftovers(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,7 +706,7 @@ func TestLeftoversAreWhatNoSetNames(t *testing.T) {
 	}
 	// A set that names one meanwhile keeps it.
 	store(t, s, "d", map[string]string{"b": "orphan"})
-	if _, err := s.RemoveLeftovers(left, time.Now()); err != nil {
+	if _, err := s.RemoveLeftovers(left, time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{sha("one"), sha("orphan")}
@@ -1048,10 +1048,10 @@ func TestNothingGoesWhileInDoubt(t *testing.T) {
 	}
 	check := func(t *testing.T, s *Store, remove string, orphan []Leftover, all []string, back func()) {
 		t.Helper()
-		if left, err := s.Leftovers(); err == nil || len(left) != 0 {
+		if left, err := s.Leftovers(nil); err == nil || len(left) != 0 {
 			t.Errorf("leftovers: %+v, %v", left, err)
 		}
-		if n, err := s.RemoveLeftovers(append(orphan, Leftover{path: s.blob(sha("two"))}), time.Now()); err == nil || n != 0 {
+		if n, err := s.RemoveLeftovers(append(orphan, Leftover{path: s.blob(sha("two"))}), time.Now(), nil); err == nil || n != 0 {
 			t.Errorf("removed %d bytes of leftovers: %v", n, err)
 		}
 		if n, err := s.Remove(remove, later, nil); err == nil || n != 0 {
@@ -1064,7 +1064,7 @@ func TestNothingGoesWhileInDoubt(t *testing.T) {
 		if n := len(s.Sets()); n != 2 {
 			t.Errorf("%d sets are left", n)
 		}
-		if n, err := s.RemoveLeftovers(leftovers(t, s), time.Now()); err != nil || n != int64(len("orphan")) {
+		if n, err := s.RemoveLeftovers(leftovers(t, s), time.Now(), nil); err != nil || n != int64(len("orphan")) {
 			t.Errorf("read again, %d bytes of leftovers went: %v", n, err)
 		}
 	}
@@ -1158,7 +1158,7 @@ func TestDamagedSetKeepsItsOtherFiles(t *testing.T) {
 	if want, err := s.Missing(set(t, files)); err != nil || !slices.Equal(want, []Wanted{{sha("one"), 3, 0}}) {
 		t.Errorf("missing %v: %v", want, err)
 	}
-	n, err := s.RemoveLeftovers(left, time.Now())
+	n, err := s.RemoveLeftovers(left, time.Now(), nil)
 	if want := []string{sha("shared")}; err != nil || n != int64(len("two")) || !slices.Equal(blobs(t, s), want) {
 		t.Errorf("%d bytes went: %v; stored %q", n, err, blobs(t, s))
 	}
@@ -1191,7 +1191,7 @@ func TestDamagedEntryIsMadeAnew(t *testing.T) {
 		if sets := s.Sets(); len(sets) != 0 {
 			t.Errorf("it says it still has %+v", sets)
 		}
-		if left, err := s.Leftovers(); err == nil || len(left) != 1 || left[0].set != id {
+		if left, err := s.Leftovers(nil); err == nil || len(left) != 1 || left[0].set != id {
 			t.Errorf("nobody knows what it needs, but %+v may go: %v", left, err)
 		}
 		if want, err := s.Commit(set(t, photos), "data/images"); err != nil || len(want) != 0 || !slices.Equal(blobs(t, s), all) {
@@ -1259,7 +1259,7 @@ func TestLeftoversHoldListsCutOff(t *testing.T) {
 	if len(left) != 3 {
 		t.Errorf("left over: %+v", left)
 	}
-	if n, err := s.RemoveLeftovers(left, time.Now()); err != nil || n != 10 {
+	if n, err := s.RemoveLeftovers(left, time.Now(), nil); err != nil || n != 10 {
 		t.Errorf("%d bytes went: %v", n, err)
 	}
 	if after := contents(t, s.dir); !same(after, before) {
@@ -1459,7 +1459,7 @@ func TestLeftoversStayWhileATransferGoesOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	arrived("asking what is missing", now)
-	if n, err := s.RemoveLeftovers(left, now.Add(-time.Hour)); !errors.Is(err, ErrInUse) || n != 0 || len(blobs(t, s)) != 1 {
+	if n, err := s.RemoveLeftovers(left, now.Add(-time.Hour), nil); !errors.Is(err, ErrInUse) || n != 0 || len(blobs(t, s)) != 1 {
 		t.Errorf("%d bytes went although more is coming: %v", n, err)
 	}
 
@@ -1477,7 +1477,7 @@ func TestLeftoversStayWhileATransferGoesOn(t *testing.T) {
 		t.Errorf("a pack that took %v last arrived after %v", now.Sub(began), last.Sub(began))
 	}
 	left = leftovers(t, s)
-	if n, err := s.RemoveLeftovers(left, now.Add(time.Hour)); err != nil || n != 11 {
+	if n, err := s.RemoveLeftovers(left, now.Add(time.Hour), nil); err != nil || n != 11 {
 		t.Errorf("once nothing comes any more, %d bytes went: %v", n, err)
 	}
 }

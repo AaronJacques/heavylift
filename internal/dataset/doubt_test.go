@@ -13,10 +13,264 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // Whatever is wrong with the store must end by itself: the disk would only
 // ever fill up, or a set never be used again.
+
+// cutShort damages the list at path, as a power cut may.
+func cutShort(t *testing.T, path string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err == nil {
+		err = os.WriteFile(path, b[:len(b)-20], 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// loop makes reading path fail until it is written anew.
+func loop(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, filepath.Base(path), path)
+}
+
+func TestDamagedListsHoldUpNothingForLong(t *testing.T) {
+	one := map[string]string{"a": "one", "s": "shared"}
+	two := map[string]string{"b": "two", "s": "shared"}
+	three := map[string]string{"c": "three", "s": "shared"}
+	begin := func(t *testing.T) (s *Store, now *time.Time, ids [3]string) {
+		s = Open(t.TempDir())
+		at := time.Now()
+		now = &at
+		s.now = func() time.Time { return *now }
+		for i, files := range []map[string]string{one, two, three} {
+			ids[i] = store(t, s, "d", files)
+		}
+		return s, now, ids
+	}
+	names := func(contents ...string) (out []string) {
+		for _, c := range contents {
+			out = append(out, sha(c))
+		}
+		slices.Sort(out)
+		return out
+	}
+	later := func(now *time.Time) time.Time { return now.Add(time.Hour) }
+
+	t.Run("two at once", func(t *testing.T) {
+		s, now, ids := begin(t)
+		cutShort(t, s.set(ids[0]))
+		cutShort(t, s.set(ids[1]))
+		if _, err := s.Remove(ids[2], later(now), nil); err == nil {
+			t.Error("a set went although others may need its files")
+		}
+		for _, id := range ids {
+			if _, err := s.Remove(id, later(now), nil); err != nil {
+				t.Fatalf("%s: %v", id, err)
+			}
+		}
+		// The third still said what it needed.
+		if got, want := blobs(t, s), names("one", "two"); !slices.Equal(got, want) {
+			t.Errorf("stored %q, want %q", got, want)
+		}
+		if n, err := s.RemoveLeftovers(leftovers(t, s), later(now), nil); err != nil || n != 6 || len(blobs(t, s)) != 0 {
+			t.Errorf("%d bytes of leftovers went: %v", n, err)
+		}
+	})
+	t.Run("in use, so that it stays", func(t *testing.T) {
+		s, now, ids := begin(t)
+		use(t, s, ids[0])
+		cutShort(t, s.set(ids[0]))
+		_, err := s.Remove(ids[1], later(now), nil)
+		refused(t, "at first", err, "can't tell what the data set "+ids[0][:12]+" needs, so until "+now.Add(doubtLasts).Format("Jan 2 15:04")+" no file goes")
+		*now = now.Add(doubtLasts - time.Minute)
+		if _, err := s.Remove(ids[1], later(now), nil); err == nil {
+			t.Error("the doubt ended early")
+		}
+		*now = now.Add(2 * time.Minute)
+		if n, err := s.Remove(ids[1], later(now), nil); err != nil || n != 3 {
+			t.Errorf("a day later, %d bytes went: %v", n, err)
+		}
+		// What a set names whose list can be read is in no doubt.
+		if n, err := s.RemoveLeftovers(leftovers(t, s), later(now), nil); err != nil || n != 3 || !slices.Equal(blobs(t, s), names("three", "shared")) {
+			t.Errorf("%d bytes went, %q are stored: %v", n, blobs(t, s), err)
+		}
+	})
+	t.Run("the note of a set that went", func(t *testing.T) {
+		s, now, ids := begin(t)
+		cutShort(t, s.set(ids[0]))
+		if _, err := s.Use(ids[0]); !errors.Is(err, ErrNoSet) {
+			t.Fatal(err)
+		}
+		if _, err := s.Remove(ids[1], later(now), nil); err == nil {
+			t.Error("a set went although another may be sent again and need its files")
+		}
+		*now = now.Add(doubtLasts + time.Minute)
+		if _, err := s.Remove(ids[1], later(now), nil); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("one that can't be read", func(t *testing.T) {
+		s, now, ids := begin(t)
+		unreadable(t, s.set(ids[0]))
+		if _, err := s.Remove(ids[0], later(now), nil); err == nil {
+			t.Error("it went at once")
+		}
+		sets := s.Sets()
+		if len(sets) != 3 || slices.IndexFunc(sets, func(x Set) bool { return x.ID == ids[0] && x.Files == 0 }) < 0 {
+			t.Errorf("nobody can use it, but: %+v", sets)
+		}
+		*now = now.Add(doubtLasts + time.Minute)
+		if n, err := s.Remove(ids[1], later(now), nil); err != nil || n != 3 {
+			t.Errorf("a day later, %d bytes of another set went: %v", n, err)
+		}
+		if _, err := s.Remove(ids[0], later(now), nil); err != nil {
+			t.Errorf("nor can it go itself: %v", err)
+		}
+		left, _ := filepath.Glob(filepath.Join(s.dir, "*", ids[0]+"*"))
+		left = slices.DeleteFunc(left, func(p string) bool { return strings.HasSuffix(p, ".aside") }) // unreadable's
+		if len(left) != 0 {
+			t.Errorf("left of it: %q", left)
+		}
+	})
+	t.Run("one of which nothing can be read", func(t *testing.T) {
+		s, now, ids := begin(t)
+		unreadable(t, s.set(ids[0]))
+		loop(t, s.used(ids[0]))
+		if sets := s.Sets(); len(sets) != 2 {
+			t.Errorf("nobody knows when it was used: %+v", sets)
+		}
+		if left, err := s.Leftovers(nil); err == nil {
+			t.Errorf("no doubt: %+v", left)
+		}
+		*now = now.Add(doubtLasts + time.Minute)
+		if sets := s.Sets(); len(sets) != 3 {
+			t.Errorf("a day later it isn't there to remove: %+v", sets)
+		}
+		if _, err := s.Remove(ids[0], later(now), nil); err != nil || len(s.Sets()) != 2 {
+			t.Errorf("it can't go: %v", err)
+		}
+	})
+	t.Run("one that could be read in between", func(t *testing.T) {
+		s, now, ids := begin(t)
+		back := unreadable(t, s.set(ids[0]))
+		if _, err := s.Leftovers(nil); err == nil {
+			t.Fatal("no doubt")
+		}
+		back()
+		leftovers(t, s)
+		*now = now.Add(doubtLasts + time.Minute)
+		unreadable(t, s.set(ids[0]))
+		if _, err := s.Remove(ids[1], later(now), nil); err == nil {
+			t.Error("a new doubt counts from an old one")
+		}
+	})
+}
+
+// A list the disk doesn't give back: the set is asked for again, for which
+// nothing needs sending.
+func TestUnreadableEntryIsMadeAnew(t *testing.T) {
+	begin := func(t *testing.T) (*Store, string) {
+		s := Open(t.TempDir())
+		id := store(t, s, "d", photos)
+		loop(t, s.set(id))
+		return s, id
+	}
+	whole := func(t *testing.T, s *Store, id string) {
+		t.Helper()
+		if sets := s.Sets(); len(sets) != 1 || sets[0].Files != 4 {
+			t.Errorf("sets %+v", sets)
+		}
+		wantFiles(t, "the tree", treeOf(t, s, id), photos)
+		if left, _ := filepath.Glob(filepath.Join(s.dir, "*", "*"+unread)); len(left) != 0 {
+			t.Errorf("it is still said to be unreadable: %q", left)
+		}
+	}
+	t.Run("when a job needs it", func(t *testing.T) {
+		s, id := begin(t)
+		_, err := s.Use(id)
+		if !errors.Is(err, ErrNoSet) || !errors.Is(err, syscall.ELOOP) {
+			t.Errorf("a job isn't told to start again, and why: %v", err)
+		}
+		if sets := s.Sets(); len(sets) != 1 || sets[0].Files != 0 {
+			t.Errorf("it says it has the set, so nobody sends it: %+v", sets)
+		}
+		store(t, s, "d", photos)
+		whole(t, s, id)
+	})
+	t.Run("when all is read", func(t *testing.T) {
+		s, id := begin(t)
+		verifyFinds(t, s, photos, 0)
+		whole(t, s, id)
+	})
+	t.Run("only for a moment", func(t *testing.T) {
+		s := Open(t.TempDir())
+		id := store(t, s, "d", photos)
+		back := unreadable(t, s.set(id))
+		if _, err := s.Use(id); !errors.Is(err, ErrNoSet) {
+			t.Error(err)
+		}
+		back()
+		whole(t, s, id)
+	})
+}
+
+// The other lists: when a set was used, what jobs wait for, when something
+// last came.
+func TestOtherListsHoldUpNothingForLong(t *testing.T) {
+	now := time.Now()
+	s := Open(t.TempDir())
+	s.now = func() time.Time { return now }
+	id := store(t, s, "d", photos)
+	if err := s.SetPins("one", []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	loop(t, s.used(id))
+	loop(t, s.pinned())
+	loop(t, s.arrived())
+	if sets := s.Sets(); len(sets) != 0 {
+		t.Errorf("sets %+v", sets)
+	}
+	if err := s.SetPins("two", []string{id}); err == nil {
+		t.Error("a list nobody could read was replaced at once")
+	}
+	if last := s.LastArrival(); !last.Equal(now) {
+		t.Errorf("something may be coming, but the last came %v", last)
+	}
+
+	now = now.Add(doubtLasts + time.Minute)
+	if sets := s.Sets(); len(sets) != 1 || sets[0].Files != 4 || now.Sub(sets[0].LastUsed) > time.Minute {
+		t.Errorf("a day later, sets %+v", sets)
+	}
+	if pins, err := s.Pins(); err == nil {
+		t.Errorf("coordinators keep a set for a week, but: %v", pins)
+	}
+	if err := s.SetPins("two", []string{"x"}); err != nil {
+		t.Error(err)
+	}
+	if pins, err := s.Pins(); err != nil || len(pins) != 1 || !pins["x"] {
+		t.Errorf("pinned %v: %v", pins, err)
+	}
+	if last := s.LastArrival(); !last.IsZero() {
+		t.Errorf("a day later, the last came %v", last)
+	}
+	if _, err := s.Missing(set(t, photos)); err != nil || !s.LastArrival().Equal(now) {
+		t.Errorf("a transfer isn't noted any more: %v, %v", s.LastArrival(), err)
+	}
+
+	loop(t, s.pinned()) // and no coordinator is left to say more
+	_, _ = s.Pins()
+	now = now.Add(pinsLast + time.Minute)
+	if pins, err := s.Pins(); err != nil || len(pins) != 0 {
+		t.Errorf("a week later: pinned %v, %v", pins, err)
+	}
+}
 
 // brokenDisk makes reading the file at path fail with err as often as times
 // says, after its first byte.
@@ -236,4 +490,60 @@ func TestFileThatWentMeanwhile(t *testing.T) {
 		return io.NopCloser(strings.NewReader(string(b))), err
 	}
 	verifyFinds(t, s, photos, 1)
+}
+
+// Asking keeps the leftovers only when something is to come: whoever finds
+// all of a set here, however often, must not.
+func TestEnteringASetAgainKeepsNoLeftovers(t *testing.T) {
+	s := Open(t.TempDir())
+	now := time.Now().Truncate(time.Second)
+	s.now = func() time.Time { return now }
+	store(t, s, "d", photos)
+	came := s.LastArrival()
+	now = now.Add(2 * time.Hour)
+	if want, err := s.Commit(set(t, photos), "d"); err != nil || len(want) != 0 {
+		t.Fatalf("commit wants %v: %v", want, err)
+	}
+	verifyFinds(t, s, photos, 0)
+	if _, err := s.Lacks(set(t, map[string]string{"a": "new"})); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.LastArrival(); !got.Equal(came) {
+		t.Errorf("nothing came or will, but the last arrival is %v, not %v", got, came)
+	}
+	if want, err := s.Commit(set(t, map[string]string{"a": "new"}), "d"); err != nil || len(want) != 1 {
+		t.Fatalf("commit wants %v: %v", want, err)
+	}
+	if got := s.LastArrival(); !got.Equal(now) {
+		t.Errorf("a file is still to come, but the last arrival is %v", got)
+	}
+}
+
+func TestLeftoversLeaveOutWhatIsToStay(t *testing.T) {
+	s := Open(t.TempDir())
+	files := map[string]string{"a": "one", "b": "two", "c": "three"}
+	store(t, s, "d", files)
+	if _, err := s.Put(pack(t, "orphan", "kept")); err != nil {
+		t.Fatal(err)
+	}
+	spoil(t, s.blob(sha("one")))
+	verifyFinds(t, s, files, 1) // the set went, and keeps "two" and "three" for a while
+	write(t, s.dir, map[string]string{"incoming/" + sha("half") + ".part": "ha", "incoming/" + sha("other") + ".part": "oth"})
+	keep := map[string]bool{sha("kept"): true, sha("two"): true, sha("half"): true}
+	left, err := s.Leftovers(keep)
+	var n int64
+	for _, l := range left {
+		n += l.Bytes
+	}
+	if want := int64(len("orphan") + len("three") + len("oth")); err != nil || n != want {
+		t.Errorf("%d bytes are left over, want %d: %+v, %v", n, want, left, err)
+	}
+	if freed, err := s.RemoveLeftovers(leftovers(t, s), time.Now(), map[string]bool{sha("kept"): true, sha("two"): true}); err != nil || freed == 0 {
+		t.Errorf("%d bytes went: %v", freed, err)
+	}
+	want := []string{sha("kept"), sha("two")}
+	slices.Sort(want)
+	if got := blobs(t, s); !slices.Equal(got, want) {
+		t.Errorf("stored %q, want %q", got, want)
+	}
 }

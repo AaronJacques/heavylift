@@ -384,7 +384,7 @@ func TestTidyDataLeftovers(t *testing.T) {
 	left := func(after time.Duration) (n int) {
 		e := &tidyEnv{now: time.Now().Add(after), root: root, jobs: t.TempDir(), cacheDisk: disk}
 		runTidy(context.Background(), e.steps(), io.Discard)
-		left, err := dataStore(root).Leftovers()
+		left, err := dataStore(root).Leftovers(nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -579,7 +579,7 @@ func TestTidyKeepsWhatAnOngoingTransferSent(t *testing.T) {
 			t.Errorf("it counts these as space it can free: %+v", items)
 		}
 		runTidy(context.Background(), e.steps(), io.Discard)
-		all, err := dataStore(root).Leftovers()
+		all, err := dataStore(root).Leftovers(nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -594,5 +594,143 @@ func TestTidyKeepsWhatAnOngoingTransferSent(t *testing.T) {
 	}
 	if n := left(3*time.Hour, 61*time.Minute); n != 0 {
 		t.Errorf("nothing came for an hour, and %d of 3 files are left on a full disk", n)
+	}
+}
+
+// Lists of data sets that are damaged or can't be read must not keep a full
+// disk full for good.
+func TestTidyDataGetsPastDamagedLists(t *testing.T) {
+	stored := func(root string) int {
+		files, _ := filepath.Glob(filepath.Join(root, "data", "blobs", "*", "*"))
+		return len(files)
+	}
+	tidy := func(root string, disk *tidyDisk) string {
+		e := &tidyEnv{now: time.Now().Add(3 * time.Hour), root: root, jobs: t.TempDir(), cacheDisk: disk}
+		var out bytes.Buffer
+		runTidy(context.Background(), e.steps(), &out)
+		return out.String()
+	}
+	begin := func(t *testing.T) (root string, disk *tidyDisk, lists []string) {
+		root, disk = dataWorker(t, 50*gb, 100*gb)
+		for i, c := range []string{"one", "two", "three"} {
+			id := sendData(t, "data/"+c, map[string]string{"a": c, "s": "shared"})
+			unused(t, root, id, time.Duration(3-i)*24*time.Hour)
+			lists = append(lists, filepath.Join(root, "data", "sets", id))
+		}
+		disk.free = 1 * gb
+		return root, disk, lists
+	}
+	t.Run("two damaged", func(t *testing.T) {
+		root, disk, lists := begin(t)
+		for _, list := range lists[1:] {
+			if err := os.WriteFile(list, []byte("takt-data 1"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		log := tidy(root, disk)
+		if log += tidy(root, disk); stored(root) != 0 || len(heldData(root)) != 0 {
+			t.Errorf("%d files and %d sets are left: %s", stored(root), len(heldData(root)), log)
+		}
+	})
+	t.Run("one that can't be read", func(t *testing.T) {
+		root, disk, lists := begin(t)
+		if err := errors.Join(os.Remove(lists[1]), os.Mkdir(lists[1], 0o755)); err != nil { // which reads as no file
+			t.Fatal(err)
+		}
+		if log := tidy(root, disk); stored(root) != 4 || !strings.Contains(log, "no file goes") {
+			t.Errorf("at first, %d of 4 files are left, and the log says %q", stored(root), log)
+		}
+		if held := dataHoldings(); len(held) != 2 {
+			t.Errorf("the coordinator hears of a set no job can use: %+v", held)
+		}
+		since := time.Now().Add(-25 * time.Hour)
+		if err := os.Chtimes(lists[1]+".unread", since, since); err != nil {
+			t.Fatal(err)
+		}
+		log := tidy(root, disk)
+		if log += tidy(root, disk); stored(root) != 0 || len(heldData(root)) != 0 {
+			t.Errorf("a day later, %d files and %d sets are left: %s", stored(root), len(heldData(root)), log)
+		}
+	})
+}
+
+// A transfer that is refused, or has nothing to send, must not keep what
+// would make room for it, however often it is tried.
+func TestRefusedTransferKeepsNoLeftovers(t *testing.T) {
+	root, _ := dataWorker(t, 50*gb, 100*gb)
+	if _, _, err := call[dataset.PutResult](t, dataPack(t, "orphan", "wanted"), "data-put", "host"); err != nil {
+		t.Fatal(err)
+	}
+	arrived := filepath.Join(root, "data", "arrived")
+	quiet := func(d time.Duration) time.Time {
+		t.Helper()
+		at := time.Now().Add(-d).Truncate(time.Second)
+		if err := os.Chtimes(arrived, at, at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	lastArrival := func() time.Time { return dataStore(root).LastArrival() }
+	ask := func(name string, m dataset.Manifest) error {
+		_, _, err := call[any](t, bytes.NewReader(m.Encode()), name, "host", "data/images")
+		return err
+	}
+	big, err := dataset.NewManifest([]dataset.File{{Path: "a.bin", Size: int64(60 * gb), SHA256: strings.Repeat("a", 64)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := quiet(50 * time.Minute)
+	if err := ask("data-missing", big); err == nil {
+		t.Fatal("60 GB fit on 50")
+	}
+	if got := lastArrival(); !got.Equal(at) {
+		t.Errorf("a refused transfer counts as one that goes on: %v, not %v", got, at)
+	}
+	here := dataSet(t, map[string]string{"a": "wanted"})
+	for _, name := range []string{"data-missing", "data-commit", "data-missing", "data-commit"} {
+		if err := ask(name, here); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := lastArrival(); !got.Equal(at) {
+		t.Errorf("a set that is here counts as one that comes: %v, not %v", got, at)
+	}
+	if err := ask("data-missing", dataSet(t, map[string]string{"a": "new"})); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastArrival(); time.Since(got) > time.Minute {
+		t.Errorf("one that is to come doesn't count: %v", got)
+	}
+}
+
+// What old transfers left makes room for a new one, but for files the new
+// one names.
+func TestLeftoversMakeRoom(t *testing.T) {
+	root, disk := dataWorker(t, 50*gb, 100*gb)
+	if _, _, err := call[dataset.PutResult](t, dataPack(t, "orphan"), "data-put", "host"); err != nil {
+		t.Fatal(err)
+	}
+	sendData(t, "data/old", map[string]string{"a": "old"})
+	store := dataStore(root)
+	disk.free = 5*gb + 10 // the leftover has 6 bytes, the set nobody uses 3
+	now := time.Now().Add(2 * time.Hour)
+	stored := func() int {
+		files, _ := filepath.Glob(filepath.Join(root, "data", "blobs", "*", "*"))
+		return len(files)
+	}
+	room := func(files map[string]string, need uint64) error {
+		return makeDataRoom(store, dataSet(t, files), "data/images", need, now)
+	}
+	if err := makeDataRoom(store, dataSet(t, map[string]string{"a": "new"}), "data/images", 16, time.Now()); err == nil || stored() != 2 {
+		t.Errorf("its transfer may go on, but %d files are left: %v", stored(), err)
+	}
+	if err := room(map[string]string{"a": "new"}, 20); err == nil || stored() != 2 {
+		t.Errorf("it went although that made too little room: %v", err)
+	}
+	if err := room(map[string]string{"a": "orphan"}, 16); err == nil || stored() != 2 {
+		t.Errorf("a file the new set names counts as room for it: %v", err)
+	}
+	if err := room(map[string]string{"a": "new"}, 16); err != nil || stored() != 1 || len(heldData(root)) != 1 {
+		t.Errorf("what an old transfer left could make room, but %d files are left, or the set nobody uses went for nothing: %v", stored(), err)
 	}
 }

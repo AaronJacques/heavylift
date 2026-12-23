@@ -37,6 +37,7 @@ import (
 //	used/<id>          what a listing says of the set; its time is the set's last use
 //	pins.json          the sets of waiting jobs, as coordinators said
 //	pins.lock          held to change it: several coordinators may at once
+//	*.unread           the list beside it can't be read, since this file's time
 //	lock               held shared to enter a set, exclusively to remove files
 //
 // A file gets its place only once its content was checked and is on the
@@ -89,6 +90,11 @@ const (
 	// syncWorkers write small files through to the disk at once, which is
 	// most of the time they take.
 	syncWorkers = 8
+	// doubtLasts is how long a list that can't be read, or is damaged, keeps
+	// files it may name. A disk may fail to read for a moment, and sending a
+	// large set again takes hours, but a list still so after a day stays so,
+	// and the disk would only ever fill up.
+	doubtLasts = 24 * time.Hour
 )
 
 func (s *Store) blob(sha string) string     { return filepath.Join(s.dir, "blobs", sha[:2], sha) }
@@ -101,6 +107,31 @@ func (s *Store) pinned() string             { return filepath.Join(s.dir, "pins.
 func (s *Store) arrived() string            { return filepath.Join(s.dir, "arrived") }
 func (s *Store) lock() string               { return filepath.Join(s.dir, "lock") }
 
+// doubted notes that the list at path can't be read or is damaged, and says
+// until when that is in doubt: from then on, what it named is forgotten. On a
+// disk that can't even take the note, the doubt stays.
+func (s *Store) doubted(path string) (until time.Time) {
+	note, now := path+unread, s.now()
+	info, err := os.Lstat(note)
+	if err == nil {
+		return info.ModTime().Add(doubtLasts)
+	}
+	if f, err := os.OpenFile(note, os.O_WRONLY|os.O_CREATE, 0o600); err == nil {
+		_ = f.Close()
+		_ = os.Chtimes(note, now, now)
+	}
+	return now.Add(doubtLasts)
+}
+
+// inDoubt is doubted, asked whether that is still so.
+func (s *Store) inDoubt(path string) bool { return s.now().Before(s.doubted(path)) }
+
+// certain ends the doubt about the list at path, which was read or written.
+func (s *Store) certain(path string) { _ = removeFile(path + unread) }
+
+// unread ends the name of the note that a list can't be read.
+const unread = ".unread"
+
 // --- Taking files in --------------------------------------------------------
 
 // Wanted is a file the store lacks, and how much of it came already.
@@ -109,11 +140,16 @@ type Wanted struct {
 	Size, Have int64
 }
 
-// Missing lists the files of m the store lacks, each once. Empty ones are
-// never missing. Whoever asks is about to send them, and counts on the
-// others: no leftovers go for a while.
+// Missing is Lacks for whoever is about to send these files, and counts on
+// the others: no leftovers go for a while.
 func (s *Store) Missing(m Manifest) ([]Wanted, error) {
 	s.noteArrival()
+	return s.Lacks(m)
+}
+
+// Lacks lists the files of m the store doesn't have, each once. Empty ones
+// are never missing.
+func (s *Store) Lacks(m Manifest) ([]Wanted, error) {
 	var out []Wanted
 	seen := map[string]bool{}
 	for _, f := range m.Files {
@@ -154,11 +190,17 @@ func (s *Store) LastArrival() time.Time {
 	info, err := os.Stat(s.arrived())
 	switch {
 	case err == nil:
+		s.certain(s.arrived())
 		return info.ModTime()
 	case errors.Is(err, fs.ErrNotExist):
 		return time.Time{}
+	case s.inDoubt(s.arrived()):
+		return s.now()
 	}
-	return s.now() // it can't be told
+	if removeFile(s.arrived()) == nil { // the next transfer makes it anew
+		s.certain(s.arrived())
+	}
+	return time.Time{}
 }
 
 // arriving notes now and then that a pack still comes in, which may take
@@ -478,8 +520,11 @@ func (s *Store) Commit(m Manifest, label string) ([]Wanted, error) {
 		return nil, err
 	}
 	defer unlock()
-	if want, err := s.Missing(m); err != nil || len(want) > 0 {
-		return want, err
+	if want, err := s.Lacks(m); err != nil {
+		return nil, err
+	} else if len(want) > 0 {
+		s.noteArrival() // they are about to come; nothing goes before unlock
+		return want, nil
 	}
 	id := m.ID()
 	// Its use first: a set just entered must not look long unused.
@@ -487,9 +532,19 @@ func (s *Store) Commit(m Manifest, label string) ([]Wanted, error) {
 		return nil, err
 	}
 	if _, err := s.load(id); err == nil {
+		s.certain(s.set(id))
 		return nil, nil // as it is: a use that began sees by it that the set stayed (settle)
 	}
-	return nil, replaceFile(s.set(id), m.Encode())
+	return nil, s.enter(id, m)
+}
+
+// enter writes the entry of the set id, in place of whatever is there.
+func (s *Store) enter(id string, m Manifest) error {
+	err := replaceFile(s.set(id), m.Encode())
+	if err == nil {
+		s.certain(s.set(id))
+	}
+	return err
 }
 
 // --- Sets -------------------------------------------------------------------
@@ -498,7 +553,7 @@ func (s *Store) Commit(m Manifest, label string) ([]Wanted, error) {
 type Set struct {
 	ID       string
 	Label    string
-	Files    int // 0 when its entry is damaged: nobody can use it, but it is there to remove
+	Files    int // 0 when its entry is damaged or can't be read: nobody can use it, but it is there to remove
 	Bytes    int64
 	LastUsed time.Time
 }
@@ -514,6 +569,7 @@ func (s *Store) describe(id string, m Manifest, label string) error {
 	if err := replaceFile(s.used(id), raw); err != nil {
 		return err
 	}
+	s.certain(s.used(id))
 	now := s.now()
 	return os.Chtimes(s.used(id), now, now)
 }
@@ -537,29 +593,37 @@ func (s *Store) ids() (here, gone []string, err error) {
 	return here, gone, nil
 }
 
-// Sets lists the sets the store has whole. One that can't be read right now
-// is left out: whoever removes sets must not take it for one long unused.
+// Sets lists the sets the store has whole. One whose last use can't be read
+// is left out while that is in doubt: whoever removes sets must not take it
+// for one long unused. After that it counts as used just now.
 func (s *Store) Sets() []Set {
 	ids, _, _ := s.ids()
 	var out []Set
 	for _, id := range ids {
 		var d description
 		raw, err := os.ReadFile(s.used(id))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && s.inDoubt(s.used(id)) {
 			continue
 		}
-		if err != nil || json.Unmarshal(raw, &d) != nil || d.Files == 0 {
+		known := err == nil && json.Unmarshal(raw, &d) == nil && d.Files > 0
+		if _, err := os.Lstat(s.set(id) + unread); !known || !errors.Is(err, fs.ErrNotExist) {
 			m, err := s.load(id)
-			if errors.Is(err, errEntry) {
-				d = description{Label: d.Label}
-			} else if err != nil || s.describe(id, m, "") != nil {
+			switch {
+			case errors.Is(err, ErrNoSet):
 				continue
-			} else {
+			case err != nil:
+				s.doubted(s.set(id))
+				d = description{Label: d.Label}
+			case known:
+				s.certain(s.set(id))
+			case s.describe(id, m, "") != nil:
+				continue
+			default:
 				d = description{Files: len(m.Files), Bytes: m.Bytes()}
 			}
 		}
 		info, err := os.Stat(s.used(id))
-		if errors.Is(err, fs.ErrNotExist) {
+		if err != nil {
 			info, err = os.Stat(s.set(id))
 		}
 		if err != nil {
@@ -626,8 +690,14 @@ func (s *Store) Use(id string) (*InUse, error) {
 		}
 		unlock()
 	}
-	if errors.Is(err, errEntry) {
+	switch {
+	case errors.Is(err, errEntry):
 		err = s.discard(id)
+	case !errors.Is(err, ErrNoSet):
+		// Nor does this machine say any more that it has the set (Sets), so
+		// it is asked for again, and entered anew.
+		s.doubted(s.set(id))
+		err = fmt.Errorf("%w: %w", ErrNoSet, err)
 	}
 	return nil, err
 }
@@ -687,7 +757,7 @@ func (s *Store) Verify(ctx context.Context, m Manifest) (VerifyResult, error) {
 		}
 		res.Damaged = damaged.Files
 	}
-	if _, err := s.load(m.ID()); errors.Is(err, errEntry) {
+	if _, err := s.load(m.ID()); err != nil && !errors.Is(err, ErrNoSet) {
 		if err := s.reenter(m); err != nil {
 			return res, err
 		}
@@ -724,10 +794,10 @@ func (s *Store) reenter(m Manifest) error {
 		return err
 	}
 	defer unlock()
-	if want, err := s.Missing(m); err != nil || len(want) > 0 {
+	if want, err := s.Lacks(m); err != nil || len(want) > 0 {
 		return err
 	}
-	return replaceFile(s.set(m.ID()), m.Encode())
+	return s.enter(m.ID(), m)
 }
 
 // drop removes damaged files and the sets that name them, and returns the
@@ -866,21 +936,29 @@ func (s *Store) Remove(id string, before time.Time, keep map[string]bool) (int64
 	defer unlock()
 	if info, err := os.Stat(s.used(id)); err == nil && info.ModTime().After(before) {
 		return 0, ErrInUse
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) && s.inDoubt(s.used(id)) {
 		return 0, err
 	}
 	m, err := s.load(id)
-	if err != nil && !errors.Is(err, ErrNoSet) && !errors.Is(err, errEntry) {
-		return 0, err
-	} // without its manifest, its files are leftovers
-	named, _, err := s.named(id)
+	if err != nil {
+		if !errors.Is(err, ErrNoSet) && !errors.Is(err, errEntry) && s.inDoubt(s.set(id)) {
+			return 0, err
+		}
+		// Only the list goes: without it the files are leftovers, and what
+		// other sets need makes no difference.
+		if err := removeFile(s.set(id)); err != nil {
+			return 0, err
+		}
+		return 0, s.removeRest(id, release)
+	}
+	named, _, err := s.named(id, keep)
 	if err != nil {
 		return 0, err
 	}
 	if err := removeFile(s.set(id)); err != nil {
 		return 0, err
 	}
-	freed, err := s.removeUnnamed(m, named, keep)
+	freed, err := s.removeUnnamed(m, named)
 	if err != nil {
 		return freed, err
 	}
@@ -895,10 +973,10 @@ func (s *Store) stored(f File) int64 {
 	return f.Size
 }
 
-// removeUnnamed removes the files of m that are neither named nor in keep.
-func (s *Store) removeUnnamed(m Manifest, named, keep map[string]bool) (freed int64, err error) {
+// removeUnnamed removes the files of m that aren't named.
+func (s *Store) removeUnnamed(m Manifest, named map[string]bool) (freed int64, err error) {
 	for _, f := range m.Files {
-		if f.Size == 0 || named[f.SHA256] || keep[f.SHA256] {
+		if f.Size == 0 || named[f.SHA256] {
 			continue
 		}
 		named[f.SHA256] = true // once
@@ -918,25 +996,34 @@ func (s *Store) removeRest(id string, release func()) error {
 		removeFile(s.used(id)), removeFile(s.recheck(id))); err != nil {
 		return err
 	}
+	for _, list := range []string{s.set(id), s.recheck(id), s.used(id)} {
+		s.certain(list)
+	}
 	filelock.Remove(s.set(id)+".lock", release)
 	return nil
 }
 
-// named are the files the sets name, but for the set but, those included
-// that went for a damaged file (retire): gone has these by their ID, with
-// the bytes no other set names. An error means that it can't be told what
-// some set names, and then no file may go: sending a large set again takes
-// hours. The caller holds the store's lock, or asks again once it does.
-func (s *Store) named(but string) (names map[string]bool, gone map[string]int64, err error) {
+// named are the files the sets name, but for the set but, and those in keep.
+// The sets that went for a damaged file (retire) count: gone has these by
+// their ID, with the bytes no other set names. An error means that it can't
+// be told what some set names, and then no file may go: sending a large set
+// again takes hours. That lasts no longer than doubtLasts: then the set
+// names nothing. The caller holds the store's lock, or asks again once it
+// does.
+func (s *Store) named(but string, keep map[string]bool) (names map[string]bool, gone map[string]int64, err error) {
 	here, went, err := s.ids()
 	if err != nil {
 		return nil, nil, err
 	}
 	names, gone = map[string]bool{}, map[string]int64{}
+	maps.Copy(names, keep)
 	add := func(file, id string) (own []File, err error) {
 		m, err := readEntry(file, id)
-		if err != nil && !errors.Is(err, ErrNoSet) {
-			return nil, fmt.Errorf("can't tell what the data set %s needs: %w", id[:12], err)
+		if err == nil {
+			s.certain(file)
+		} else if !errors.Is(err, ErrNoSet) && s.inDoubt(file) {
+			return nil, fmt.Errorf("can't tell what the data set %s needs, so until %s no file goes: %w",
+				id[:12], s.doubted(file).Local().Format("Jan 2 15:04"), err)
 		}
 		for _, f := range m.Files {
 			if !names[f.SHA256] {
@@ -992,11 +1079,11 @@ type Leftover struct {
 	set     string // the ID of the set it is left of
 }
 
-// Leftovers lists what no set needs. With an error it leaves out the stored
-// files: it can't be told which of them some set names.
-func (s *Store) Leftovers() ([]Leftover, error) {
+// Leftovers lists what no set needs, but for files in keep. With an error it
+// leaves out the stored files: it can't be told which of them some set names.
+func (s *Store) Leftovers(keep map[string]bool) ([]Leftover, error) {
 	var out []Leftover
-	named, gone, doubt := s.named("")
+	named, gone, doubt := s.named("", keep)
 	if doubt == nil {
 		_ = filepath.WalkDir(filepath.Join(s.dir, "blobs"), func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || named[d.Name()] {
@@ -1010,6 +1097,9 @@ func (s *Store) Leftovers() ([]Leftover, error) {
 	}
 	entries, _ := os.ReadDir(filepath.Join(s.dir, "incoming"))
 	for _, e := range entries {
+		if sha, _, _ := strings.Cut(e.Name(), "."); keep[sha] {
+			continue
+		}
 		if part, ok := strings.CutSuffix(e.Name(), ".lock"); ok {
 			if _, err := os.Stat(s.incoming(part) + ".part"); err == nil {
 				continue // it goes with the part
@@ -1058,16 +1148,16 @@ func changed(info fs.FileInfo) time.Time {
 	return time.Unix(0, max(info.ModTime().UnixNano(), stampOf(info).ctime))
 }
 
-// RemoveLeftovers removes those of left that are still no set's, unless a
-// transfer that may need them did something since before, and says how many
-// bytes went.
-func (s *Store) RemoveLeftovers(left []Leftover, before time.Time) (int64, error) {
+// RemoveLeftovers removes those of left that are still no set's, but for
+// files in keep, unless a transfer that may need them did something since
+// before, and says how many bytes went.
+func (s *Store) RemoveLeftovers(left []Leftover, before time.Time, keep map[string]bool) (int64, error) {
 	unlock, err := filelock.Lock(s.lock())
 	if err != nil {
 		return 0, err
 	}
 	defer unlock()
-	named, _, doubt := s.named("")
+	named, _, doubt := s.named("", keep)
 	var freed int64
 	var failed error
 	for _, l := range left {
@@ -1089,8 +1179,8 @@ func (s *Store) RemoveLeftovers(left []Leftover, before time.Time) (int64, error
 			bytes, err = 0, s.removeRest(l.set, release)
 			release()
 			if err == nil && !errors.Is(unread, ErrNoSet) {
-				if named, _, doubt = s.named(""); doubt == nil {
-					bytes, err = s.removeUnnamed(m, named, nil)
+				if named, _, doubt = s.named("", keep); doubt == nil {
+					bytes, err = s.removeUnnamed(m, named)
 				}
 			}
 		case l.Part:
@@ -1171,8 +1261,10 @@ func (s *Store) readPins() (map[string]pins, error) {
 		return map[string]pins{}, nil
 	}
 	if err != nil {
+		s.doubted(s.pinned())
 		return nil, err
 	}
+	s.certain(s.pinned())
 	all := map[string]pins{}
 	if json.Unmarshal(raw, &all) != nil {
 		return map[string]pins{}, errPins
@@ -1197,7 +1289,10 @@ func (s *Store) SetPins(owner string, sets []string) error {
 	defer unlock()
 	all, err := s.readPins()
 	if err != nil && !errors.Is(err, errPins) {
-		return err
+		if s.inDoubt(s.pinned()) {
+			return err
+		}
+		all = map[string]pins{} // every coordinator says its own again
 	}
 	maps.DeleteFunc(all, func(_ string, p pins) bool { return s.now().Sub(p.At) > pinsLast })
 	if all[owner] = (pins{At: s.now(), Sets: sets}); len(sets) == 0 {
@@ -1207,20 +1302,28 @@ func (s *Store) SetPins(owner string, sets []string) error {
 	if err != nil {
 		return err
 	}
-	return replaceFile(s.pinned(), raw)
+	if err := replaceFile(s.pinned(), raw); err != nil {
+		return err
+	}
+	s.certain(s.pinned())
+	return nil
 }
 
 // Pins are the sets coordinators keep for their jobs. With an error it can't
 // be told, and none may go.
 func (s *Store) Pins() (map[string]bool, error) {
 	all, err := s.readPins()
-	if errors.Is(err, errPins) {
+	if err != nil {
 		// Whatever it said is over once it is this old.
-		if info, err := os.Stat(s.pinned()); err == nil && s.now().Sub(info.ModTime()) > pinsLast {
+		since := s.now()
+		if !errors.Is(err, errPins) {
+			since = s.doubted(s.pinned()).Add(-doubtLasts)
+		} else if info, err := os.Stat(s.pinned()); err == nil {
+			since = info.ModTime()
+		}
+		if s.now().Sub(since) > pinsLast {
 			return map[string]bool{}, nil
 		}
-	}
-	if err != nil {
 		return nil, err
 	}
 	out := map[string]bool{}
