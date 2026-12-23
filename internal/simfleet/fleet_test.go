@@ -43,13 +43,15 @@ type run struct {
 	ended chan error
 }
 
-// submit starts takt run on machine for a container job that counts under
-// name and beats that often.
-func submit(t testing.TB, f *Fleet, machine, name string, beats int) *run {
+// submit starts takt run on machine, with flags, for a container job that
+// counts under name and beats that often.
+func submit(t testing.TB, f *Fleet, machine, name string, beats int, flags ...string) *run {
 	t.Helper()
 	dir, err := f.Project(machine, name)
 	must(t, err)
-	r := &run{Cmd: f.CLI(machine, "run", "--name", name, "--", "sh", "count.sh", f.CountFile(name), strconv.Itoa(beats)), ended: make(chan error, 1)}
+	args := append([]string{"run", "--name", name}, flags...)
+	args = append(args, "--", "sh", "count.sh", f.CountFile(name), strconv.Itoa(beats))
+	r := &run{Cmd: f.CLI(machine, args...), ended: make(chan error, 1)}
 	r.Dir, r.Stdout, r.Stderr = dir, &r.out, &r.out
 	must(t, r.Start())
 	go func() { r.ended <- r.Wait() }()
@@ -103,6 +105,14 @@ func TestFleet(t *testing.T) {
 			t.Fatalf("a job tidied a PC with 60%% of its disk free:\n%s", got)
 		}
 	})
+	t.Run("GPUContainerJobRunsOnThePC", func(t *testing.T) {
+		r := submit(t, f, "laptop", "cuda", 2, "--feature", "cuda")
+		ranOnce(t, f, r, "cuda", 2)
+		if !strings.Contains(r.out.String(), "in Linux VM on win-pc") {
+			t.Fatalf("it didn't run in the PC's Linux VM:\n%s", &r.out)
+		}
+	})
+
 	t.Run("ProbeValuesReachStatus", func(t *testing.T) {
 		must(t, f.Set("win-pc", func(m *Machine) {
 			g := &m.Probe.GPUs[0]

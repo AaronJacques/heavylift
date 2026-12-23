@@ -24,15 +24,16 @@ type Machine struct {
 }
 
 // WinPC is a Windows PC with an NVIDIA card and Docker in its Linux VM,
-// which sleeps and wakes by Wake-on-LAN. The figures follow what a Windows
-// worker reports (worker/os_windows.go, worker/gpu.go); no real PC was read.
+// whose containers have proven to compute with CUDA (worker/wslgpu.go). It
+// sleeps and wakes by Wake-on-LAN. The figures follow what a Windows worker
+// reports (worker/os_windows.go, worker/gpu.go); no real PC was read.
 func WinPC() Machine {
 	return Machine{Name: "win-pc", LinuxVM: true, Probe: model.Machine{
 		Hostname: "win-pc", OS: "windows", Arch: "amd64", Cores: 16, CPUUsePct: 3,
 		MemTotalMB: 32 << 10, MemAvailMB: 26 << 10,
 		FreeDiskGB: 600, WorkDisk: disk(600, 1000),
 		Features: []string{"windows", "amd64", "git", "linux-vm", "linux", "docker", "cuda", "nvenc", "vulkan", "opengl"},
-		Docker:   &model.DockerEngine{Platform: "linux/amd64", CPUs: 16, MemMB: 24 << 10, GPU: true, Compose: true},
+		Docker:   &model.DockerEngine{Platform: "linux/amd64", CPUs: 16, MemMB: 24 << 10, GPU: true, GPUCaps: []string{"cuda"}, Compose: true},
 		GPUs: []model.GPU{{Vendor: "nvidia", Model: "NVIDIA GeForce RTX 2080 Ti", Driver: "nvidia", MemMB: 11264, MemUsedMB: 600,
 			UtilPct: 2, UtilKnown: true, TempC: 41, PowerW: 20, FanPct: 30, Caps: []string{"cuda", "nvenc", "vulkan", "opengl"}}},
 		GPUMemMeasured: true,
