@@ -104,7 +104,8 @@ func (u *InUse) makeTree(ctx context.Context, dir string) error {
 	if err := removeTree(tmp); err != nil {
 		return err
 	}
-	if err := u.makeDirs(tmp); err != nil {
+	if err := u.makeDirs(tmp, true); err != nil {
+		_ = removeTree(tmp)
 		return err
 	}
 	if err := u.placeAll(ctx, u.Manifest.Files, tmp); err != nil {
@@ -114,7 +115,10 @@ func (u *InUse) makeTree(ctx context.Context, dir string) error {
 	return os.Rename(tmp, dir)
 }
 
-func (u *InUse) makeDirs(dir string) error {
+// makeDirs makes the set's folders at dir. In a fresh one, a folder that is
+// there already is another of the set's, whose name this disk can't tell
+// from it: they would become one.
+func (u *InUse) makeDirs(dir string, fresh bool) error {
 	if runtime.GOOS == "windows" {
 		if err := u.Manifest.CheckWindowsNames(""); err != nil {
 			return err
@@ -123,11 +127,26 @@ func (u *InUse) makeDirs(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	last := "."
+	made, last := map[string]bool{}, "."
 	for _, f := range u.Manifest.Files {
-		if d := path.Dir(f.Path); d != last {
-			last = d
-			if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(d)), 0o755); err != nil {
+		d := path.Dir(f.Path)
+		if d == last {
+			continue
+		}
+		last = d
+		for i := range len(d) + 1 {
+			if i < len(d) && d[i] != '/' || made[d[:i]] || d == "." {
+				continue
+			}
+			made[d[:i]] = true
+			err := os.Mkdir(filepath.Join(dir, filepath.FromSlash(d[:i])), 0o755)
+			if errors.Is(err, fs.ErrExist) {
+				if !fresh {
+					continue
+				}
+				err = nameTaken(d[:i])
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -170,7 +189,7 @@ func (s *Store) place(f File, dst string) (ok bool, err error) {
 				return true, nil
 			}
 			if errors.Is(err, fs.ErrExist) {
-				return false, nameTaken(f)
+				return false, nameTaken(f.Path)
 			}
 		}
 	}
@@ -179,8 +198,8 @@ func (s *Store) place(f File, dst string) (ok bool, err error) {
 
 // nameTaken: the paths of a set differ, but not every file system tells
 // a.jpg from A.jpg.
-func nameTaken(f File) error {
-	return fmt.Errorf("%s can't be made here: this disk takes its name for that of another file in the data set", f.Path)
+func nameTaken(p string) error {
+	return fmt.Errorf("%s can't be made here: this disk takes its name for that of another file or folder in the data set", p)
 }
 
 // copyFile writes a stored file to dst, and says whether what it read is
@@ -188,7 +207,7 @@ func nameTaken(f File) error {
 func (s *Store) copyFile(f File, dst string, mode fs.FileMode) (bool, error) {
 	w, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, fs.ErrExist) {
-		return false, nameTaken(f)
+		return false, nameTaken(f.Path)
 	}
 	if err != nil {
 		return false, err
@@ -278,7 +297,7 @@ func (u *InUse) mend(ctx context.Context, dir string, look func(string, File) (b
 	if len(broken) == 0 {
 		return nil
 	}
-	if err := u.makeDirs(dir); err != nil {
+	if err := u.makeDirs(dir, false); err != nil {
 		return err
 	}
 	for _, f := range broken {
@@ -316,7 +335,7 @@ func (u *InUse) Copy(ctx context.Context, dst string) (verified bool, err error)
 			_ = removeTree(dst)
 		}
 	}()
-	if err := u.makeDirs(dst); err != nil {
+	if err := u.makeDirs(dst, true); err != nil {
 		return false, err
 	}
 	var mu sync.Mutex
@@ -330,7 +349,7 @@ func (u *InUse) Copy(ctx context.Context, dst string) (verified bool, err error)
 				_ = os.Chmod(to, 0o644) // the mode of the stored file came along
 				return finish(to, 0o644)
 			case errors.Is(err, fs.ErrExist):
-				return nameTaken(f)
+				return nameTaken(f.Path)
 			}
 		}
 		ok, err := s.copyFile(f, to, 0o644)

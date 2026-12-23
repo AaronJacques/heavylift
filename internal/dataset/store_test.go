@@ -430,7 +430,18 @@ func TestNamesThisDiskCannotTellApart(t *testing.T) {
 	write(t, probe, map[string]string{"a": "x"})
 	_, err := os.Stat(filepath.Join(probe, "A"))
 	folds := err == nil
-	files := map[string]string{"a.jpg": "one", "A.jpg": "two"}
+	t.Run("files", func(t *testing.T) {
+		cannotTellApart(t, folds, map[string]string{"a.jpg": "one", "A.jpg": "two"}, ".jpg can't")
+	})
+	t.Run("folders", func(t *testing.T) {
+		cannotTellApart(t, folds, map[string]string{"Dir/a": "one", "dir/b": "two"}, "dir can't be made here")
+	})
+	t.Run("folders in folders", func(t *testing.T) {
+		cannotTellApart(t, folds, map[string]string{"x/Dir/y/a": "one", "x/dir/z/b": "two"}, "x/dir can't be made here")
+	})
+}
+
+func cannotTellApart(t *testing.T, folds bool, files map[string]string, says string) {
 	s := Open(t.TempDir())
 	u := use(t, s, store(t, s, "d", files))
 	tree, treeErr := u.Tree()
@@ -442,8 +453,8 @@ func TestNamesThisDiskCannotTellApart(t *testing.T) {
 		}
 		return
 	}
-	refused(t, "a tree", treeErr, ".jpg can't")
-	refused(t, "a copy", copyErr, ".jpg can't")
+	refused(t, "a tree", treeErr, says)
+	refused(t, "a copy", copyErr, says)
 	if _, err := os.Stat(dst); !errors.Is(err, fs.ErrNotExist) {
 		t.Error("half a copy was left")
 	}
