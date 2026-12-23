@@ -701,11 +701,23 @@ func (c *Coordinator) CheckAgain(name string) (model.MachineStatus, error) {
 	return model.MachineStatus{}, fmt.Errorf("no machine named %q", name)
 }
 
-// Submit registers a job, handling in-flight dedupe.
+// Submit registers a job, handling in-flight dedupe. A submit sent again
+// under its own id returns the job it made the first time (submitid.go).
 func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
+	j.SubmitHash = "" // the coordinator's own, never the request's
 	if j.ID == "" {
 		j.ID = newJobID()
+	} else {
+		if !jobIDPattern.MatchString(j.ID) {
+			return j, &statusError{http.StatusBadRequest, fmt.Sprintf("bad job id %q: leave it out, or give one like %s", j.ID, newJobID())}
+		}
+		j.SubmitHash = submitHash(j)
+		// Before the checks below: what the fleet looks like now doesn't
+		// change a job that is in already.
+		if earlier, ok, err := c.submitted(j); ok || err != nil {
+			return earlier, err
+		}
 	}
 	if j.Kind == "" {
 		j.Kind = normalizeKind(j.Command)
@@ -784,6 +796,11 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	j.SealedSecrets = nil // Never persist ciphertext or secrets in SQLite.
 
 	c.mu.Lock()
+	// Again under the lock that saves it: of two at once, one makes the job.
+	if earlier, ok, err := c.submitted(j); ok || err != nil {
+		c.mu.Unlock()
+		return earlier, err
+	}
 	if len(sealedCopy) > 0 {
 		if err := c.keepSealedLocked(j.ID, sealedCopy); err != nil {
 			// Still runs if the coordinator stays up; a restart would fail it loudly.
@@ -803,9 +820,9 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 		j.Machine, j.VM = dup.Machine, dup.VM
 		j.LogPath = dup.LogPath
 		j.Reason = attachReason(dup)
-		_ = c.store.SaveJob(j)
+		err := c.store.SaveJob(j)
 		c.mu.Unlock()
-		return j, nil
+		return j, err
 	}
 
 	// Said now, while its submitter still chooses sizes, not only at the
@@ -2383,7 +2400,12 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 
 func writeJSON(w http.ResponseWriter, v any, err error) {
 	if err != nil {
-		http.Error(w, err.Error(), 500)
+		status := http.StatusInternalServerError
+		var refused *statusError
+		if errors.As(err, &refused) {
+			status = refused.status
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

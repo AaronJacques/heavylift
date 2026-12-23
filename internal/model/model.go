@@ -1068,6 +1068,10 @@ type Job struct {
 	LinkWait        string    `json:"link_wait,omitempty"`
 	LinkRequeues    int       `json:"link_requeues,omitempty"`
 	LinkFailedSince time.Time `json:"link_failed_since,omitempty"`
+
+	// SubmitHash fingerprints the submit that made the job, when its client
+	// named the job itself: the same one sent again is this job, not another.
+	SubmitHash string `json:"submit_hash,omitempty"`
 }
 
 // WithRepo is another local repository a job builds against, shipped
