@@ -456,6 +456,44 @@ func TestMachineReceivingDataStaysAwake(t *testing.T) {
 	}
 }
 
+// A machine that is to get data stays awake for it from the moment the
+// submitter was told so, before the first byte. One that has it all needn't.
+func TestMachineThatIsToGetDataStaysAwake(t *testing.T) {
+	c, slept, _ := powerCoord(t)
+	id := strings.Repeat("a", 64)
+	j := model.Job{Command: "x", Container: &model.Container{Image: "x"}, Data: []model.DataSet{{Path: "data", ID: id}}}
+	for _, held := range []bool{true, false} {
+		m := dataMachine("server", func(m *model.Machine) { m.AutoSleep, m.Power = true, ready() })
+		if held {
+			m.Data = []model.DataHolding{{ID: id, Side: model.DataOnHost}}
+		}
+		if err := c.store.UpsertMachine(m); err != nil {
+			t.Fatal(err)
+		}
+		if plan, err := c.PlanData(j); err != nil || plan.Machine != "server" || plan.Held != held {
+			t.Fatalf("%+v %v", plan, err)
+		}
+		if got := c.data.receiving("server", time.Now()); got == held {
+			t.Errorf("held %v: data is on its way: %v", held, got)
+		}
+		if held {
+			continue
+		}
+		c.mu.Lock()
+		c.lastBusy = map[string]time.Time{"server": time.Now().Add(-AutoSleepAfter - time.Hour)}
+		c.powerTickLocked([]model.Machine{m}, nil, nil, nil, time.Now())
+		c.mu.Unlock()
+		select {
+		case <-slept:
+			t.Error("it slept before the data came")
+		case <-time.After(100 * time.Millisecond):
+		}
+		if err := c.beginSleep("server", false); err == nil {
+			t.Error("put to sleep before the data came")
+		}
+	}
+}
+
 func TestUploadRowSaysSubmitterWentQuiet(t *testing.T) {
 	c, cfg := remoteFleet(t)
 	calls := testWorkerCalls("win-pc")
@@ -555,6 +593,44 @@ func TestMachinesKeepTheDataJobsWaitFor(t *testing.T) {
 	if want := []string{"host/" + a, "host/" + b, "vm/" + a}; !slices.Equal(got, want) {
 		t.Errorf("kept %v, want %v", got, want)
 	}
+}
+
+// Every sweep tells a machine which data to keep: the one as it connects,
+// and those after.
+func TestEverySweepNamesTheDataJobsNeed(t *testing.T) {
+	c, err := New(Config{StateDir: t.TempDir(), ReapInterval: time.Hour}) // on, with no sweep of its own during the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	c.probeFn = idleProbe
+	id := strings.Repeat("a", 64)
+	if err := c.store.SaveJob(model.Job{ID: "waits", Command: "x", State: model.StateQueued, CreatedAt: time.Now(), Data: []model.DataSet{{Path: "data", ID: id}}}); err != nil {
+		t.Fatal(err)
+	}
+	heard := make(chan worker.ReapRequest, 4)
+	calls := testWorkerCalls("server")
+	calls["reap"] = func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
+		var req worker.ReapRequest
+		err := json.NewDecoder(in).Decode(&req)
+		heard <- req
+		return worker.ReapResult{}, err
+	}
+	keeps := func(when string) {
+		t.Helper()
+		select {
+		case req := <-heard:
+			if want := []string{"host/" + id}; !slices.Equal(req.Data, want) {
+				t.Errorf("%s: it keeps %v, want %v", when, req.Data, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: no sweep", when)
+		}
+	}
+	linkWorkerCalls(t, c, "server", false, calls)
+	keeps("as it connects")
+	c.reapAllMachines()
+	keeps("later")
 }
 
 func TestDataFoldersOfAJobAreChecked(t *testing.T) {
@@ -728,6 +804,36 @@ func TestDedupeKeyKnowsData(t *testing.T) {
 	labels := model.DataSet{Path: "data/labels", ID: b}
 	if with(sent) != key || with(images, labels) != with(labels, images) {
 		t.Error("the same data makes another run")
+	}
+}
+
+// The scheduler itself ends a job whose data stays gone, and until then lets
+// it wait.
+func TestSchedulerEndsAJobWithoutItsData(t *testing.T) {
+	c, _, _ := powerCoord(t)
+	if err := c.store.UpsertMachine(dataMachine("server", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.SaveJob(model.Job{ID: "j1", Command: "x", State: model.StateQueued, Detached: true, RepoID: "r", SnapshotRef: "s", CreatedAt: time.Now(),
+		Container: &model.Container{Image: "x"}, Data: []model.DataSet{{Path: "data", ID: strings.Repeat("a", 64)}}, LogPath: filepath.Join(t.TempDir(), "log")}); err != nil {
+		t.Fatal(err)
+	}
+	c.scheduleTick()
+	if j, _, _ := c.store.GetJob("j1"); j.State != model.StateQueued {
+		t.Fatalf("at once it is %s: %s", j.State, j.Reason)
+	}
+	c.mu.Lock()
+	since, ok := c.noDataSince["j1"]
+	if ok {
+		c.noDataSince["j1"] = since.Add(-noDataFor)
+	}
+	c.mu.Unlock()
+	if !ok {
+		t.Fatal("the scheduler never looked for its data")
+	}
+	c.scheduleTick()
+	if j, _, _ := c.store.GetJob("j1"); j.State != model.StateFailed || !strings.HasPrefix(j.Reason, "no machine has data any more") {
+		t.Errorf("it is %s: %s", j.State, j.Reason)
 	}
 }
 
