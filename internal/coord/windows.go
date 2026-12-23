@@ -313,6 +313,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 		return true
 	}
 	c.tokens.markStarted(name)
+	j = c.noteStarted(j)
 	_ = logFile.Close()
 	c.attachAndFinish(j, vm, 0, capMem)
 	return true

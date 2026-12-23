@@ -157,7 +157,7 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 // backToQueue makes a running job queued again as if just submitted, on a
 // new attempt, with no failure or retry counted.
 func backToQueue(j *model.Job) {
-	j.State = model.StateQueued
+	j.State, j.Starting = model.StateQueued, false
 	j.Machine, j.VM, j.PlaceNote = "", "", ""
 	j.Requeues++
 	j.StartedAt = time.Time{}

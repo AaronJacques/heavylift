@@ -707,7 +707,7 @@ func (c *Coordinator) CheckAgain(name string) (model.MachineStatus, error) {
 // under its own id returns the job it made the first time (submitid.go).
 func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
-	j.SubmitHash = "" // the coordinator's own, never the request's
+	j.SubmitHash, j.Starting = "", false // the coordinator's own, never the request's
 	if j.ID == "" {
 		j.ID = newJobID()
 	} else {
@@ -1023,7 +1023,7 @@ func (c *Coordinator) scheduleTick() {
 				j.ClampNote = act.ClampNote
 				fmt.Fprintf(os.Stderr, "takt: job %s clamped on %s: %s\n", j.ID, act.Machine, act.ClampNote)
 			}
-			j.State = model.StateRunning
+			j.State, j.Starting = model.StateRunning, true
 			if j.LinkWait != "" {
 				// Its machine is back (or another took it): no longer waiting.
 				j.LinkWait, j.Reason = "", ""
@@ -1126,8 +1126,8 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 	logFlags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	if j.Attempt() > 0 {
 		logFlags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
-		_ = os.WriteFile(attachOffsetPath(j.LogPath), []byte("0"), 0o600)
 	}
+	_ = os.WriteFile(attachOffsetPath(j.LogPath), []byte("0"), 0o600)
 	logFile, err := os.OpenFile(j.LogPath, logFlags, 0o600)
 	if err != nil {
 		c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, "create log: "+err.Error(), "infra", m)
@@ -1278,8 +1278,28 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		c.handleInfraFailure(j, m, err.Error(), 0)
 		return
 	}
+	j = c.noteStarted(j)
 	_ = logFile.Close()
 	c.attachAndFinish(j, m, 0, capMem)
+}
+
+// noteStarted records that j's machine took its start.
+func (c *Coordinator) noteStarted(j model.Job) model.Job {
+	j.Starting = false
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cur, ok, _ := c.store.GetJob(j.ID); ok && cur.State == model.StateRunning && cur.Attempt() == j.Attempt() {
+		cur.Starting = false
+		_ = c.store.SaveJob(cur)
+	}
+	return j
+}
+
+// neverStarted says whether a run that ended for reason never began: its
+// machine knows nothing of it, no answer to its start was noted (the
+// coordinator stopped in between), and no output of it ever came.
+func neverStarted(j model.Job, reason string) bool {
+	return j.Starting && reason == worker.RunnerGone && readAttachOffset(j.LogPath) == 0
 }
 
 // LinkReattachWait is how long a running job waits for its worker's link to
@@ -1601,6 +1621,11 @@ func (c *Coordinator) handleMemoryCapOOM(j model.Job, m model.Machine, capMemMB,
 
 func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason string, peakMemMB int) {
 	m = c.hostOf(m) // history, sizing and failures count against the physical machine
+	if c.isStopping() {
+		// Stopping is what broke it off: the next coordinator attaches to
+		// the run, or finds that it never started.
+		return
+	}
 	if cur, ok, _ := c.store.GetJob(j.ID); !ok || cur.State != model.StateRunning || cur.Attempt() != j.Attempt() {
 		// Cancelled, or back in the queue because its machine was stopped:
 		// this run ending is no failure, and uses up no retry.
@@ -1620,6 +1645,10 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 	}
 	if strings.HasPrefix(reason, worker.WSLGPULost) {
 		c.requeueWithoutGPU(j, m.Name, strings.TrimPrefix(reason, worker.WSLGPULost))
+		return
+	}
+	if neverStarted(j, reason) {
+		c.requeue(j.ID, m, "the coordinator restarted before this job started on "+m.Name+"; back to the queue", RequeueStopWait)
 		return
 	}
 	now := time.Now()
@@ -1657,7 +1686,7 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 		}
 		if hasAlternative {
 			j.Retries++
-			j.State = model.StateQueued
+			j.State, j.Starting = model.StateQueued, false
 			j.Machine, j.VM, j.PlaceNote = "", "", ""
 			j.Reason = "retrying elsewhere after infra failure: " + reason
 			_ = c.store.SaveJob(j)
@@ -1688,7 +1717,7 @@ func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitC
 		c.mu.Unlock()
 		return
 	}
-	j.State = state
+	j.State, j.Starting = state, false
 	j.ExitCode = exitCode
 	j.PeakMemMB = peakMemMB
 	j.AvgCPUCores = avgCores
@@ -1782,7 +1811,7 @@ func (c *Coordinator) cancelLocked(jobID, reason, wasteCause string) error {
 			go c.stopOnWorker(m, jobID)
 		}
 	}
-	j.State = model.StateCancelled
+	j.State, j.Starting = model.StateCancelled, false
 	j.Reason = reason
 	j.WasteCause = wasteCause
 	j.EndedAt = time.Now()

@@ -1069,6 +1069,11 @@ type Job struct {
 	LinkRequeues    int       `json:"link_requeues,omitempty"`
 	LinkFailedSince time.Time `json:"link_failed_since,omitempty"`
 
+	// Starting says the job has its machine and Takt hasn't heard yet that
+	// it started there: a coordinator that stops meanwhile leaves a job
+	// that may never have run.
+	Starting bool `json:"starting,omitempty"`
+
 	// SubmitHash fingerprints the submit that made the job, when its client
 	// named the job itself: the same one sent again is this job, not another.
 	SubmitHash string `json:"submit_hash,omitempty"`

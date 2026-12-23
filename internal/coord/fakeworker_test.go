@@ -25,9 +25,11 @@ type fakeWorker struct {
 	started  []string
 	stopped  []string
 	collects int
-	onStart  func(key string)                 // called before a start is taken
-	collect  func(n int) ([]byte, error)      // answers the nth artifact collection
-	onResult func(key string) (output string) // what an attempt wrote
+	// onStart and onStarted run before and after a start is taken; an
+	// error of onStart's is a start that never got there.
+	onStart   func(ctx context.Context) error
+	onStarted func(ctx context.Context)
+	collect   func(n int) ([]byte, error) // answers the nth artifact collection
 }
 
 func newFakeWorker() *fakeWorker {
@@ -56,19 +58,24 @@ func (f *fakeWorker) starts() []string {
 
 func (f *fakeWorker) calls(name string) map[string]link.Command {
 	calls := testWorkerCalls(name)
-	calls["start"] = func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
+	calls["start"] = func(ctx context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
 		var req worker.ExecRequest
 		if err := json.NewDecoder(in).Decode(&req); err != nil {
 			return nil, err
 		}
 		key := req.JobID + "#" + strconv.Itoa(req.Attempt)
 		if f.onStart != nil {
-			f.onStart(key)
+			if err := f.onStart(ctx); err != nil {
+				return nil, err
+			}
 		}
 		f.mu.Lock()
-		defer f.mu.Unlock()
 		f.started = append(f.started, key)
 		f.running[key] = true
+		f.mu.Unlock()
+		if f.onStarted != nil {
+			f.onStarted(ctx)
+		}
 		return nil, nil
 	}
 	calls["attach"] = func(ctx context.Context, args []string, _ io.Reader, out io.Writer) (any, error) {
