@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/sched"
 	"takt.now/takt/internal/worker"
 )
 
@@ -438,6 +440,61 @@ func TestAStopWhoseAnswerWasLostEndsInTheQueue(t *testing.T) {
 		}
 		d.startedOnce(t)
 	})
+}
+
+// A worker that hangs on a link that is up never answers the stop. Its job
+// stays there, too, and says so for as long as nothing is heard of it.
+func TestAStopThatAWorkerNeverAnswersHoldsTheJob(t *testing.T) {
+	shortWaits(t)
+	d := deadLaptop(t, shippedJob())
+	d.host.setSilent(true)
+	if res, err := d.c.StopUsing("laptop", true); err != nil || res.Requeued != 1 {
+		t.Fatalf("jobs off: %+v %v", res, err)
+	}
+	waitFor(t, "status to say why the job stays", 20*time.Second, func() bool {
+		st, err := d.c.Status()
+		return err == nil && len(st.Running) == 1 && st.Running[0].WaitReason == "laptop didn't answer as Takt was stopping this job, so it stays there instead of going back to the queue; takt cancel "+d.j.ID+" gives it up"
+	})
+	time.Sleep(5 * LinkReattachWait)
+	d.startedOnce(t)
+	d.drop()
+	d.host.setSilent(false)
+	d.back(t)
+	d.host.end(d.j.ID+"#0", worker.ExecResult{})
+	jobIn(t, d.c, d.j.ID, model.StateDone, 20*time.Second)
+	d.startedOnce(t)
+}
+
+// A Windows job's run is its VM, which its host's worker knows no run of:
+// once the host is back the VM goes before the job starts anywhere else.
+func TestALostStopOfAWindowsVMEndsTheVM(t *testing.T) {
+	c := submitCoordinator(t)
+	host := model.Machine{Name: "win-pc", OS: "windows", Arch: "amd64"}
+	if err := c.AddMachine(host); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan string, 9)
+	c.stopWinVMFn = func(host model.Machine, jobID string, attempt int) {
+		ended <- fmt.Sprintf("%s: %s#%d", host.Name, jobID, attempt)
+	}
+	c.stopFn = func(model.Machine, string) {}
+	j := shippedJob()
+	j.ID, j.State, j.Machine, j.VM, j.StopUnheard = "20261203-120000-abcdef01", model.StateRunning, "win-pc", sched.VMWindows, true
+	if err := c.store.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	c.finishStop(j, host, worker.ExecResult{ExitCode: 1, InfraError: worker.RunnerGone, NoRun: true})
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateQueued || got.Requeues != 1 || got.StopUnheard {
+		t.Fatalf("got %+v", got)
+	}
+	select {
+	case got := <-ended:
+		if got != "win-pc: "+j.ID+"#0" {
+			t.Fatalf("ended %s", got)
+		}
+	default:
+		t.Fatal("its VM goes on")
+	}
 }
 
 // A failure long after the machine is back is the job's own.

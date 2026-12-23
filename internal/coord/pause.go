@@ -216,11 +216,16 @@ func (c *Coordinator) keepRun(j, run model.Job, host model.Machine) {
 	if err != nil {
 		return // still in the queue, and still not to be started
 	}
-	line := host.Name + " didn't answer as Takt was stopping this job, so it stays there instead of going back to the queue"
+	line := unheardStopWords(host.Name)
 	appendJobLog(run.LogPath, line)
 	fmt.Fprintf(os.Stderr, "takt: job %s: %s\n", run.ID, line)
 	c.triggerTick()
 	c.attachAndFinish(run, host, readAttachOffset(run.LogPath), jobCapMem(run), errRestarted)
+}
+
+// unheardStopWords says why a job that Takt was stopping stays on machine.
+func unheardStopWords(machine string) string {
+	return machine + " didn't answer as Takt was stopping this job, so it stays there instead of going back to the queue"
 }
 
 // restoreStoppedRuns makes the jobs that the last coordinator was still

@@ -2379,6 +2379,9 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 			}
 		}
 		for _, m := range machines {
+			if m.Name == r.Machine && m.Online && r.Held && r.StopUnheard && r.AttachedTo == "" {
+				running[i].WaitReason = fmt.Sprintf("%s; takt cancel %s gives it up", unheardStopWords(m.Name), r.ID)
+			}
 			if m.Name == r.Machine && !m.Online && r.AttachedTo == "" {
 				running[i].WaitReason = offlineRunWords(m, now)
 				if c.staysPut(r, m, now) {
