@@ -2,15 +2,18 @@ package coord
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/secrets"
 	"takt.now/takt/internal/worker"
 )
 
@@ -68,7 +71,7 @@ func linkWorkerCalls(t *testing.T, c *Coordinator, name string, own bool, calls 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	cfg := link.WorkerConfig{URL: "https://127.0.0.1:" + port, Token: tok, Pin: c.linkPin, Name: name}
-	hello := link.Hello{Machine: name, Version: model.BuildVersion, OS: runtime.GOOS, Arch: runtime.GOARCH}
+	hello := link.Hello{Machine: name, Version: model.BuildVersion, OS: workerOS(), Arch: runtime.GOARCH}
 	go func() { _ = link.Serve(ctx, cfg, hello, link.Handler(calls), func(string, ...any) {}) }()
 	for i := 0; i < 2000; i++ {
 		if m, ok, _ := c.store.GetMachine(name); ok && m.Online && c.hub.Connected(name) {
@@ -92,16 +95,30 @@ func socketDir(t *testing.T) string {
 	return dir
 }
 
-// hostJobs skips a test whose jobs run in place on this machine's worker,
-// as POSIX shell, where a worker doesn't run them so: a Mac runs jobs in
-// VMs, and Windows runs them with cmd.exe.
+// hostJobs is for a test whose jobs run in place on this machine's worker,
+// as POSIX shell. A Mac's worker takes such jobs only with --here, so there
+// the test's workers say they are idle Linux machines, as the simulated
+// fleet's do (internal/simfleet): their jobs run on the Mac all the same.
+// Windows runs jobs with cmd.exe, so the test is skipped there.
 func hostJobs(t *testing.T) {
 	switch runtime.GOOS {
 	case "darwin":
-		t.Skip("its jobs run on the host; a Mac's worker runs jobs in VMs")
+		macAsLinux.Store(true)
+		t.Cleanup(func() { macAsLinux.Store(false) })
 	case "windows":
 		t.Skip("its jobs are POSIX shell; a Windows worker runs them with cmd.exe")
 	}
+}
+
+// macAsLinux is on while a hostJobs test runs on a Mac.
+var macAsLinux atomic.Bool
+
+// workerOS is the OS the test's workers say they run.
+func workerOS() string {
+	if macAsLinux.Load() {
+		return "linux"
+	}
+	return runtime.GOOS
 }
 
 // setHome points this process's home (and on Windows its AppData) at dir.
@@ -136,6 +153,23 @@ func testWorkerCalls(name string) map[string]link.Command {
 	for k := range calls {
 		if !jobs[k] {
 			calls[k] = func(context.Context, []string, io.Reader, io.Writer) (any, error) { return nil, nil }
+		}
+	}
+	if macAsLinux.Load() {
+		calls["probe"] = func(ctx context.Context, _ []string, _ io.Reader, _ io.Writer) (any, error) {
+			m, err := idleProbe(ctx, model.Machine{Name: name, Online: true, LastProbeAt: time.Now(), Version: model.BuildVersion})
+			if err == nil {
+				m.PubKey, err = secrets.EnsureWorkerKey("")
+			}
+			return m, err
+		}
+		// The worker's own start turns the Mac's display on.
+		calls["start"] = func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
+			var req worker.ExecRequest
+			if err := json.NewDecoder(in).Decode(&req); err != nil {
+				return nil, err
+			}
+			return nil, worker.StartDetached(req)
 		}
 	}
 	return calls

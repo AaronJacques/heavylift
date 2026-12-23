@@ -19,10 +19,10 @@ import (
 // fixed size, so placement never depends on how busy the machine running
 // the tests is.
 func idleProbe(_ context.Context, m model.Machine) (model.Machine, error) {
-	m.OS, m.Arch = runtime.GOOS, runtime.GOARCH
+	m.OS, m.Arch = workerOS(), runtime.GOARCH
 	m.Cores, m.MemTotalMB, m.MemAvailMB = 8, 16384, 16000
 	m.CPUUsePct, m.MemPSI = 0, 0
-	m.Features = []string{runtime.GOOS, "amd64"}
+	m.Features = []string{workerOS(), "amd64"}
 	return m, nil
 }
 
