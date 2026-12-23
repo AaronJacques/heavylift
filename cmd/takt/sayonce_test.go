@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"takt.now/takt/internal/model"
 )
 
 // An agent session hears of the version skew once, from its first takt
@@ -42,10 +44,16 @@ func TestFirstInSession(t *testing.T) {
 }
 
 func TestHandBackSaysWhyAndWhatToDo(t *testing.T) {
-	got := handBackText("j1", "waits for laptop to run jobs again")
-	for _, want := range []string{"j1 is still queued", "waits for laptop to run jobs again", "exit 75", "takt wait j1", "takt cancel j1"} {
+	got := handBackText("j1", "waits for laptop to run jobs again", queuedFate(model.Job{}, true))
+	for _, want := range []string{"cancelled once nobody has waited for it for 24 hours", "j1 is still queued", "waits for laptop to run jobs again", "exit 75", "takt wait j1", "takt cancel j1"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("hand-back text lacks %q:\n%s", want, got)
+		}
+	}
+	// Only a job of this command's, or of another machine's, has that end.
+	for name, j := range map[string]model.Job{"detached": {Detached: true}, "another takt run's": {SubmitterPID: 4711}} {
+		if got := queuedFate(j, false); strings.Contains(got, "cancelled") {
+			t.Errorf("%s: %s", name, got)
 		}
 	}
 }

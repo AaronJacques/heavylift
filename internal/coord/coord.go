@@ -721,7 +721,7 @@ func (c *Coordinator) CheckAgain(name string) (model.MachineStatus, error) {
 func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
 	// The coordinator's own, never the request's.
-	j.SubmitHash, j.Starting, j.RunnerLost = "", false, 0
+	j.SubmitHash, j.Starting, j.RunnerLost, j.HandedBack = "", false, 0, false
 	forgetResult(&j)
 	if j.ID == "" {
 		j.ID = newJobID()
@@ -869,11 +869,12 @@ const (
 	ReasonRunEnded = "its takt run ended"
 	// ReasonAbandoned: another machine submitted it, and nobody has waited
 	// for it since for AbandonedAfter.
+	// Or its own takt run handed it back (exit 75).
 	ReasonAbandoned = "nobody waited for it for 24 hours"
 )
 
-// AbandonedAfter is how long a queued job from another machine waits with
-// nobody waiting for it: its submitter may be a laptop that sleeps, and
+// AbandonedAfter is how long a queued job from another machine, or one that
+// its takt run handed back, waits with nobody waiting for it: its submitter may be a laptop that sleeps, and
 // asks for the result once it wakes.
 const AbandonedAfter = 24 * time.Hour
 
@@ -895,7 +896,7 @@ func (c *Coordinator) abandonedLocked(j model.Job, now time.Time) string {
 			since = t
 		}
 	}
-	if j.Submitter != "" {
+	if j.Submitter != "" || j.HandedBack {
 		if now.Sub(since) >= AbandonedAfter {
 			return ReasonAbandoned
 		}
@@ -2033,8 +2034,9 @@ func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitC
 	c.triggerTick()
 }
 
-// Detach keeps job jobID when the takt run that submitted it goes, as if it
-// had been submitted with --detach.
+// Detach keeps job jobID when the takt run that submitted it goes, for
+// AbandonedAfter with nobody waiting for it, as another machine's job. Only
+// one submitted with --detach waits without end.
 func (c *Coordinator) Detach(jobID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2045,7 +2047,7 @@ func (c *Coordinator) Detach(jobID string) error {
 	if j.State.Terminal() || j.Detached {
 		return nil
 	}
-	j.Detached = true
+	j.HandedBack, j.SubmitterPID = true, 0
 	return c.store.SaveJob(j)
 }
 
@@ -2685,7 +2687,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			if restarting {
 				return
 			}
-			if cur, ok, _ := c.store.GetJob(id); ok && cur.State == model.StateQueued && !cur.Detached {
+			if cur, ok, _ := c.store.GetJob(id); ok && cur.State == model.StateQueued && !cur.Detached && !cur.HandedBack {
 				if cur.SubmitterPID > 0 && processAlive(cur.SubmitterPID) {
 					return
 				}

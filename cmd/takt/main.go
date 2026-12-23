@@ -1079,7 +1079,7 @@ func deliverArtifacts(stateDir string, j model.Job) int {
 func sayWhyItWaits(stateDir, id string, handBack, own bool) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		said := ""
+		said, fate := "", ""
 		var stuckSince time.Time
 		t := time.NewTicker(sayWaitEvery)
 		defer t.Stop()
@@ -1102,7 +1102,7 @@ func sayWhyItWaits(stateDir, id string, handBack, own bool) (stop func()) {
 					said = q.WaitReason
 					fmt.Fprintf(os.Stderr, "takt: %s waits: %s\n", id, said)
 				}
-				stuck = q.WaitNeedsPerson
+				stuck, fate = q.WaitNeedsPerson, queuedFate(q, own)
 			}
 			switch {
 			case !stuck:
@@ -1110,10 +1110,10 @@ func sayWhyItWaits(stateDir, id string, handBack, own bool) (stop func()) {
 			case stuckSince.IsZero():
 				stuckSince = time.Now()
 			case handBack && time.Since(stuckSince) >= handBackAfter && ctx.Err() == nil:
-				if own {
-					keepQueued(coord.NewClient(stateDir), id, os.Stderr)
+				if own && !keepQueued(coord.NewClient(stateDir), id, os.Stderr) {
+					fate = "If the coordinator cancels it, takt wait " + id + " says so."
 				}
-				fmt.Fprint(os.Stderr, handBackText(id, said))
+				fmt.Fprint(os.Stderr, handBackText(id, said, fate))
 				os.Exit(exitNeedsPerson)
 			}
 		}
@@ -1137,20 +1137,40 @@ func noOneWatches() bool {
 // keepQueued has the coordinator keep job id, which this command submitted,
 // once the command ends: a job whose takt run went is cancelled otherwise.
 // It says so on w when that failed.
-func keepQueued(client *coord.Client, id string, w io.Writer) {
+func keepQueued(client *coord.Client, id string, w io.Writer) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := client.Detach(ctx, id); err != nil {
-		fmt.Fprintf(w, "takt: couldn't tell the coordinator to keep %s, so it may cancel it now that this command ends: %v\n", id, err)
+	err := client.Detach(ctx, id)
+	if err == nil {
+		return true
 	}
+	why := err.Error()
+	if skew := (*coord.SkewError)(nil); errors.As(err, &skew) {
+		// Not its own words: they say that nothing ran, and to run it again.
+		why = "it runs an older takt that can't until it is updated"
+	}
+	fmt.Fprintf(w, "takt: couldn't tell the coordinator to keep %s, so it may cancel it now that this command ends: %s\n", id, why)
+	return false
+}
+
+// queuedFate says how long j stays queued once this command stops waiting
+// for it. own says this command submitted it, and has it kept.
+func queuedFate(j model.Job, own bool) string {
+	switch {
+	case j.Detached:
+		return "The job stays queued and starts once that changes."
+	case !own && j.SubmitterPID > 0:
+		return "The job stays queued while the takt run that submitted it waits, and starts once that changes."
+	}
+	return fmt.Sprintf("The job stays queued and starts once that changes. It is cancelled once nobody has waited for it for %d hours.", int(coord.AbandonedAfter.Hours()))
 }
 
 // handBackText is what a command that stops waiting says: why, that the
-// job is still queued, and what to do next.
-func handBackText(id, why string) string {
+// job is still queued, what becomes of it (fate), and what to do next.
+func handBackText(id, why, fate string) string {
 	return fmt.Sprintf("takt: %s is still queued, and only a person can end its wait: %s\n"+
-		"takt: stopped waiting here (exit %d). The job stays queued and starts once that changes. Say so to the person, then takt wait %s for its result, or takt cancel %s.\n",
-		id, why, exitNeedsPerson, id, id)
+		"takt: stopped waiting here (exit %d). %s Say so to the person, then takt wait %s for its result, or takt cancel %s to give it up.\n",
+		id, why, exitNeedsPerson, fate, id, id)
 }
 
 // cancelOnCtrlC stops job id, until stop is called, when someone presses

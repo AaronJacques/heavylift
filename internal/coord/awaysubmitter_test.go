@@ -2,6 +2,8 @@ package coord
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -145,5 +147,106 @@ func TestADetachedJobOutlivesTheRunThatGaveItBack(t *testing.T) {
 	c := submitCoordinator(t)
 	if err := c.Detach("20261201-190411-d0c5fd09"); err == nil {
 		t.Error("detached a job there isn't")
+	}
+}
+
+// A job handed back so waits as long as one from another machine, however
+// its takt run and later takt waits leave it. Then it ends, and says why.
+// One submitted with --detach waits without end.
+func TestAJobHandedBackEndsAfterADay(t *testing.T) {
+	for name, detached := range map[string]bool{"handed back": false, "--detach": true} {
+		t.Run(name, func(t *testing.T) {
+			c := submitCoordinator(t)
+			c.startedAt = time.Now().Add(-30 * 24 * time.Hour)
+			m, _ := linuxProbe(context.Background(), model.Machine{Name: "coordinator", Coordinator: true})
+			m.Online, m.PausedSince = true, time.Now()
+			if err := c.store.UpsertMachine(m); err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(c.routes())
+			t.Cleanup(srv.Close)
+			cl := clientOf(srv)
+			j, err := cl.Submit(context.Background(), model.Job{Command: "true", Here: true, WorkDir: "/srv/app", Detached: detached, HandedBack: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if j.HandedBack {
+				t.Error("a client said that the job was handed back")
+			}
+			j, _, _ = c.store.GetJob(j.ID)
+			j.CreatedAt = c.startedAt
+			if err := c.store.SaveJob(j); err != nil {
+				t.Fatal(err)
+			}
+			ctx, leave := context.WithCancel(context.Background())
+			defer leave()
+			go func() { _, _ = cl.Wait(ctx, j.ID) }()
+			waiting := func(n int) {
+				t.Helper()
+				waitFor(t, "the wait", 5*time.Second, func() bool {
+					c.mu.Lock()
+					defer c.mu.Unlock()
+					return len(c.waiters[j.ID]) == n
+				})
+			}
+			waiting(1)
+			if err := cl.Detach(context.Background(), j.ID); err != nil {
+				t.Fatal(err)
+			}
+			leave()
+			waiting(0)
+			time.Sleep(50 * time.Millisecond) // what the coordinator makes of it
+			after := func(d time.Duration) model.Job {
+				c.mu.Lock()
+				c.waiterLeft[j.ID] = time.Now().Add(-d)
+				c.mu.Unlock()
+				c.scheduleTick()
+				got, _, _ := c.store.GetJob(j.ID)
+				return got
+			}
+			if got := after(AbandonedAfter - time.Minute); got.State != model.StateQueued {
+				t.Fatalf("within its day the job is %s: %s", got.State, got.Reason)
+			}
+			got := after(AbandonedAfter + time.Minute)
+			if detached != (got.State == model.StateQueued) || !detached && got.Reason != ReasonAbandoned {
+				t.Fatalf("a day later the job is %s: %s", got.State, got.Reason)
+			}
+		})
+	}
+}
+
+// Whose jobs a machine may detach is as for cancelling them: a trusted one
+// any, another only its own.
+func TestDetachIsRefusedForOthersJobs(t *testing.T) {
+	c := submitCoordinator(t)
+	for name, untrusted := range map[string]bool{"laptop": false, "win-pc": true} {
+		if err := c.store.UpsertMachine(model.Machine{Name: name, SubmitOff: untrusted}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.store.SetSubmitOff(name, untrusted); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, tc := range []struct {
+		name, from, submitter string
+		code                  int
+	}{
+		{"trusted, another's", "laptop", "win-pc", http.StatusOK},
+		{"not trusted, another's", "win-pc", "laptop", http.StatusForbidden},
+		{"not trusted, its own", "win-pc", "win-pc", http.StatusOK},
+	} {
+		j := hereJob()
+		j.ID, j.State, j.Submitter, j.Detached = fmt.Sprintf("20261201-19041%d-d0c5fd09", i), model.StateQueued, tc.submitter, false
+		if err := c.store.SaveJob(j); err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/jobs/"+j.ID+"/detach", nil)
+		r = r.WithContext(context.WithValue(r.Context(), clientMachineKey{}, tc.from))
+		w := httptest.NewRecorder()
+		c.routes().ServeHTTP(w, r)
+		got, _, _ := c.store.GetJob(j.ID)
+		if w.Code != tc.code || got.HandedBack != (tc.code == http.StatusOK) {
+			t.Errorf("%s: %d %s, handed back %v", tc.name, w.Code, w.Body, got.HandedBack)
+		}
 	}
 }

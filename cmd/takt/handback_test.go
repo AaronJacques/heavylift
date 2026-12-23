@@ -59,6 +59,9 @@ func TestARunThatGivesItsJobBackKeepsItQueued(t *testing.T) {
 					<-r.Context().Done()
 				case strings.HasSuffix(r.URL.Path, "/detach") && !tc.older:
 					_, _ = w.Write([]byte("{}"))
+				case strings.HasSuffix(r.URL.Path, "/detach"):
+					w.Header().Set("X-Takt-Version", "0.4.0")
+					http.NotFound(w, r)
 				default:
 					http.NotFound(w, r)
 				}
@@ -78,6 +81,18 @@ func TestARunThatGivesItsJobBackKeepsItQueued(t *testing.T) {
 			}
 			if got := strings.Contains(errOut, "couldn't tell the coordinator to keep"); got != tc.warning {
 				t.Errorf("warned: %v, want %v:\n%s", got, tc.warning, errOut)
+			}
+			// It is queued: told to run it again, an agent would have it twice.
+			if strings.Contains(errOut, "nothing ran") || strings.Contains(errOut, "run this again") {
+				t.Errorf("says to submit it again:\n%s", errOut)
+			}
+			if got := strings.Contains(errOut, "for 24 hours"); got == tc.warning {
+				t.Errorf("names its limit: %v:\n%s", got, errOut)
+			}
+			for _, want := range []string{"takt wait " + id, "takt cancel " + id} {
+				if !strings.Contains(errOut, want) {
+					t.Errorf("lacks %q:\n%s", want, errOut)
+				}
 			}
 		})
 	}
