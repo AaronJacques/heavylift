@@ -50,6 +50,23 @@ takt machine set mac-mini --auto-sleep on
 
 A Mac runs automatic macOS jobs in MXC or a fresh VM and Linux containers in its Linux VM. A Linux box with KVM can also run Windows VMs (`takt machine set home-server --windows on`). See [Run Windows and macOS jobs](/windows-and-macos/).
 
+## A laptop you work on
+
+A laptop that sends jobs to the fleet can also stand in for it. Make it a **fallback** machine:
+
+```sh
+takt machine set laptop --fallback on
+```
+
+It takes a job only while every regular machine that could run it is away: shut down, offline for two minutes, or asleep and not coming back when Takt wakes it. A machine that is full, has jobs off, is draining or is waking up isn't away, so jobs wait for it. The next job goes to the regular machine again once it is back.
+
+- It never gets a job that uses a GPU. Those wait for the machine that has one.
+- Takt never wakes it for work.
+- It doesn't get jobs no regular machine could ever run, such as macOS jobs in a fleet with no other Mac. Send those there with `--machine laptop`, or run them in your checkout with `--here`.
+- A project with an image runs in the laptop's Linux VM, which is off on a new Mac: `takt machine set laptop --linux-vm on`.
+
+To keep fleet jobs off it until its role is set, join it with `--not-used`, then set `--fallback on` and `--jobs on`. A fallback machine is the opposite of an [overflow worker](/sleep-and-wake/#use-a-cloud-machine-for-overflow), which takes jobs when the others are full, so a machine can't be both.
+
 ## A cloud machine (Hetzner example)
 
 A Linux VM you rent joins like a machine at home. We tried the smallest Hetzner Cloud VM, a **cx23**: 2 vCPU, 4 GB of memory, 40 GB of disk, Ubuntu 24.04, about EUR 5.49 a month (EUR 0.0088 an hour).

@@ -476,19 +476,15 @@ func (c *Coordinator) powerTickForLocked(machines []model.Machine, running, unpl
 		}
 	}
 	// Wake: a queued job no awake machine took this tick, that an asleep one could run.
-	// An auto-sleep machine that dropped off on its own (a Mac that went back
-	// to sleep after a network wake) counts too: it is most likely asleep.
-	// So does one that was shut down: Wake-on-LAN may turn it on if its
-	// firmware allows, and after model.MaxWakeTries misses Takt stops trying.
+	// After model.MaxWakeTries misses in a row Takt stops trying.
 	for _, m := range machines {
-		dozed := !m.Online && m.AutoSleep && !m.WaitingForLogin()
-		if !(m.Asleep() || dozed) || (!m.CommandPower && (m.Power == nil || !m.Power.Wakeable)) || m.Paused() || m.Draining() || m.WontWake() || m.LidClosed {
+		if !sched.WakesForWork(m) {
 			continue
 		}
 		if t, ok := c.wokeAt[m.Name]; ok && now.Sub(t) < rewakeAfter {
 			continue
 		}
-		if m.CommandPower && (!m.AutoSleep || c.powerBusy[m.Name] || !c.wakeSince[m.Name].IsZero()) {
+		if m.CommandPower && (c.powerBusy[m.Name] || !c.wakeSince[m.Name].IsZero()) {
 			continue
 		}
 		awake := m
@@ -499,7 +495,7 @@ func (c *Coordinator) powerTickForLocked(machines []model.Machine, running, unpl
 			if m.CommandPower && targets[j.ID] != m.Name {
 				continue
 			}
-			if targets[j.ID] == m.Name || sched.MachineFitsStatic(sched.OnceGPUChecked(awake, now), j, sched.EffectiveNeeds(j, history), now) {
+			if targets[j.ID] == m.Name || sched.FitsOnceAwake(machines, sched.OnceGPUChecked(awake, now), j, sched.EffectiveNeeds(j, history), now) {
 				name := m.Name
 				if c.wokeAt == nil {
 					c.wokeAt = map[string]time.Time{}

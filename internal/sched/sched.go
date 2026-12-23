@@ -567,11 +567,11 @@ func isLocal(m model.Machine) bool { return m.Coordinator }
 // WakeableForWork says whether m is asleep (or dozed off after a network
 // wake, or turned off: Wake-on-LAN may power it on if its firmware allows)
 // and Takt may wake it for work by itself: auto-sleep is on, it can
-// be woken and put back to sleep, nobody paused or drained it, and it
-// hasn't missed model.MaxWakeTries wakes in a row.
+// be woken and put back to sleep, nobody paused or drained it, it isn't a
+// fallback machine, and it hasn't missed model.MaxWakeTries wakes in a row.
 func WakeableForWork(m model.Machine) bool {
 	asleep := m.Asleep() || (!m.Online && !m.WaitingForLogin())
-	return asleep && m.AutoSleep && (m.CommandPower || m.Power.Ready()) && !m.Paused() && !m.Draining() && !m.WontWake() && !m.LidClosed
+	return asleep && m.AutoSleep && (m.CommandPower || m.Power.Ready()) && !m.Paused() && !m.Draining() && !m.WontWake() && !m.LidClosed && !m.Fallback
 }
 
 // LidClosedState words a machine whose lid was closed: "asleep since
@@ -603,16 +603,20 @@ func Plan(snap Snapshot) []Action {
 		now = time.Now()
 	}
 
-	var regular, overflow []model.Machine
+	var regular, overflow, fallback []model.Machine
 	machines := make(map[string]model.Machine, len(snap.Machines))
 	for _, m := range snap.Machines {
 		machines[m.Name] = m
-		if m.CommandPower {
+		switch {
+		case m.Fallback:
+			fallback = append(fallback, m)
+		case m.CommandPower:
 			overflow = append(overflow, m)
-		} else {
+		default:
 			regular = append(regular, m)
 		}
 	}
+	notFallback := withoutFallback(snap.Machines)
 	used := UsageOf(snap.Machines, snap.Running, snap.History, now)
 	// What jobs held this round for a machine being woken will take on it.
 	waking := map[string]Usage{}
@@ -637,7 +641,16 @@ func Plan(snap Snapshot) []Action {
 		if j.State != model.StateQueued {
 			continue
 		}
-		n, clampNote := ClampNeeds(snap.Machines, used, j, EffectiveNeeds(j, snap.History), now)
+		// Whether a fallback machine may take it goes by the size it asks.
+		// One that may not isn't there for this job at all.
+		n := EffectiveNeeds(j, snap.History)
+		machinesFor, fallbackOK, fallbackWhy := snap.Machines, false, FallbackWhy{}
+		if len(fallback) > 0 {
+			if fallbackOK, fallbackWhy = FallbackFor(snap.Machines, snap.WakeGaveUp, j, n, now); !fallbackOK {
+				machinesFor = notFallback
+			}
+		}
+		n, clampNote := ClampNeeds(machinesFor, used, j, n, now)
 
 		// 1. Every machine that takes the job now: its asked cores first,
 		// then an elastic grant of at least half of them.
@@ -648,9 +661,17 @@ func Plan(snap Snapshot) []Action {
 		var candidates []cand
 		takesGPU := func(m model.Machine) bool { return gpuHeld[m.Name] && gpuAskMB(m, n) > 0 }
 		// Try a regular worker even at an elastic grant before paying for
-		// overflow. Image locality only breaks ties inside the chosen pool.
-		pool := regular
-		for pass := 0; pass < 2; pass++ {
+		// overflow, and both before a fallback machine. Image locality only
+		// breaks ties inside the chosen pool.
+		pools := [][]model.Machine{regular}
+		if len(overflow) > 0 {
+			pools = append(pools, overflow)
+		}
+		if fallbackOK {
+			pools = append(pools, fallback)
+		}
+		var pool []model.Machine
+		for _, pool = range pools {
 			for _, m := range pool {
 				if !takesGPU(m) && MachineFitsNow(m, used[m.Name], j, n, now) {
 					candidates = append(candidates, cand{m: m, grantedCores: n.Cores})
@@ -670,10 +691,9 @@ func Plan(snap Snapshot) []Action {
 					}
 				}
 			}
-			if len(candidates) > 0 || len(overflow) == 0 {
+			if len(candidates) > 0 {
 				break
 			}
-			pool = overflow
 		}
 		if len(candidates) == 0 {
 			// A job that has waited GPUHoldAfter for GPU memory alone holds
@@ -681,7 +701,7 @@ func Plan(snap Snapshot) []Action {
 			if gpuNeedMB(n) > 0 && !j.CreatedAt.IsZero() && now.Sub(j.CreatedAt) >= GPUHoldAfter {
 				noGPU := n
 				noGPU.GPUMemMB, noGPU.GPUForecastMB = 0, 0 // (its features stay: the machine must still have the card)
-				for _, m := range snap.Machines {
+				for _, m := range machinesFor {
 					if gpuAskMB(m, n) > 0 && !gpuHeldByOthers(m, used[m.Name]) && MachineFitsNow(m, used[m.Name], j, noGPU, now) {
 						gpuHeld[m.Name] = true
 					}
@@ -774,8 +794,9 @@ func Plan(snap Snapshot) []Action {
 
 		// 4. Overcommitting an awake machine while one that fits outright
 		// sleeps: wake that one and hold the job for it, until the wake
-		// deadline passes. A --here job runs here and never waits for it.
-		if !j.Here && (best.m.CommandPower || overcommits(best.m, used[best.m.Name], best.grantedCores)) {
+		// deadline passes. A --here job runs here and never waits for it. A
+		// fallback machine has the job because those that sleep won't wake.
+		if !j.Here && !best.m.Fallback && (best.m.CommandPower || overcommits(best.m, used[best.m.Name], best.grantedCores)) {
 			if w := wakeFor(snap, j, n, waking, now); w != "" && !machines[w].CommandPower {
 				waking[w] = waking[w].add(machines[w], j, n, n.Cores)
 				actions = append(actions, Action{
@@ -800,7 +821,12 @@ func Plan(snap Snapshot) []Action {
 		}
 		// In a VM while a native machine is in the fleet: say why.
 		nativeOvercommits := slices.ContainsFunc(candidates, func(c cand) bool { return !inAvoidableVM(c.m, j) })
-		start.Reason = vmPlacementNote(snap.Machines, best.m, j, n, nativeOvercommits, now)
+		start.Reason = vmPlacementNote(machinesFor, best.m, j, n, nativeOvercommits, now)
+		if best.m.Fallback {
+			if note := fallbackNote(best.m, fallbackWhy, now); note != "" {
+				start.Reason = note
+			}
+		}
 		actions = append(actions, start)
 		// Account for the reservation now so later placements this round see it.
 		u := used[best.m.Name].add(best.m, j, n, best.grantedCores)

@@ -1,0 +1,222 @@
+package sched
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/power"
+)
+
+// fallbackFleet is win-pc, a Windows machine with a GPU whose Linux VM runs
+// container jobs, and laptop, a fallback Mac with its Linux VM on.
+func fallbackFleet() (winPC, laptop model.Machine) {
+	winPC = windowsWithWSL("win-pc")
+	winPC.AutoSleep, winPC.Power = true, &power.Info{Wakeable: true, CanSuspend: true, MAC: "00:00:5e:00:53:01"}
+	winPC.Features = append(winPC.Features, "cuda")
+	winPC.GPUs = []model.GPU{{Vendor: "nvidia", MemMB: 11264, Caps: []string{"cuda"}}}
+	on := true
+	laptop = model.Machine{Name: "laptop", OS: "darwin", Arch: "arm64", Online: true, Laptop: true, Fallback: true,
+		Cores: 10, MemTotalMB: 24576, MemAvailMB: 16000, LinuxVM: &on, Features: []string{"darwin", "arm64", "metal", "docker", "linux-vm", "macos-vm"},
+		GPUs:   []model.GPU{{Vendor: "apple", Shared: true, Caps: []string{"metal"}}},
+		Docker: &model.DockerEngine{Platform: "linux/arm64", CPUs: 6, MemMB: 12288, Compose: true}}
+	return winPC, laptop
+}
+
+// away is m as its link drops: offline since then, waking for nothing.
+func away(m model.Machine, since time.Time) model.Machine {
+	m.Online, m.OfflineSince, m.AutoSleep = false, since, false
+	return m
+}
+
+// A fallback machine takes a job only once every regular machine that could
+// run it is away: off, offline for FallbackAfter, or not to be woken. Full,
+// stopped, draining or on its way back is not away.
+func TestFallbackOnlyWhenRegularMachinesAreAway(t *testing.T) {
+	now := time.Now()
+	winPC, laptop := fallbackFleet()
+	asleep := func(m *model.Machine) { m.Online, m.AsleepSince = false, now.Add(-time.Hour) }
+	for name, c := range map[string]struct {
+		change  func(m *model.Machine)
+		full    bool
+		gaveUp  bool
+		fallsTo bool
+	}{
+		"idle":                        {change: func(*model.Machine) {}},
+		"full":                        {change: func(*model.Machine) {}, full: true},
+		"jobs off":                    {change: func(m *model.Machine) { m.PausedSince = now.Add(-time.Hour) }},
+		"draining":                    {change: func(m *model.Machine) { m.DrainingSince = now.Add(-time.Hour) }},
+		"offline for a minute":        {change: func(m *model.Machine) { *m = away(*m, now.Add(-time.Minute)) }},
+		"offline for two minutes":     {change: func(m *model.Machine) { *m = away(*m, now.Add(-FallbackAfter)) }, fallsTo: true},
+		"asleep, Takt wakes it":       {change: asleep},
+		"dropped off, Takt wakes it":  {change: func(m *model.Machine) { m.Online, m.OfflineSince = false, now.Add(-time.Hour) }},
+		"asleep, the wake is too old": {change: asleep, gaveUp: true, fallsTo: true},
+		"asleep, a wake failed":       {change: func(m *model.Machine) { asleep(m); m.WakeFailures = 1 }, fallsTo: true},
+		"won't wake":                  {change: func(m *model.Machine) { asleep(m); m.WakeFailures = model.MaxWakeTries }, fallsTo: true},
+		"asleep with no way to wake":  {change: func(m *model.Machine) { asleep(m); m.Power = nil }, fallsTo: true},
+		"lid closed":                  {change: func(m *model.Machine) { asleep(m); m.LidClosed = true }, fallsTo: true},
+		"off":                         {change: func(m *model.Machine) { *m = away(*m, now); m.ShutDownAt = now }, fallsTo: true},
+		"waits for a login":           {change: func(m *model.Machine) { *m = away(*m, now); m.ShutDownAt, m.FileVault = now, true }, fallsTo: true},
+		"offline and jobs off":        {change: func(m *model.Machine) { *m = away(*m, now.Add(-time.Hour)); m.PausedSince = now }, fallsTo: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := winPC
+			c.change(&m)
+			snap := Snapshot{Now: now, Machines: []model.Machine{laptop, m}, Queued: []model.Job{containerJob("j", 2, 2048)}, WakeGaveUp: map[string]bool{"win-pc": c.gaveUp}}
+			if c.full {
+				full := containerJob("full", 12, 15000)
+				full.State, full.Machine = model.StateRunning, "win-pc"
+				snap.Running = []model.Job{full}
+			}
+			acts := Plan(snap)
+			on := ""
+			for _, a := range acts {
+				if a.Kind == ActionStart {
+					on = a.Machine
+				}
+				if a.Kind == ActionWait && a.Machine == "laptop" {
+					t.Errorf("it would wake the laptop: %+v", a)
+				}
+			}
+			if (on == "laptop") != c.fallsTo {
+				t.Fatalf("fallback %v, got %+v", c.fallsTo, acts)
+			}
+			if c.fallsTo && !strings.HasPrefix(acts[0].Reason, "on the fallback machine laptop: win-pc ") {
+				t.Errorf("it doesn't say why: %q", acts[0].Reason)
+			}
+		})
+	}
+}
+
+// The note names each machine it stands in for.
+func TestAFallbackStartSaysWhoIsAway(t *testing.T) {
+	now := time.Now()
+	winPC, laptop := fallbackFleet()
+	since := now.Add(-time.Hour)
+	winPC = away(winPC, since)
+	server := winHost("build-box")
+	server.Online, server.ShutDownAt = false, since
+	acts := Plan(Snapshot{Now: now, Machines: []model.Machine{laptop, winPC, server}, Queued: []model.Job{containerJob("j", 2, 2048)}})
+	at := SinceClock(since, now)
+	if want := "on the fallback machine laptop: win-pc is offline since " + at + ", build-box is off since " + at; len(acts) != 1 || acts[0].Reason != want {
+		t.Fatalf("got %+v, want %q", acts, want)
+	}
+}
+
+// One regular machine that is only busy keeps every job off the fallback,
+// but not a job only the machine that is away could run.
+func TestFallbackGoesByTheMachinesThatCouldRunTheJob(t *testing.T) {
+	now := time.Now()
+	winPC, laptop := fallbackFleet()
+	winPC = away(winPC, now.Add(-time.Hour))
+	small := winHost("small")
+	small.MemTotalMB, small.MemAvailMB, small.Docker.MemMB = 6144, 5500, 6144
+	full := containerJob("full", 2, 5000)
+	full.State, full.Machine = model.StateRunning, "small"
+	snap := Snapshot{Now: now, Machines: []model.Machine{laptop, winPC, small}, Running: []model.Job{full}, Queued: []model.Job{containerJob("j", 2, 2048)}}
+	if acts := Plan(snap); len(acts) != 0 {
+		t.Fatalf("a full machine that could run it is online: %+v", acts)
+	}
+	snap.Queued = []model.Job{containerJob("big", 2, 8192)}
+	if acts := Plan(snap); len(acts) != 1 || acts[0].Machine != "laptop" {
+		t.Fatalf("only win-pc could run it, and is away: %+v", acts)
+	}
+	// Bigger than win-pc's Linux VM: it would run there with less, so it
+	// does on the laptop too.
+	snap.Machines, snap.Running = []model.Machine{laptop, winPC}, nil
+	snap.Queued = []model.Job{containerJob("huge", 2, 20480)}
+	if acts := Plan(snap); len(acts) != 1 || acts[0].Machine != "laptop" || acts[0].ClampNote == "" {
+		t.Fatalf("a job clamped wherever it runs: %+v", acts)
+	}
+	// Nothing regular could ever run a macOS job: a person picks the laptop.
+	mac := model.Job{ID: "mac", State: model.StateQueued, CreatedAt: now, SnapshotRef: "s", WorkDir: "/w", Needs: model.Needs{Cores: 2, MemMB: 2048, Features: []string{"darwin"}}}
+	snap.Queued = []model.Job{mac}
+	if acts := Plan(snap); len(acts) != 0 {
+		t.Fatalf("a macOS job went to the fallback machine by itself: %+v", acts)
+	}
+}
+
+// What the fallback machine is never asked to do: a job that uses a GPU, by
+// any of the ways to ask for one, however long the others are away.
+func TestFallbackNeverTakesGPUJobs(t *testing.T) {
+	now := time.Now()
+	winPC, laptop := fallbackFleet()
+	winPC = away(winPC, now.Add(-time.Hour))
+	// One that could: a fallback machine with a card of its own.
+	workstation := winHost("workstation", "cuda", "opengl")
+	workstation.Fallback = true
+	workstation.GPUs = []model.GPU{{Vendor: "nvidia", MemMB: 24576, Caps: []string{"cuda", "opengl"}}}
+	workstation.Docker.GPU = true
+	gpuMem, image := containerJob("gpu-mem", 2, 2048), containerJob("image", 2, 2048)
+	gpuMem.Needs.GPUMemMB = 2048
+	image.Container.GPU = true
+	metal := model.Job{ID: "metal", State: model.StateQueued, CreatedAt: now, SnapshotRef: "s", WorkDir: "/w", Needs: model.Needs{Cores: 2, MemMB: 2048, Features: []string{"darwin", "metal"}}}
+	pinned := containerJob("pinned", 2, 2048, "cuda", "on:workstation")
+	pinned.PinMachine = "workstation"
+	for _, j := range []model.Job{containerJob("cuda", 2, 2048, "cuda"), containerJob("gpu", 2, 2048, "gpu"), containerJob("opengl", 2, 2048, "opengl"), gpuMem, image, metal, pinned} {
+		if ok, why := FallbackFor([]model.Machine{laptop, workstation, winPC}, nil, j, j.Needs, now); ok || !why.GPU {
+			t.Errorf("%s: allowed %v, %+v", j.ID, ok, why)
+		}
+		if acts := Plan(Snapshot{Now: now, Machines: []model.Machine{laptop, workstation, winPC}, Queued: []model.Job{j}}); len(acts) != 0 {
+			t.Errorf("%s: %+v", j.ID, acts)
+		}
+	}
+}
+
+// A person's own choice stands: a job sent there by name, or from there
+// with --here, runs whatever the others do.
+func TestAJobSentToTheFallbackMachineRunsThere(t *testing.T) {
+	now := time.Now()
+	winPC, laptop := fallbackFleet()
+	pinned := containerJob("pinned", 2, 2048, "on:laptop")
+	pinned.PinMachine = "laptop"
+	here := model.Job{ID: "here", State: model.StateQueued, CreatedAt: now, Here: true, WorkDir: "/w", Needs: model.Needs{Cores: 2, MemMB: 2048, Features: []string{"metal", "on:laptop"}}}
+	for _, j := range []model.Job{pinned, here} {
+		if acts := Plan(Snapshot{Now: now, Machines: []model.Machine{laptop, winPC}, Queued: []model.Job{j}}); len(acts) != 1 || acts[0].Kind != ActionStart || acts[0].Machine != "laptop" || acts[0].Reason != "" {
+			t.Errorf("%s: %+v", j.ID, acts)
+		}
+	}
+}
+
+// The regular machine back: the next job is its again.
+func TestWorkGoesBackToTheRegularMachine(t *testing.T) {
+	now := time.Now()
+	winPC, laptop := fallbackFleet()
+	job := containerJob("j", 2, 2048)
+	if acts := Plan(Snapshot{Now: now, Machines: []model.Machine{laptop, winPC}, Queued: []model.Job{job}}); len(acts) != 1 || acts[0].Machine != "win-pc" {
+		t.Fatalf("%+v", acts)
+	}
+}
+
+// Overflow takes work before the fallback machine does.
+func TestOverflowComesBeforeFallback(t *testing.T) {
+	now := time.Now()
+	winPC, laptop := fallbackFleet()
+	burst := winHost("burst")
+	burst.CommandPower, burst.AutoSleep = true, true
+	machines := []model.Machine{laptop, away(winPC, now.Add(-time.Hour)), burst}
+	if acts := Plan(Snapshot{Now: now, Machines: machines, Queued: []model.Job{containerJob("j", 2, 2048)}}); len(acts) != 1 || acts[0].Machine != "burst" {
+		t.Fatalf("%+v", acts)
+	}
+	// Nor before Takt tried to start it.
+	burst.Online, burst.AsleepSince = false, now
+	machines[2] = burst
+	if acts := Plan(Snapshot{Now: now, Machines: machines, Queued: []model.Job{containerJob("j", 2, 2048)}}); len(acts) != 1 || acts[0].Kind != ActionWait || acts[0].Machine != "burst" {
+		t.Fatalf("%+v", acts)
+	}
+}
+
+// An asleep fallback machine stays asleep, whoever is away.
+func TestAFallbackMachineIsNoMachineToWake(t *testing.T) {
+	now := time.Now()
+	winPC, laptop := fallbackFleet()
+	laptop.Online, laptop.AsleepSince, laptop.AutoSleep = false, now, true
+	laptop.Power = &power.Info{Wakeable: true, CanSuspend: true}
+	if WakeableForWork(laptop) || WakesForWork(laptop) {
+		t.Error("Takt would wake it for work")
+	}
+	if acts := Plan(Snapshot{Now: now, Machines: []model.Machine{laptop, away(winPC, now.Add(-time.Hour))}, Queued: []model.Job{containerJob("j", 2, 2048)}}); len(acts) != 0 {
+		t.Fatalf("%+v", acts)
+	}
+}

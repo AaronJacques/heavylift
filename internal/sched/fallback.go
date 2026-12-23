@@ -1,0 +1,186 @@
+package sched
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"takt.now/takt/internal/model"
+)
+
+// A fallback machine (model.Machine.Fallback) stands in for the regular
+// ones: it takes a job only while every regular machine that could run it
+// is away. One that is full, stopped, draining or being woken isn't away,
+// and the job waits for it as it would without a fallback machine.
+
+// FallbackAfter is how long a regular machine must be offline without a
+// word before a fallback machine takes its work: a worker that restarts to
+// update, or a network blip, is back sooner.
+const FallbackAfter = 2 * time.Minute
+
+// FallbackWhy is what FallbackFor went by, for the wait reason and the note
+// on a job's start.
+type FallbackWhy struct {
+	// GPU: the job uses a GPU, which no fallback machine ever takes.
+	GPU bool
+	// Able are the regular machines that could run the job, were they awake
+	// and idle. None: the job never moves to a fallback machine by itself.
+	Able []model.Machine
+	// Until is when the last of Able counts as away, when all that keeps the
+	// job from a fallback machine is how short they have been offline.
+	Until time.Time
+}
+
+// FallbackFor says whether a fallback machine may take job j, sized n, now:
+// never one that uses a GPU, always one a person sent there (--machine,
+// --here), else only while every regular machine that could run it is away.
+// gaveUp names the machines whose wake took too long (Snapshot.WakeGaveUp).
+func FallbackFor(machines []model.Machine, gaveUp map[string]bool, j model.Job, n model.Needs, now time.Time) (bool, FallbackWhy) {
+	if j.Here {
+		return true, FallbackWhy{}
+	}
+	if UsesGPU(j, n) {
+		return false, FallbackWhy{GPU: true, Able: ableFor(machines, j, n, now)}
+	}
+	if j.PinMachine != "" {
+		return true, FallbackWhy{}
+	}
+	why := FallbackWhy{Able: ableFor(machines, j, n, now)}
+	ok := len(why.Able) > 0
+	for _, m := range why.Able {
+		away, at := awayAt(m, gaveUp[m.Name], now)
+		if away {
+			continue
+		}
+		if ok = false; at.IsZero() {
+			why.Until = time.Time{}
+			break
+		}
+		if at.After(why.Until) {
+			why.Until = at
+		}
+	}
+	return ok, why
+}
+
+// UsesGPU says whether j asks for a GPU in any way: a capability, GPU
+// memory, or a devcontainer that requires one.
+func UsesGPU(j model.Job, n model.Needs) bool {
+	return n.GPUMemMB > 0 || asksGPUCap(n.Features) || j.Container != nil && j.Container.GPU
+}
+
+// ableFor are the regular machines that could run j, sized n. When none is
+// big enough, they are those it would run on with less (ClampNeeds).
+func ableFor(machines []model.Machine, j model.Job, n model.Needs, now time.Time) []model.Machine {
+	for _, n := range []model.Needs{n, leastOf(n)} {
+		var able []model.Machine
+		for _, m := range machines {
+			if !m.Fallback && couldRun(m, j, n, now) {
+				able = append(able, m)
+			}
+		}
+		if len(able) > 0 {
+			return able
+		}
+	}
+	return nil
+}
+
+// leastOf is n at the smallest size a clamped job runs with.
+func leastOf(n model.Needs) model.Needs {
+	n.MemMB, n.Cores = 0, 1
+	return n
+}
+
+// FitsOnceAwake says whether m, shown as it will be awake, runs j, sized n:
+// it is big enough, or no machine is and j runs there with less. Without
+// the second, nothing ever woke the only machine for a job that had learned
+// to be bigger than it.
+func FitsOnceAwake(machines []model.Machine, m model.Machine, j model.Job, n model.Needs, now time.Time) bool {
+	if MachineFitsStatic(m, j, n, now) {
+		return true
+	}
+	return MachineFitsStatic(m, j, leastOf(n), now) && !slices.ContainsFunc(machines, func(o model.Machine) bool {
+		return !o.Fallback && couldRun(o, j, n, now)
+	})
+}
+
+// couldRun says whether m runs j once it is awake and idle, whatever keeps
+// it from any job now: asleep, away, stopped, draining, or a failure of j's
+// there a moment ago.
+func couldRun(m model.Machine, j model.Job, n model.Needs, now time.Time) bool {
+	m = awakeAs(m)
+	m.PausedSince, m.DrainingSince, m.ShutDownAt = time.Time{}, time.Time{}, time.Time{}
+	m.LidClosed, m.WakeFailures = false, 0
+	j.TriedMachines = nil
+	return MachineFitsStatic(m, j, n, now)
+}
+
+// awayAt says whether regular machine m is away: it can't take work, and
+// Takt can't bring it back. When it only hasn't been offline for long
+// enough, at is when it counts as away.
+func awayAt(m model.Machine, gaveUp bool, now time.Time) (away bool, at time.Time) {
+	switch {
+	case m.Online && !m.Asleep():
+		return false, time.Time{}
+	case WakesForWork(m):
+		return gaveUp || m.WakeFailures > 0, time.Time{}
+	case m.Asleep(), m.WontWake(), m.LidClosed, m.WaitingForLogin(), m.Off():
+		return true, time.Time{}
+	}
+	at = m.OfflineSince.Add(FallbackAfter)
+	return !now.Before(at), at
+}
+
+// AwayWords says how machine m is away, after its name: "is offline since
+// 14:02".
+func AwayWords(m model.Machine, now time.Time) string {
+	switch {
+	case m.LidClosed:
+		return "is asleep since " + SinceClock(m.AsleepSince, now) + " (lid closed)"
+	case m.WontWake():
+		return m.WontWakeWhy()
+	case m.Off(), m.WaitingForLogin():
+		return "is " + OffState(m, now)
+	case WakesForWork(m):
+		return "didn't wake"
+	case m.Asleep():
+		return "is asleep since " + SinceClock(m.AsleepSince, now) + " and Takt can't wake it"
+	case m.OfflineSince.IsZero():
+		return "is offline"
+	}
+	return "is offline since " + SinceClock(m.OfflineSince, now)
+}
+
+// fallbackNote says why a job runs on fallback machine m, "" when a person
+// sent it there.
+func fallbackNote(m model.Machine, why FallbackWhy, now time.Time) string {
+	if len(why.Able) == 0 {
+		return ""
+	}
+	var away []string
+	for _, a := range why.Able {
+		away = append(away, a.Name+" "+AwayWords(a, now))
+	}
+	return "on the fallback machine " + m.Name + ": " + strings.Join(away, ", ")
+}
+
+// withoutFallback is machines less the fallback ones, for a job none of
+// them may take.
+func withoutFallback(machines []model.Machine) []model.Machine {
+	return slices.DeleteFunc(slices.Clone(machines), func(m model.Machine) bool { return m.Fallback })
+}
+
+// WakesForWork says whether Takt sends m a wake packet, or runs its wake
+// command, for a queued job that fits it: it is asleep, or an auto-sleep
+// machine that dropped off on its own (a Mac that went back to sleep after
+// a network wake) or was shut down, which Wake-on-LAN may turn on if its
+// firmware allows. Never a fallback machine: it helps when it is there.
+func WakesForWork(m model.Machine) bool {
+	dozed := !m.Online && m.AutoSleep && !m.WaitingForLogin()
+	canWake := m.Power != nil && m.Power.Wakeable
+	if m.CommandPower {
+		canWake = m.AutoSleep
+	}
+	return (m.Asleep() || dozed) && canWake && !m.Fallback && !m.Paused() && !m.Draining() && !m.WontWake() && !m.LidClosed
+}

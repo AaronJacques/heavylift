@@ -149,6 +149,19 @@ Sleeping machines are capacity too. When a job has no feasible awake machine, or
 
 An auto-sleep machine sleeps after 10 minutes with no jobs (or the time set for it with `takt machine set MACHINE --auto-sleep-after`), when nothing queued could run on it. See [Sleep and wake machines](/sleep-and-wake/).
 
+## Fallback machines
+
+A machine set to `--fallback on` (a laptop someone works on) stands in for the others. For each job, Takt looks at the regular machines that could run it once awake and idle, and the fallback machine is a candidate only while all of them are away:
+
+| A regular machine that could run the job | Away? |
+| :--- | :--- |
+| online, even when it is full, has jobs off, is draining or just failed the job | no |
+| asleep or dropped off, and Takt can wake it | once a wake went unanswered for 3 minutes |
+| shut down, its lid closed, or asleep with no way to wake it | yes |
+| offline without a word | after 2 minutes |
+
+A job that uses a GPU (a GPU feature, `--gpu-mem`, or a devcontainer that requires one) never goes to a fallback machine, and neither does one no regular machine could ever run. `--machine` and `--here` still send work there, GPU jobs with `--machine` excepted. Overflow workers come first. The job's log and `takt status` say what happened: *on the fallback machine laptop: win-pc is offline since 14:02*.
+
 ## Learned sizing
 
 Agents are bad at guessing resource requests. They over-ask by habit, which strands capacity, or under-ask, which gets jobs killed. Takt forecasts instead. Each job has a kind (its name, within its project), and every run records its peak memory and average cores.

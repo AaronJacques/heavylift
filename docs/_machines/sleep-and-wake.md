@@ -24,6 +24,8 @@ takt machine set build-box --auto-sleep-after default
 
 It stays set while auto-sleep is off. When queued work has no room on an awake machine without overcommitting it, the coordinator sends a Wake-on-LAN packet and holds the job for that machine for up to 3 minutes.
 
+Takt never wakes a [fallback machine](/add-machines/#a-laptop-you-work-on) for work. A fallback machine takes the job when the one Takt wakes doesn't come back in those 3 minutes, and each job it takes sends that machine another packet.
+
 Packets don't cross routers, so another awake machine on the same network sends them. A machine that doesn't come back after 3 tries is marked **won't wake**, and jobs only it can run wait until it connects again. Wake-on-LAN on laptops that use Modern Standby isn't verified yet.
 
 ### What setup changes

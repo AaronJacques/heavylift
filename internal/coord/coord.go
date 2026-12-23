@@ -1070,7 +1070,15 @@ func (c *Coordinator) scheduleTick() {
 			unplaced = append(unplaced, j)
 		}
 	}
-	c.powerTickForLocked(machines, running, unplaced, history, now, wakeTargets)
+	// A job on a fallback machine still tries to wake the ones it stands in
+	// for: after one lost packet they would sleep on while it does their work.
+	wanting := slices.Clone(unplaced)
+	for _, l := range toLaunch {
+		if l.m.Fallback {
+			wanting = append(wanting, l.job)
+		}
+	}
+	c.powerTickForLocked(machines, running, wanting, history, now, wakeTargets)
 	drained := c.removeDrainedLocked(machines, running)
 	shed := c.shedForMemoryLocked(machines, running, now)
 	c.mu.Unlock()
