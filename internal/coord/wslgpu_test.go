@@ -148,3 +148,28 @@ func TestAJobWhoseWSLGPUIsGoneWaitsInTheQueue(t *testing.T) {
 		t.Errorf("after a check that passed: %+v", acts)
 	}
 }
+
+// The queue's one sentence says a job waits for the check of a machine's
+// containers' GPU, whatever the check itself waits for: not for an image,
+// nor for room.
+func TestAWaitForTheGPUCheckIsWordedAsOne(t *testing.T) {
+	now := time.Now()
+	for _, note := range []string{
+		"checking with NVIDIA's sample image that a container computes with CUDA (once, a few minutes)",
+		"checking again with NVIDIA's sample image that a container computes with CUDA, after: exit status 1",
+		"waits for 1 GB of free GPU memory to check that a container computes with CUDA",
+		"waits for free GPU memory: the check found none; Takt checks again in 50 min, or when takt doctor runs",
+	} {
+		one := sleepyWindowsGPU(note)
+		two := one
+		two.Name = "win-two"
+		w := waitWordsFor(cudaContainerJob(), []model.MachineStatus{{Machine: one}}, map[string]sched.Usage{}, "", nil, false, now)
+		if w.short != "Waits for win-pc to check its containers' GPU" || !strings.HasSuffix(w.why, note) {
+			t.Errorf("%q: %q, in full %q", note, w.short, w.why)
+		}
+		w = waitWordsFor(cudaContainerJob(), []model.MachineStatus{{Machine: one}, {Machine: two}}, map[string]sched.Usage{}, "", nil, false, now)
+		if w.short != "Waits for a machine to check its containers' GPU" {
+			t.Errorf("two machines, %q: %q", note, w.short)
+		}
+	}
+}

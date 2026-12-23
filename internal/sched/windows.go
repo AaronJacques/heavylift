@@ -215,6 +215,12 @@ func InWindowsVM(m model.Machine, j model.Job) bool {
 	return m.HasFeature("windows-vm") && wantsWindowsVM(j)
 }
 
+const wslGivesContainers = "its Linux VM (WSL 2) gives containers "
+
+// WSLNoGPUYet starts the refusal of a Windows machine that hasn't finished
+// checking whether containers reach its GPU.
+const WSLNoGPUYet = wslGivesContainers + "no GPU yet: "
+
 // WSLGPURefusal is why container job j, sized n, can't use the GPU it asks
 // for in Windows machine m's Linux VM (WSL 2), or the zero Refusal. m's own
 // GPU features are Windows': a container gets only what one there has
@@ -236,7 +242,7 @@ func WSLGPURefusal(m model.Machine, j model.Job, n model.Needs) Refusal {
 	if len(asked) == 0 {
 		return Refusal{}
 	}
-	const vm = "its Linux VM (WSL 2) gives containers "
+	const vm = wslGivesContainers
 	for _, c := range asked {
 		if c != "cuda" {
 			return Refusal{State: vm + "only cuda; its " + c + " serves Windows jobs (--feature windows)"}
@@ -249,7 +255,7 @@ func WSLGPURefusal(m model.Machine, j model.Job, n model.Needs) Refusal {
 		if why, failed := strings.CutPrefix(r.Detail, model.ContainerGPUFailed); failed {
 			return Refusal{State: vm + "no GPU: " + why}
 		}
-		return Refusal{State: vm + "no GPU yet: " + r.Detail, Busy: true}
+		return Refusal{State: WSLNoGPUYet + r.Detail, Busy: true}
 	}
 	return Refusal{State: vm + "no GPU: its worker is older than the coordinator and can't check it; it takes the job once it updates"}
 }

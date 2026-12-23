@@ -52,6 +52,7 @@ const (
 	lackVMMemory
 	lackPressure
 	lackGPU
+	lackGPUCheck
 	lackDisk
 	lackVMDisk
 	lackVMSlot
@@ -64,6 +65,8 @@ const (
 func lackOf(r sched.Refusal) lack {
 	s := r.State
 	switch {
+	case strings.HasPrefix(s, sched.WSLNoGPUYet):
+		return lackGPUCheck // before what the check itself says it waits for
 	case strings.HasPrefix(s, "has room"):
 		return lackStarting
 	case strings.Contains(s, "(lid closed)"):
@@ -130,6 +133,8 @@ func oneMachineSentence(label string, r sched.Refusal, n model.Needs) string {
 			return "Waits for memory pressure on " + label + " to ease"
 		case lackGPU:
 			return "Waits for GPU memory on " + label
+		case lackGPUCheck:
+			return "Waits for " + label + " to check its containers' GPU"
 		case lackDisk:
 			return "Waits for disk space on " + label
 		case lackVMDisk:
@@ -240,6 +245,8 @@ func severalSentence(could []model.MachineStatus, refusals []sched.Refusal, n mo
 		return "Waits for an image to download" + where
 	case len(kinds) == 1 && kinds[lackGPU]:
 		return "Waits for GPU memory" + where
+	case len(kinds) == 1 && kinds[lackGPUCheck]:
+		return "Waits for a machine to check its containers' GPU"
 	}
 	return "Waits for capacity"
 }
