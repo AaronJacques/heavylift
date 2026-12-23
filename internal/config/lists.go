@@ -247,56 +247,67 @@ func listIn(data []byte) ([]string, error) {
 func separates(r rune) bool { return r == ',' || unicode.IsSpace(r) }
 
 // Check refuses a list that can't be what was meant, once every repository
-// of the job is taken: a pattern can name files of a submodule only.
+// of the job is taken: a pattern can name files of a submodule only. Where
+// the list may be right and only this checkout lacks the files, it doesn't:
+// the job's notes name each pattern without a match anyway.
 func (s *Lists) Check() error {
 	for _, l := range s.taken {
-		if len(l.patterns) == 0 {
-			continue
-		}
-		var unused []string
+		var unused, joined []string
 		hits := false
 		for _, p := range l.patterns {
 			used := s.Used[gitship.ExcludeRule{File: l.file()}.PatternKey(p)]
-			name := strings.TrimSpace(strings.TrimPrefix(p, "!"))
-			if !used && strings.ContainsFunc(name, separates) && !(p[0] == '!' && s.listed(l.root, p[1:])) {
-				return fmt.Errorf("%s: exclude: %q matches no file and reads like several patterns in one, so what they name would be sent: write one a line, each after \"- \" (for a space or comma in a file's name, write ? in its place)", l.file(), p)
+			name, back := strings.CutPrefix(p, "!")
+			if !used && strings.ContainsFunc(strings.TrimSpace(name), separates) && !(back && s.listed(l.root, name)) {
+				joined = append(joined, p)
 			}
-			if !strings.HasPrefix(p, "!") {
+			if !back {
 				hits = hits || used
 				unused = append(unused, p)
 			}
 		}
-		if hits {
-			continue
+		if wrong, err := nowhere(l, joined); err != nil {
+			return err
+		} else if len(wrong) > 0 {
+			return fmt.Errorf("%s: exclude: %q matches no file and reads like several patterns in one, so what they name would be sent: write one a line, each after \"- \" (for a space or comma in a file's name, write ? in its place)", l.file(), wrong[0])
 		}
-		wrong, err := s.nowhere(l, unused)
+		if hits || gitship.Shallow(l.root) {
+			continue // a shallow clone may lack the commit that has the file
+		}
+		subs, err := s.leftOut(l)
 		if err != nil {
 			return err
 		}
+		// One with a wildcard may be there for files still to come.
+		unused = slices.DeleteFunc(unused, func(p string) bool {
+			return strings.ContainsAny(p, "*?[") || slices.ContainsFunc(subs, func(sub string) bool {
+				return strings.HasPrefix(strings.Trim(p, "/")+"/", sub+"/")
+			})
+		})
+		wrong, err := nowhere(l, unused)
+		if err != nil {
+			return err
+		}
+		wrong = slices.DeleteFunc(wrong, func(p string) bool { return gitship.Ignores(l.root, p) })
 		if len(wrong) > 0 {
-			return fmt.Errorf("%s: exclude matches no file, so nothing would stay on this machine, and no branch or earlier commit has a file for %q: check the spelling, or remove the key if there is nothing to keep here", l.file(), wrong)
+			return fmt.Errorf("%s: exclude matches no file, so nothing would stay on this machine, and no branch, earlier commit or .gitignore has %q: check the spelling (a file that is still to come can go into .gitignore first)", l.file(), wrong)
 		}
 	}
 	return nil
 }
 
-// nowhere are those of patterns that name no file of l's repository in any
-// state: no branch, no commit, none git ignores, and nothing in a submodule
-// that isn't sent.
-func (s *Lists) nowhere(l level, patterns []string) ([]string, error) {
+// leftOut are the submodules of l's repository that aren't sent, so nobody
+// looked into them.
+func (s *Lists) leftOut(l level) ([]string, error) {
 	subs, err := gitship.SubmodulePaths(l.root)
-	if err != nil {
-		return nil, err
-	}
-	subs = slices.DeleteFunc(subs, func(p string) bool {
+	return slices.DeleteFunc(subs, func(p string) bool {
 		dir := filepath.Join(l.root, filepath.FromSlash(p))
 		return slices.ContainsFunc(s.taken, func(t level) bool { return t.root == dir })
-	})
-	patterns = slices.DeleteFunc(slices.Clone(patterns), func(p string) bool {
-		return slices.ContainsFunc(subs, func(sub string) bool {
-			return strings.HasPrefix(strings.Trim(p, "/")+"/", sub+"/")
-		})
-	})
+	}), err
+}
+
+// nowhere are those of patterns that name no file of l's repository in any
+// state: no branch, no commit, and none git ignores.
+func nowhere(l level, patterns []string) ([]string, error) {
 	if len(patterns) == 0 {
 		return nil, nil
 	}
@@ -313,7 +324,7 @@ func (s *Lists) nowhere(l level, patterns []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(patterns, func(p string) bool { return used[r.PatternKey(p)] }), nil
+	return slices.DeleteFunc(slices.Clone(patterns), func(p string) bool { return used[r.PatternKey(p)] }), nil
 }
 
 // Any says whether a list holds for the repository at root, its own, one

@@ -382,6 +382,7 @@ func TestNothingIsSentWhenExcludeCannotBeApplied(t *testing.T) {
 		"folded":                       {"takt.yml": "exclude: >\n  prod.json\n  sub/\n"},
 		"only !":                       {"takt.yml": "exclude: ['!prod.json']\n"},
 		"no match at all":              {"takt.yml": "exclude: [prdo.json, '*.p12']\n"},
+		"no match, several in one":     {"takt.yml": "exclude: 'sub/*.p12, prod.json'\n", ".gitignore": "sub/*.p12*\n"},
 		"no match, one known":          {"takt.yml": "exclude: [.env, prdo.json]\n", ".gitignore": ".env\n", ".env": "x\n"},
 		"the --with's matches nothing": {"takt.yml": "with: ../tools\n", "../tools/takt.yml": "exclude: prdo.json\n"},
 		"in the --with":                {"takt.yml": "with: ../tools\n", "../tools/takt.yml": "exclude: [\n"},
@@ -469,6 +470,54 @@ func TestExcludeSaysWhatStaysAndWhatMatchesNothing(t *testing.T) {
 	if _, said = ship("vendor/lib/keys/"); !strings.Contains(said, "warning") {
 		t.Errorf("%s", said)
 	}
+}
+
+// The same list holds in every checkout of a project, also where the files
+// it names are missing: git ignores them, a branch dropped them, or they are
+// still to come. That warns, and the job runs.
+func TestAListWithoutAMatchThatMayBeRight(t *testing.T) {
+	project := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		t.Parallel()
+		files["Dockerfile"] = "FROM scratch\n"
+		return gitRepo(t, files)
+	}
+	warns := func(t *testing.T, dir string) {
+		t.Helper()
+		ctx, notes := WithNotes(context.Background())
+		j := model.Job{ID: "j", Command: "true", WorkDir: dir}
+		if _, err := ShipProject(ctx, NewClient(t.TempDir()), nil, &j); err != nil {
+			t.Error(err)
+		} else if said := strings.Join(notes.Lines(), "\n"); !strings.Contains(said, "matches no file") || !gitship.Filtered(j.RepoID) {
+			t.Errorf("to %s: %s", j.RepoID, said)
+		}
+	}
+	t.Run("ignored, in a new worktree", func(t *testing.T) {
+		app := project(t, map[string]string{"takt.yml": "exclude: .env.production\n", ".gitignore": ".env*\n"})
+		tree := filepath.Join(t.TempDir(), "tree")
+		gitIn(t, app, "worktree", "add", "-q", tree)
+		warns(t, tree)
+	})
+	t.Run("ignored in a folder", func(t *testing.T) {
+		warns(t, project(t, map[string]string{"takt.yml": "exclude: [.env.production, web/keys/]\n", "web/.gitignore": ".env.production\nkeys/\n"}))
+	})
+	t.Run("wildcards, to be safe", func(t *testing.T) {
+		warns(t, project(t, map[string]string{"takt.yml": "exclude: ['*.p12', '*.pem']\n"}))
+	})
+	t.Run("a shallow clone of a branch without the file", func(t *testing.T) {
+		app := project(t, map[string]string{"takt.yml": "exclude: prod.json\n", "prod.json": "secret\n"})
+		gitIn(t, app, "rm", "-q", "prod.json")
+		gitIn(t, app, "commit", "-qm", "gone")
+		clone := filepath.Join(t.TempDir(), "clone")
+		gitIn(t, app, "clone", "-q", "--depth", "1", "file://"+filepath.ToSlash(app), clone)
+		warns(t, clone)
+	})
+	t.Run("a space in a name that this branch dropped", func(t *testing.T) {
+		app := project(t, map[string]string{"takt.yml": "exclude: 'Client Data/'\n", "Client Data/x": "secret\n"})
+		gitIn(t, app, "rm", "-rq", "Client Data")
+		gitIn(t, app, "commit", "-qm", "gone")
+		warns(t, app)
+	})
 }
 
 // An image built before exclude can hold the files (COPY . .): the list is

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"path"
 	"strconv"
 	"strings"
 )
@@ -129,6 +130,22 @@ func EveryFile(repoRoot string) ([]string, error) {
 func IgnoredFiles(repoRoot string) ([]string, error) {
 	out, err := outputGitEnv(repoRoot, OwnEnv(), "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
 	return splitZ(out), err
+}
+
+// Ignores says whether a .gitignore of repoRoot names what pattern p does (a
+// path, or a name in any folder), whether or not there is such a file.
+func Ignores(repoRoot, p string) bool {
+	p = strings.TrimPrefix(p, "/")
+	paths := []string{p}
+	if !strings.Contains(strings.TrimSuffix(p, "/"), "/") {
+		below, _ := FilesBelow(repoRoot, ".gitignore")
+		for _, f := range below {
+			paths = append(paths, strings.TrimSuffix(f, path.Base(f))+p)
+		}
+	}
+	// It fails when none of them is ignored.
+	_, err := pipeGitEnv(repoRoot, OwnEnv(), strings.NewReader(strings.Join(paths, "\x00")+"\x00"), "check-ignore", "-z", "--stdin", "--no-index")
+	return err == nil
 }
 
 // SubmodulePaths are the folders of repoRoot's submodules, checked out or not.
