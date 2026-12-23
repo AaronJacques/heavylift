@@ -83,7 +83,7 @@ func (c *Coordinator) PlanData(j model.Job) (DataPlan, error) {
 	}
 	var plan DataPlan
 	for _, p := range places {
-		if p.m.Name == self && !usesGPU(j, n) {
+		if p.m.Name == self && !sched.UsesGPU(j, n) {
 			plan.SelfSide = p.side
 		}
 	}
@@ -129,12 +129,13 @@ func dataPlaces(machines []model.Machine, j model.Job, n model.Needs, now time.T
 	least := n // what a job bigger than any machine runs with (sched.ClampNeeds)
 	least.MemMB, least.Cores = min(n.MemMB, sched.MinLearnedMemMB), 1
 	for _, n := range []model.Needs{n, least} {
+		places, old, vms = nil, nil, false
 		for _, m := range machines {
 			awake := m
 			awake.Online, awake.AsleepSince, awake.ShutDownAt = true, time.Time{}, time.Time{}
 			awake.LidClosed, awake.WakeFailures = false, 0
 			switch {
-			case !sched.MachineFitsStatic(sched.OnceGPUChecked(awake, now), j, n, now):
+			case !sched.MachineFitsStatic(sched.OnceGPUChecked(awake, now), j, n, now) || m.Fallback && sched.UsesGPU(j, n):
 			case sched.InWindowsVM(m, j):
 				vms = true
 			case !m.HasFeature(model.DataFeature):
@@ -144,8 +145,8 @@ func dataPlaces(machines []model.Machine, j model.Job, n model.Needs, now time.T
 				places = append(places, dataPlace{m: m, side: side, has: hasData(m, side, ids), here: m.Online && !m.Asleep()})
 			}
 		}
-		if len(places)+len(old) > 0 || vms {
-			break
+		if len(old) > 0 || vms || slices.ContainsFunc(places, func(p dataPlace) bool { return !p.m.Fallback }) {
+			break // a regular machine takes it with less before a fallback one does
 		}
 	}
 	return places, old, vms
@@ -153,22 +154,28 @@ func dataPlaces(machines []model.Machine, j model.Job, n model.Needs, now time.T
 
 // bestDataPlace is where data goes: a machine that has all of it, awake or
 // not; else the awake one that has the most of it; else one Takt can wake.
-// The machine it comes from is only asked when there is no other.
+// The machine it comes from is only asked when there is no other, and a
+// fallback one after that, even when it has it all: the work would never go
+// back to the regular ones otherwise.
 func bestDataPlace(places []dataPlace, want int, self string) *dataPlace {
+	const none = 5
 	rank := func(p dataPlace) int {
+		held := want > 0 && p.has == want
 		switch {
+		case p.m.Fallback && (p.here || held && p.m.Name != self):
+			return 4
 		case p.m.Name == self && p.here:
 			return 3
-		case p.m.Name == self:
-			return 4
-		case want > 0 && p.has == want:
+		case p.m.Name == self || p.m.Fallback:
+			return none
+		case held:
 			return 0
 		case p.here:
 			return 1
-		case canWake(p.m):
+		case sched.WakesForWork(p.m):
 			return 2
 		}
-		return 4
+		return none
 	}
 	places = slices.Clone(places)
 	slices.SortStableFunc(places, func(a, b dataPlace) int {
@@ -183,21 +190,10 @@ func bestDataPlace(places []dataPlace, want int, self string) *dataPlace {
 		}
 		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(cost(a), cost(b)), cmp.Compare(b.has, a.has))
 	})
-	if len(places) == 0 || rank(places[0]) == 4 {
+	if len(places) == 0 || rank(places[0]) == none {
 		return nil
 	}
 	return &places[0]
-}
-
-// canWake says whether Takt can wake m, which is asleep or went off by
-// itself (powerTickForLocked goes by the same).
-func canWake(m model.Machine) bool {
-	dozed := !m.Online && m.AutoSleep && !m.WaitingForLogin()
-	able := m.Power != nil && m.Power.Wakeable
-	if m.CommandPower {
-		able = m.AutoSleep
-	}
-	return (m.Asleep() || dozed) && able && !m.WontWake() && !m.LidClosed
 }
 
 // wakeForData wakes the machine for data about to be sent there, unless Takt
@@ -273,11 +269,6 @@ func dataNames(j model.Job) string {
 		return "its data folders"
 	}
 	return joinAnd(names)
-}
-
-// usesGPU says whether j, sized n, asks for a GPU in any way.
-func usesGPU(j model.Job, n model.Needs) bool {
-	return n.GPUMemMB > 0 || slices.ContainsFunc(n.Features, func(f string) bool { return model.IsGPUCapability(model.GPUCapability(f)) }) || j.Container != nil && j.Container.GPU
 }
 
 // noDataFor is how long a queued job waits while no machine has its data. A
@@ -365,6 +356,7 @@ func holdsDataOf(m model.Machine, j model.Job) bool {
 // and whatever someone sets up or turns on: "" when it may.
 func neverTakes(m model.Machine, j model.Job, now time.Time) string {
 	j.Data = nil
+	m = m.LastWithDocker() // it may be back
 	switch gpu := m.TotalGPUMemMB(j.Needs.Features...); {
 	case len(m.Features) == 0:
 		return "" // not probed yet: it may run anything
@@ -372,6 +364,8 @@ func neverTakes(m model.Machine, j model.Job, now time.Time) string {
 		return sched.UnsealedFor(m.Name)
 	case j.PinMachine != "" && !m.HasFeature("on:"+j.PinMachine):
 		return "it was sent to " + j.PinMachine
+	case m.Fallback && sched.UsesGPU(j, j.Needs):
+		return "a fallback machine runs no GPU jobs"
 	case gpu > 0 && gpu < j.Needs.GPUMemMB:
 		return fmt.Sprintf("has %s GPU memory in all, needs %s", sched.GB(gpu), sched.GB(j.Needs.GPUMemMB))
 	case j.Container != nil && len(j.Container.Compose) > 0 && m.Docker != nil && !m.Docker.Compose:

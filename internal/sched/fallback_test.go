@@ -307,3 +307,51 @@ func TestAJobOnlyTheFallbackMachineIsBigEnoughForIsRefused(t *testing.T) {
 		t.Errorf("with no regular machine that could run it: %q", why)
 	}
 }
+
+// A fallback machine that has a job's data takes it when no regular one has:
+// one of them could run it but for that. Never a GPU job.
+func TestFallbackRunsAJobOnlyItHasTheDataFor(t *testing.T) {
+	now := time.Now()
+	id := strings.Repeat("a", 64)
+	has := func(m model.Machine) model.Machine {
+		m.Data = []model.DataHolding{{ID: id, Side: DataSide(m, containerJob("j", 1, 1))}}
+		return m
+	}
+	winPC, laptop := fallbackFleet()
+	winPC.Features, laptop.Features = append(winPC.Features, model.DataFeature), append(laptop.Features, model.DataFeature)
+	card := func(name string) model.Machine {
+		m := winHost(name, "cuda", model.DataFeature)
+		m.GPUs, m.Docker.GPU = []model.GPU{{Vendor: "nvidia", MemMB: 24576, Caps: []string{"cuda"}}}, true
+		return m
+	}
+	server, workstation := card("server"), card("workstation")
+	workstation.Fallback = true
+	noDocker := model.Machine{Name: "server", OS: "linux", Online: true, Cores: 16, MemTotalMB: 65536, MemAvailMB: 60000, Features: []string{"linux", "git", model.DataFeature}}
+	j, gpu := containerJob("j", 2, 2048), containerJob("j", 2, 2048, "cuda")
+	j.Data = []model.DataSet{{Path: "data/images", ID: id}}
+	gpu.Data = j.Data
+	for name, c := range map[string]struct {
+		j        model.Job
+		machines []model.Machine
+		on, note string
+	}{
+		"only the laptop has it":        {j, []model.Machine{winPC, has(laptop)}, "laptop", "on the fallback machine laptop: win-pc doesn't have its data"},
+		"both have it":                  {j, []model.Machine{has(winPC), has(laptop)}, "win-pc", ""},
+		"the PC has it, just gone":      {j, []model.Machine{away(has(winPC), now.Add(-time.Minute)), has(laptop)}, "", ""},
+		"neither has it":                {j, []model.Machine{winPC, laptop}, "", ""},
+		"no regular one could run it":   {j, []model.Machine{noDocker, has(laptop)}, "", ""},
+		"a GPU job":                     {gpu, []model.Machine{server, has(workstation)}, "", ""},
+		"a GPU job, the server is away": {gpu, []model.Machine{away(server, now.Add(-time.Hour)), has(workstation)}, "", ""},
+		"a GPU job, both have it":       {gpu, []model.Machine{has(server), has(workstation)}, "server", ""},
+	} {
+		on, note := "", ""
+		for _, a := range Plan(Snapshot{Now: now, Machines: c.machines, Queued: []model.Job{c.j}}) {
+			if a.Kind == ActionStart {
+				on, note = a.Machine, a.Reason
+			}
+		}
+		if on != c.on || c.note != "" && note != c.note {
+			t.Errorf("%s: runs on %q (%s), want %q (%s)", name, on, note, c.on, c.note)
+		}
+	}
+}

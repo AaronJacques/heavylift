@@ -28,6 +28,10 @@ type FallbackWhy struct {
 	// Able are the regular machines that could run the job, were they awake
 	// and idle. None: the job never moves to a fallback machine by itself.
 	Able []model.Machine
+	// NoData are the regular machines that could run the job if they had its
+	// data folders, when that is all they lack: a fallback machine that has
+	// them may run it then.
+	NoData []model.Machine
 	// Waiting are those of Able that aren't away.
 	Waiting []model.Machine
 	// Until is when the last of Waiting counts as away, when all that keeps
@@ -37,7 +41,8 @@ type FallbackWhy struct {
 
 // FallbackFor says whether a fallback machine may take job j, sized n, now:
 // never one that uses a GPU, always one a person sent there (--machine,
-// --here), else only while every regular machine that could run it is away.
+// --here), else only while every regular machine that could run it is away,
+// or lacks its data.
 // gaveUp names the machines whose wake took too long (Snapshot.WakeGaveUp).
 func FallbackFor(machines []model.Machine, gaveUp map[string]bool, j model.Job, n model.Needs, now time.Time) (bool, FallbackWhy) {
 	if j.Here {
@@ -48,6 +53,11 @@ func FallbackFor(machines []model.Machine, gaveUp map[string]bool, j model.Job, 
 		return !why.GPU, why
 	}
 	why.Able = ableFor(machines, j, n, now)
+	if len(why.Able) == 0 && len(j.Data) > 0 {
+		j.Data = nil
+		why.NoData = ableFor(machines, j, n, now)
+		return !why.GPU && len(why.NoData) > 0, why
+	}
 	soon := true
 	for _, m := range why.Able {
 		away, at := awayAt(m, gaveUp[m.Name], now)
@@ -212,12 +222,15 @@ func AwayWords(m model.Machine, now time.Time) string {
 // fallbackNote says why a job runs on fallback machine m, "" when a person
 // sent it there.
 func fallbackNote(m model.Machine, why FallbackWhy, now time.Time) string {
-	if len(why.Able) == 0 {
-		return ""
-	}
 	var away []string
+	for _, a := range why.NoData {
+		away = append(away, a.Name+" doesn't have its data")
+	}
 	for _, a := range why.Able {
 		away = append(away, a.Name+" "+AwayWords(a, now))
+	}
+	if len(away) == 0 {
+		return ""
 	}
 	return "on the fallback machine " + m.Name + ": " + strings.Join(away, ", ")
 }

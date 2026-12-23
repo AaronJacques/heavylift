@@ -66,15 +66,19 @@ func waitWordsFor(j model.Job, machines []model.MachineStatus, used map[string]s
 		}
 		return waitWords{why: why, short: capFirst(short), n: n}
 	}
-	w, said := waitWords{}, false
-	if fallback {
+	w, said := lostDataWords(j, plain, now)
+	if !said && fallback {
 		w, said = fallbackWords(j, n, plain, fallbackOK, why, now)
 	}
 	if !said {
 		if !fallbackOK {
 			machines = slices.DeleteFunc(slices.Clone(machines), func(m model.MachineStatus) bool { return m.Fallback })
 		}
-		if w, said = dockerWords(j, n, machines, plain, now); !said {
+		docker := machines
+		if len(j.Data) > 0 { // another's Docker is no help without its data
+			docker = slices.DeleteFunc(slices.Clone(machines), func(m model.MachineStatus) bool { return !holdsDataOf(m.Machine, j) })
+		}
+		if w, said = dockerWords(j, n, docker, plain, now); !said {
 			w = refusalWords(j, n, machines, used, now)
 		}
 	}
@@ -83,6 +87,21 @@ func waitWordsFor(j model.Job, machines []model.MachineStatus, used map[string]s
 		w.why, w.room = clampNote+"; "+w.why, ""
 	}
 	return w
+}
+
+// lostDataWords says that no machine that can run j has its data: nothing
+// else matters then.
+func lostDataWords(j model.Job, machines []model.Machine, now time.Time) (waitWords, bool) {
+	lost := lostData(machines, j, now)
+	if len(lost.folders) == 0 {
+		return waitWords{}, false
+	}
+	why := lost.why()
+	if len(lost.useless) > 0 {
+		why += ": " + lost.fix()
+	}
+	return waitWords{why: why + "; Takt ends the job if that stays so for " + fmt.Sprint(int(noDataFor.Minutes())) + " minutes",
+		short: "Waits for its data", person: true}, true
 }
 
 // dockerWords says that j waits for the Docker of a machine that had one,
@@ -176,15 +195,6 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 	all := make([]model.Machine, len(machines))
 	for i, m := range machines {
 		all[i] = m.Machine
-	}
-	// Without its data on a machine that can run it, nothing else matters.
-	if lost := lostData(all, j, now); len(lost.folders) > 0 {
-		why := lost.why()
-		if len(lost.useless) > 0 {
-			why += ": " + lost.fix()
-		}
-		return waitWords{why: why + "; Takt ends the job if that stays so for " + fmt.Sprint(int(noDataFor.Minutes())) + " minutes",
-			short: "Waits for its data", person: true}
 	}
 	// A machine building its Windows image says so first; then a machine
 	// that runs it once one of its settings is on names the command.

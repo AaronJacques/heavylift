@@ -576,13 +576,16 @@ func TestMachinesKeepTheDataJobsWaitFor(t *testing.T) {
 	if got := sweep(); got == nil || len(got) != 0 {
 		t.Errorf("no job needs data: %#v (nil says this coordinator is too old to know)", got)
 	}
-	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	a, b, held, stopping := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("e", 64), strings.Repeat("f", 64)
 	for _, j := range []model.Job{
 		{ID: "wait1", State: model.StateQueued, Data: []model.DataSet{{Path: "data", ID: a}}},
 		{ID: "wait2", State: model.StateQueued, Data: []model.DataSet{{Path: "data", ID: a}}, Container: &model.Container{}},
 		{ID: "here1", State: model.StateRunning, Machine: "win-pc", Data: []model.DataSet{{Path: "data", ID: b}}},
 		{ID: "there", State: model.StateRunning, Machine: "laptop", Data: []model.DataSet{{Path: "data", ID: strings.Repeat("c", 64)}}},
 		{ID: "ended", State: model.StateDone, Machine: "win-pc", Data: []model.DataSet{{Path: "data", ID: strings.Repeat("d", 64)}}},
+		// They may go on there: its link dropped, or it hasn't answered the stop.
+		{ID: "held", State: model.StateRunning, Machine: "win-pc", Held: true, StopUnheard: true, Data: []model.DataSet{{Path: "data", ID: held}}},
+		{ID: "stopping", State: model.StateQueued, Stopping: &model.Job{ID: "stopping", State: model.StateRunning, Machine: "win-pc"}, Data: []model.DataSet{{Path: "data", ID: stopping}}},
 	} {
 		if err := c.store.SaveJob(j); err != nil {
 			t.Fatal(err)
@@ -590,7 +593,7 @@ func TestMachinesKeepTheDataJobsWaitFor(t *testing.T) {
 	}
 	got := sweep()
 	slices.Sort(got)
-	if want := []string{"host/" + a, "host/" + b, "vm/" + a}; !slices.Equal(got, want) {
+	if want := []string{"host/" + a, "host/" + b, "host/" + held, "host/" + stopping, "vm/" + a}; !slices.Equal(got, want) {
 		t.Errorf("kept %v, want %v", got, want)
 	}
 }
@@ -690,6 +693,17 @@ func TestWhereDataGoes(t *testing.T) {
 			}
 		}
 	}
+	cuda := func(m *model.Machine) {
+		m.Features = append(m.Features, "cuda")
+		m.GPUs, m.Docker.GPU = []model.GPU{{Vendor: "nvidia", MemMB: 8192, Caps: []string{"cuda"}}}, true
+	}
+	standIn := func(change func(*model.Machine)) model.Machine {
+		return dataMachine("laptop", func(m *model.Machine) {
+			if m.Fallback = true; change != nil {
+				change(m)
+			}
+		})
+	}
 	container := model.Job{Command: "python train.py", Project: "webapp", Submitter: "laptop", Container: &model.Container{Image: "x"}, Data: []model.DataSet{{Path: "data/images", ID: id}}}
 	gpu := container
 	gpu.Needs.Features = []string{"cuda"}
@@ -728,16 +742,23 @@ func TestWhereDataGoes(t *testing.T) {
 		})}, DataPlan{Machine: "laptop", Side: "host"}, "", ""},
 		"an old worker": {container, []model.Machine{dataMachine("server", func(m *model.Machine) { m.Features = []string{"linux", "docker", "git", "on:server"} })},
 			DataPlan{Wait: "server " + sched.TooOldForData}, "", ""},
-		"pinned":             {func() model.Job { j := container; j.PinMachine = "win-pc"; return j }(), []model.Machine{laptop, dataMachine("server", nil), dataMachine("win-pc", windows)}, DataPlan{Machine: "win-pc", Side: "vm"}, "", ""},
-		"jobs off":           {container, []model.Machine{laptop, dataMachine("server", func(m *model.Machine) { m.PausedSince = time.Now() })}, DataPlan{Machine: "laptop", Side: "host", SelfSide: "host"}, "", ""},
-		"on Windows itself":  {native, []model.Machine{dataMachine("win-pc", windows)}, DataPlan{Machine: "win-pc", Side: "host", WindowsNames: true}, "", ""},
-		"in a Windows VM":    {inVM, []model.Machine{dataMachine("server", func(m *model.Machine) { m.Features = append(m.Features, "windows", "windows-vm") })}, DataPlan{}, "", "data folders don't reach Windows VMs yet"},
-		"what nothing runs":  {func() model.Job { j := container; j.Needs.Features = []string{"rocm"}; return j }(), []model.Machine{dataMachine("server", nil)}, DataPlan{}, "", "no machine can run a job that needs rocm"},
-		"a --here job":       {model.Job{Command: "x", Here: true}, []model.Machine{laptop}, DataPlan{}, "", "has its data folders already"},
-		"a bad data folder":  {func() model.Job { j := container; j.Data = []model.DataSet{{Path: "../x", ID: id}}; return j }(), []model.Machine{laptop}, DataPlan{}, "", "bad data folder"},
-		"no one trusts it":   {container, []model.Machine{dataMachine("laptop", func(m *model.Machine) { m.SubmitOff = true }), dataMachine("server", nil)}, DataPlan{Machine: "laptop", Side: "host", SelfSide: "host"}, "", ""},
-		"the lid is closed":  {container, []model.Machine{dataMachine("server", both(asleep, func(m *model.Machine) { m.LidClosed = true }))}, DataPlan{Wait: "server is asleep (its lid is closed) and doesn't have data/images"}, "", ""},
-		"sandboxed is no VM": {native, []model.Machine{dataMachine("win-pc", both(windows, func(m *model.Machine) { m.Data = holds("host") }))}, DataPlan{Machine: "win-pc", Side: "host", Held: true, WindowsNames: true}, "", ""},
+		"pinned":            {func() model.Job { j := container; j.PinMachine = "win-pc"; return j }(), []model.Machine{laptop, dataMachine("server", nil), dataMachine("win-pc", windows)}, DataPlan{Machine: "win-pc", Side: "vm"}, "", ""},
+		"jobs off":          {container, []model.Machine{laptop, dataMachine("server", func(m *model.Machine) { m.PausedSince = time.Now() })}, DataPlan{Machine: "laptop", Side: "host", SelfSide: "host"}, "", ""},
+		"on Windows itself": {native, []model.Machine{dataMachine("win-pc", windows)}, DataPlan{Machine: "win-pc", Side: "host", WindowsNames: true}, "", ""},
+		"in a Windows VM":   {inVM, []model.Machine{dataMachine("server", func(m *model.Machine) { m.Features = append(m.Features, "windows", "windows-vm") })}, DataPlan{}, "", "data folders don't reach Windows VMs yet"},
+		"what nothing runs": {func() model.Job { j := container; j.Needs.Features = []string{"rocm"}; return j }(), []model.Machine{dataMachine("server", nil)}, DataPlan{}, "", "no machine can run a job that needs rocm"},
+		"a --here job":      {model.Job{Command: "x", Here: true}, []model.Machine{laptop}, DataPlan{}, "", "has its data folders already"},
+		"a bad data folder": {func() model.Job { j := container; j.Data = []model.DataSet{{Path: "../x", ID: id}}; return j }(), []model.Machine{laptop}, DataPlan{}, "", "bad data folder"},
+		"no one trusts it":  {container, []model.Machine{dataMachine("laptop", func(m *model.Machine) { m.SubmitOff = true }), dataMachine("server", nil)}, DataPlan{Machine: "laptop", Side: "host", SelfSide: "host"}, "", ""},
+		"the lid is closed": {container, []model.Machine{dataMachine("server", both(asleep, func(m *model.Machine) { m.LidClosed = true }))}, DataPlan{Wait: "server is asleep (its lid is closed) and doesn't have data/images"}, "", ""},
+		"a regular one before the fallback one that has it": {container, []model.Machine{standIn(both(func(m *model.Machine) { m.Data = holds("host") })), dataMachine("server", nil)},
+			DataPlan{Machine: "server", Side: "host", SelfSide: "host"}, "", ""},
+		"also one that has to wake": {container, []model.Machine{dataMachine("spare", func(m *model.Machine) { m.Fallback, m.Data = true, holds("host") }), dataMachine("server", asleep)},
+			DataPlan{Machine: "server", Side: "host", Wait: "waking server", Waking: true}, "server", ""},
+		"the fallback one when no other can": {container, []model.Machine{standIn(nil), dataMachine("server", off)}, DataPlan{Machine: "laptop", Side: "host", SelfSide: "host"}, "", ""},
+		"nor is it the submitter's":          {container, []model.Machine{dataMachine("spare", func(m *model.Machine) { m.Fallback = true }), dataMachine("server", off)}, DataPlan{Machine: "spare", Side: "host"}, "", ""},
+		"never the fallback one for a GPU":   {gpu, []model.Machine{standIn(cuda), dataMachine("server", both(off, cuda))}, DataPlan{Wait: "server is offline and doesn't have data/images"}, "", ""},
+		"sandboxed is no VM":                 {native, []model.Machine{dataMachine("win-pc", both(windows, func(m *model.Machine) { m.Data = holds("host") }))}, DataPlan{Machine: "win-pc", Side: "host", Held: true, WindowsNames: true}, "", ""},
 	} {
 		c, _, woke := powerCoord(t)
 		for _, m := range tc.machines {
@@ -764,6 +785,19 @@ func TestWhereDataGoes(t *testing.T) {
 		if again, _ := c.PlanData(tc.j); tc.wakes != "" && (again != plan || len(woke) > 0) {
 			t.Errorf("%s: asked again it sends another packet or says %+v", name, again)
 		}
+	}
+}
+
+// A job that learned to be bigger than the regular machine runs there with
+// less, so its data goes there too, not to a bigger fallback machine.
+func TestDataForABigJobSkipsTheFallbackMachine(t *testing.T) {
+	machines := []model.Machine{
+		dataMachine("laptop", func(m *model.Machine) { m.Fallback = true }),
+		dataMachine("server", func(m *model.Machine) { m.MemTotalMB, m.MemAvailMB, m.Docker.MemMB = 16384, 16000, 16384 }),
+	}
+	places, _, _ := dataPlaces(machines, model.Job{Container: &model.Container{Image: "x"}}, model.Needs{Cores: 2, MemMB: 30000}, time.Now())
+	if best := bestDataPlace(places, 1, ""); best == nil || best.m.Name != "server" {
+		t.Errorf("it goes to %+v", best)
 	}
 }
 
@@ -936,6 +970,18 @@ func TestDataOnAMachineThatCantRunTheJobIsLost(t *testing.T) {
 			"only laptop has data/images, and it can't run this job (has 8 GB GPU memory in all, needs 16 GB)", ""},
 		"two of them": {gpu, []model.Machine{machine("server", cuda(24576)), machine("laptop", has), machine("old", has)},
 			"only laptop and old have data/images, and they can't run this job (laptop: missing feature cuda · old: missing feature cuda)", ""},
+		"a fallback machine": {gpu, []model.Machine{machine("server", cuda(24576)), machine("laptop", has, cuda(24576), func(m *model.Machine) { m.Fallback = true })},
+			"only laptop has data/images, and it can't run this job (a fallback machine runs no GPU jobs)", ""},
+		"its Docker is down": {job, []model.Machine{machine("server", func(m *model.Machine) { m.Online = false }), machine("gpubox", has, func(m *model.Machine) {
+			with := *m
+			m.Docker, m.Features = nil, []string{"linux", "git", "on:gpubox", model.DataFeature}
+			m.KeepWithDocker(with, time.Now())
+		}), machine("old", func(m *model.Machine) { m.Docker.Compose = false })}, "", "waits for Docker on gpubox"},
+		"another's Docker is down": {job, []model.Machine{machine("server", has, func(m *model.Machine) { m.Online = false }), machine("gpubox", func(m *model.Machine) {
+			with := *m
+			m.Docker, m.Features = nil, []string{"linux", "git", "on:gpubox", model.DataFeature}
+			m.KeepWithDocker(with, time.Now())
+		})}, "", "only server has its data; server: offline"},
 		"off": {gpu, []model.Machine{machine("laptop", has), machine("server", has, cuda(24576), func(m *model.Machine) { m.Online = false })},
 			"", "only server has its data; server: offline"},
 		"jobs off": {gpu, []model.Machine{machine("laptop", has), machine("server", has, cuda(24576), func(m *model.Machine) { m.PausedSince = time.Now() })},
