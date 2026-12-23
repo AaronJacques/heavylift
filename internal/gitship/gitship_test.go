@@ -265,6 +265,100 @@ func TestAShallowCloneShips(t *testing.T) {
 	}
 }
 
+// noise is n bytes git can't compress.
+func noise(n int) []byte {
+	b := make([]byte, n)
+	for i, x := 0, uint32(1); i < n; i++ {
+		x = x*1664525 + 1013904223
+		b[i] = byte(x >> 24)
+	}
+	return b
+}
+
+// A snapshot with no parent is measured against the last one's files, not
+// only its history: a small edit in a shallow clone sends that edit.
+func TestAShallowCloneSendsOnlyWhatChanged(t *testing.T) {
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'gc.auto=0' 'maintenance.auto=false'") // nothing left running in the store
+	tmp := t.TempDir()
+	origin, clone, store := filepath.Join(tmp, "origin"), filepath.Join(tmp, "clone"), filepath.Join(tmp, "store.git")
+	git := func(dir string, args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	_ = os.MkdirAll(origin, 0o755)
+	git(origin, "init", "-q")
+	const big = 1 << 20
+	_ = os.WriteFile(filepath.Join(origin, "big.bin"), noise(big), 0o644)
+	_ = os.WriteFile(filepath.Join(origin, "a.txt"), []byte("one\n"), 0o644)
+	git(origin, "add", "-A")
+	git(origin, "commit", "-qm", "one")
+	git(origin, "commit", "-q", "--allow-empty", "-m", "two")
+	git(tmp, "clone", "-q", "--depth", "1", "file://"+origin, clone)
+
+	send := func(ref string) int {
+		t.Helper()
+		sha, err := SnapshotCommit(clone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		if empty, err := BundleSnapshot(clone, ref, sha, Haves(store, 64), &b); err != nil || empty {
+			t.Fatalf("%s: empty=%v %v", ref, empty, err)
+		}
+		p := filepath.Join(tmp, "snap.bundle")
+		_ = os.WriteFile(p, []byte(b.String()), 0o644)
+		if err := ReceiveBundle(store, p); err != nil {
+			t.Fatalf("%s: %v", ref, err)
+		}
+		return b.Len()
+	}
+	first := send("refs/takt/snap-1")
+	_ = os.WriteFile(filepath.Join(clone, "a.txt"), []byte("two\n"), 0o644)
+	second := send("refs/takt/snap-2")
+	if first < big || second > 10_000 {
+		t.Fatalf("sent %d bytes, then %d for one changed line", first, second)
+	}
+	git(store, "fsck", "--no-dangling")
+}
+
+// An old snapshot whose files git tidied away is no base any more.
+func TestABaseNeedsItsTree(t *testing.T) {
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	snap := func(body string) string {
+		t.Helper()
+		_ = os.WriteFile(filepath.Join(repo, "a.txt"), []byte(body), 0o644)
+		sha, err := SnapshotCommit(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sha
+	}
+	old, now := snap("one\n"), snap("two\n")
+	if known, _, err := BundleBase(repo, now, []string{old}); err != nil || len(known) != 1 {
+		t.Fatalf("base %v, %v", known, err)
+	}
+	tree, err := exec.Command("git", "-C", repo, "rev-parse", old+"^{tree}").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.TrimSpace(string(tree))
+	if err := os.Remove(filepath.Join(repo, ".git", "objects", id[:2], id[2:])); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	if known, _, err := BundleBase(repo, now, []string{old}); err != nil || len(known) != 0 {
+		t.Fatalf("base %v, %v", known, err)
+	}
+	if empty, err := BundleSnapshot(repo, "refs/takt/snap-1", now, []string{old}, &b); err != nil || empty {
+		t.Fatalf("empty=%v %v", empty, err)
+	}
+}
+
 // The bundle's git packs with bounded memory: one delta thread and small
 // windows and caches, whatever the person's own config says, since it runs
 // in their agent's session.

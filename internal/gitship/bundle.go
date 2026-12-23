@@ -171,29 +171,38 @@ func writeBundle(ctx context.Context, dir string, refs, known []string, w io.Wri
 }
 
 func negate(commits []string) []string {
-	not := make([]string, 0, len(commits))
+	not := make([]string, 0, 2*len(commits))
 	for _, c := range commits {
-		not = append(not, "^"+c)
+		// Its tree too: git leaves out a commit's files only on the way to
+		// a parent, and a snapshot with no parent would send them all again.
+		not = append(not, "^"+c, "^"+c+"^{tree}")
 	}
 	return not
 }
 
-// knownCommits keeps the haves that exist in repoRoot too: git refuses to
-// exclude a commit it has never seen.
+// knownCommits keeps the haves that exist in repoRoot too, with their tree:
+// git refuses to exclude what it has never seen, or has tidied away.
 func knownCommits(repoRoot string, haves []string) []string {
-	if len(haves) == 0 {
+	var in strings.Builder
+	for _, h := range haves {
+		if validSHA.MatchString(h) {
+			in.WriteString(h + "\n" + h + "^{tree}\n")
+		}
+	}
+	if in.Len() == 0 {
 		return nil
 	}
 	cmd := gitCmd(append(ownRepoArgs(repoRoot), "cat-file", "--batch-check=%(objectname) %(objecttype)")...)
-	cmd.Stdin = strings.NewReader(strings.Join(haves, "\n") + "\n")
+	cmd.Stdin = strings.NewReader(in.String())
 	out, err := cmd.Output()
 	if err != nil {
 		return nil
 	}
 	var known []string
-	for _, l := range strings.Split(string(out), "\n") {
-		if f := strings.Fields(l); len(f) == 2 && f[1] == "commit" {
-			known = append(known, f[0])
+	lines := strings.Split(string(out), "\n")
+	for i := 0; i+1 < len(lines); i += 2 {
+		if sha, ok := strings.CutSuffix(lines[i], " commit"); ok && strings.HasSuffix(lines[i+1], " tree") {
+			known = append(known, sha)
 		}
 	}
 	return known
