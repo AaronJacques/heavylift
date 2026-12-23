@@ -148,7 +148,8 @@ func waitFor(t *testing.T, what string, within time.Duration, ok func() bool) {
 // so a test worker answers them without doing anything.
 func testWorkerCalls(name string) map[string]link.Command {
 	jobs := map[string]bool{"probe": true, "start": true, "attach": true, "run-state": true, "stop": true, "reap": true,
-		"receive-bundle": true, "collect-artifacts": true, "mirror-haves": true, "receive-snapshot": true}
+		"receive-bundle": true, "collect-artifacts": true, "mirror-haves": true, "receive-snapshot": true,
+		"data-missing": true, "data-put": true, "data-commit": true, "data-verify": true}
 	calls := worker.Calls(name)
 	for k := range calls {
 		if !jobs[k] {

@@ -18,9 +18,10 @@ import (
 
 // Takt's disk policy. Everything Takt keeps on a worker (job checkouts,
 // repository mirrors, project images, containers and volumes, per-project
-// caches, VM images) can be rebuilt, and nothing else would ever remove it,
-// so the worker tidies it itself: every hour, every few minutes while a disk
-// is short of space, and before a job when it is.
+// caches, data folders, VM images) can be rebuilt or sent again, and nothing
+// else would ever remove it, so the worker tidies it itself: every hour,
+// every few minutes while a disk is short of space, and before a job when
+// it is.
 //
 // One rule: anything past its age rule, and anything orphaned, goes on
 // every pass whatever the free space. When a disk is under pressure (less
@@ -108,6 +109,21 @@ const (
 	// orphanGrace: a stopped Takt container, or one created but never
 	// started, is an orphan after this long (a job starting has one briefly).
 	orphanGrace = time.Hour
+	// dataMaxAge: a job's data folder unused this long goes. A job that
+	// needs it later has it sent again.
+	dataMaxAge = 30 * 24 * time.Hour
+	// dataBudgetMax: the data folders nobody uses may take this much
+	// together, or dataBudgetPercent of the disk when that is less.
+	dataBudgetMax     = 100 << 30
+	dataBudgetPercent = 20
+	// dataRecentlyUsed protects a data folder used or sent this recently,
+	// where recentlyUsed would do for what is quicker to bring back.
+	dataRecentlyUsed = time.Hour
+	// dataOrphanMaxAge: files sent for a data folder that never became
+	// whole go this long after they came, and dataPartMaxAge: so does the
+	// part of a large file, which only takes the rest to be whole.
+	dataOrphanMaxAge = 24 * time.Hour
+	dataPartMaxAge   = 7 * 24 * time.Hour
 	// recentlyUsed protects anything used this recently, even under
 	// pressure: a job that is starting may be about to use it. What a
 	// running job uses is protected by its mounts and locks, however old.
@@ -143,9 +159,10 @@ const (
 	tidyCheckouts    = "job checkouts"
 	tidyMirrors      = "repository mirrors"
 	tidyCanaries     = "canary builds"
+	tidyData         = "data folders"
 )
 
-var tidyKinds = []string{tidyCheckouts, tidyMirrors, tidyImages, tidyOrphans, tidyCaches, tidyVMImages, tidyVMBuildCache, tidyCanaries, tidyBuildCache}
+var tidyKinds = []string{tidyCheckouts, tidyMirrors, tidyImages, tidyOrphans, tidyCaches, tidyData, tidyVMImages, tidyVMBuildCache, tidyCanaries, tidyBuildCache}
 
 // tidyDisk is one disk Takt writes to: its free space and size, and how
 // much of it Takt's own files take (0 when not measured).

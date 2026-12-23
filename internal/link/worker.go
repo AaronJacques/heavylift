@@ -251,9 +251,13 @@ func serveOnce(ctx context.Context, cfg WorkerConfig, hello Hello, handler http.
 	// connection; a link quiet for 30 seconds is pinged, and dropped when
 	// the ping goes unanswered.
 	srv := &http.Server{
-		Handler:     handler,
-		Protocols:   new(http.Protocols),
-		HTTP2:       &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second},
+		Handler:   handler,
+		Protocols: new(http.Protocols),
+		// The connection takes more unread input than one command may leave:
+		// a data folder's transfer that stops being read would otherwise
+		// hold up every job's start with it.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second,
+			MaxReceiveBufferPerConnection: 8 << 20, MaxReceiveBufferPerStream: 1 << 20},
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	srv.Protocols.SetUnencryptedHTTP2(true)

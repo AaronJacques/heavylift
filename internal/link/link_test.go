@@ -171,3 +171,83 @@ func TestAddressesListEachOnce(t *testing.T) {
 		t.Fatalf("addresses %v", got)
 	}
 }
+
+// A command that stops reading its input holds up that input only: the
+// others on the connection go on.
+func TestAStalledInputLeavesTheLinkUsable(t *testing.T) {
+	cert, pin, err := LoadOrCreateCert(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected := make(chan string, 1)
+	hub := &Hub{
+		Auth:      func(_ string, h Hello) (string, error) { return h.Machine, nil },
+		OnConnect: func(name string, _ Hello) { connected <- name },
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	mux := http.NewServeMux()
+	mux.Handle(ConnectPath, hub)
+	go (&http.Server{Handler: mux}).Serve(ln)
+	handler := Handler(map[string]Command{
+		"stall": func(ctx context.Context, _ []string, _ io.Reader, _ io.Writer) (any, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+		"count": func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
+			n, err := io.Copy(io.Discard, in)
+			return n, err
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = Serve(ctx, WorkerConfig{URL: "https://" + ln.Addr().String(), Token: "t", Pin: pin, Name: "win-pc"}, Hello{Machine: "win-pc"}, handler, t.Logf)
+	}()
+	select {
+	case <-connected:
+	case <-time.After(10 * time.Second):
+		t.Fatal("worker never connected")
+	}
+
+	// Two files on their way, as many as a data folder's transfer sends at
+	// once, and nobody reads them.
+	sent := make(chan bool, 1<<10)
+	for range 2 {
+		go func() {
+			in := io.TeeReader(io.LimitReader(zeros{}, 64<<20), signal(sent))
+			_ = hub.Call(ctx, "win-pc", []string{"stall"}, in, nil, nil)
+		}()
+	}
+	for quiet := false; !quiet; { // until no more of them gets through
+		select {
+		case <-sent:
+		case <-time.After(300 * time.Millisecond):
+			quiet = true
+		}
+	}
+	callCtx, done := context.WithTimeout(ctx, 10*time.Second)
+	defer done()
+	var n int64
+	if err := hub.Call(callCtx, "win-pc", []string{"count"}, io.LimitReader(zeros{}, 4<<20), nil, &n); err != nil || n != 4<<20 {
+		t.Fatalf("a command beside the stalled ones read %d bytes: %v", n, err)
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+// signal tells of each write, without waiting for anyone to hear it.
+type signal chan bool
+
+func (s signal) Write(p []byte) (int, error) {
+	select {
+	case s <- true:
+	default:
+	}
+	return len(p), nil
+}

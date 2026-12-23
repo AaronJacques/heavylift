@@ -92,6 +92,9 @@ func (e tidyEnv) storage(ctx context.Context) *model.WorkerStorage {
 			s.ProtectedBytes += n
 		}
 	}
+	reclaimable, protected := e.dataStorage(ctx)
+	s.ReclaimableBytes += reclaimable
+	s.ProtectedBytes += protected
 	free, _, ok := e.cacheDisk.stat()
 	if !ok || ctx.Err() != nil {
 		return nil

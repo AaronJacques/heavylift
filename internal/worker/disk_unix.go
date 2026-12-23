@@ -338,7 +338,7 @@ func isTaktVolume(v dVolume) bool {
 // here doesn't matter.
 func (e *tidyEnv) steps() []tidyStep {
 	steps := []tidyStep{{"checkouts", e.checkoutItems}, {"mirrors", e.mirrorItems},
-		{"caches", e.cacheItems}, {"leftovers", e.leftoverItems}}
+		{"caches", e.cacheItems}, {"data", e.dataItems}, {"leftovers", e.leftoverItems}}
 	if e.docker != nil {
 		steps = append(steps,
 			tidyStep{"images", e.imageItems},

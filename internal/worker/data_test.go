@@ -1,0 +1,413 @@
+package worker
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"takt.now/takt/internal/dataset"
+	"takt.now/takt/internal/model"
+)
+
+// dataWorker is a worker with a home and a cache dir of its own, on a disk
+// with free of size bytes free: its probe and reap leave this machine's own
+// worker alone.
+func dataWorker(t *testing.T, free, size uint64) (root string, disk *tidyDisk) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+		t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	}
+	root = t.TempDir()
+	t.Setenv("TAKT_CACHE_DIR", root)
+	disk = fakeDisk(free, size, 0)
+	old := dataDisk
+	dataDisk = func() (uint64, uint64, bool) { return disk.free, disk.size, true }
+	t.Cleanup(func() { dataDisk = old })
+	return root, disk
+}
+
+func dataSet(t *testing.T, files map[string]string) dataset.Manifest {
+	t.Helper()
+	var list []dataset.File
+	for p, content := range files {
+		sum := sha256.Sum256([]byte(content))
+		list = append(list, dataset.File{Path: p, Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:])})
+	}
+	m, err := dataset.NewManifest(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func dataPack(t *testing.T, contents ...string) *bytes.Buffer {
+	t.Helper()
+	var b bytes.Buffer
+	w := dataset.NewPackWriter(&b)
+	for _, c := range contents {
+		sum := sha256.Sum256([]byte(c))
+		if err := w.Add(hex.EncodeToString(sum[:]), int64(len(c)), 0, int64(len(c)), strings.NewReader(c)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &b
+}
+
+// call runs one of the worker's calls as the coordinator does.
+func call[T any](t *testing.T, in io.Reader, args ...string) (T, string, error) {
+	t.Helper()
+	var result T
+	var out bytes.Buffer
+	got, err := Calls("win-pc")[args[0]](context.Background(), args[1:], in, &out)
+	if err == nil && got != nil {
+		raw, _ := json.Marshal(got)
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return result, out.String(), err
+}
+
+// sendData puts files on the worker over its calls, and returns their set.
+func sendData(t *testing.T, label string, files map[string]string) string {
+	t.Helper()
+	m := dataSet(t, files)
+	var contents []string
+	for _, c := range files {
+		contents = append(contents, c)
+	}
+	if _, _, err := call[dataset.PutResult](t, dataPack(t, contents...), "data-put", "host"); err != nil {
+		t.Fatal(err)
+	}
+	done, out, err := call[DataCommitted](t, bytes.NewReader(m.Encode()), "data-commit", "host", label)
+	if err != nil || done.Holding == nil || out != "" {
+		t.Fatalf("commit: %+v, %q, %v", done, out, err)
+	}
+	return m.ID()
+}
+
+// unused makes a set's last use age ago.
+func unused(t *testing.T, root, id string, age time.Duration) {
+	t.Helper()
+	at := time.Now().Add(-age)
+	if err := os.Chtimes(filepath.Join(root, "data", "used", id), at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func heldData(root string) map[string]bool {
+	out := map[string]bool{}
+	for _, s := range dataStore(root).Sets() {
+		out[s.ID] = true
+	}
+	return out
+}
+
+func TestDataCalls(t *testing.T) {
+	root, _ := dataWorker(t, 50*gb, 100*gb)
+	files := map[string]string{"a.jpg": "one", "b/c.jpg": "two", "empty.txt": ""}
+	m := dataSet(t, files)
+	manifest := func() io.Reader { return bytes.NewReader(m.Encode()) }
+	shas := map[string]string{}
+	for _, f := range m.Files {
+		shas[f.Path] = f.SHA256
+	}
+
+	_, out, err := call[any](t, manifest(), "data-missing", "host", "data/images")
+	if want := shas["a.jpg"] + " 0\n" + shas["b/c.jpg"] + " 0\n"; err != nil || out != want {
+		t.Fatalf("missing %q: %v", out, err)
+	}
+	if put, _, err := call[dataset.PutResult](t, dataPack(t, "one"), "data-put", "host"); err != nil || put.Files != 1 || put.Bytes != 3 {
+		t.Fatalf("put %+v: %v", put, err)
+	}
+	done, out, err := call[DataCommitted](t, manifest(), "data-commit", "host", "data/images")
+	if err != nil || done.Holding != nil || done.Missing != 1 || out != shas["b/c.jpg"]+" 0\n" {
+		t.Fatalf("commit with a gap: %+v, %q, %v", done, out, err)
+	}
+	if got := Probe("win-pc", false).Data; len(got) != 0 {
+		t.Errorf("the probe tells of a set with a gap: %+v", got)
+	}
+	if _, _, err := call[dataset.PutResult](t, dataPack(t, "two"), "data-put", "host"); err != nil {
+		t.Fatal(err)
+	}
+	done, _, err = call[DataCommitted](t, manifest(), "data-commit", "host", "data/images")
+	if err != nil || done.Holding == nil {
+		t.Fatalf("commit: %+v, %v", done, err)
+	}
+	h := *done.Holding
+	if h.ID != m.ID() || h.Side != "host" || h.Label != "data/images" || h.Files != 3 || h.Bytes != 6 || time.Since(h.LastUsed) > time.Minute {
+		t.Errorf("it holds %+v", h)
+	}
+	same := func(a, b model.DataHolding) bool {
+		eq := a.LastUsed.Equal(b.LastUsed)
+		a.LastUsed, b.LastUsed = time.Time{}, time.Time{}
+		return eq && a == b
+	}
+	if got := Probe("win-pc", false).Data; len(got) != 1 || !same(got[0], h) {
+		t.Errorf("the probe tells %+v, want %+v", got, h)
+	}
+	if res, _, err := call[dataset.VerifyResult](t, manifest(), "data-verify", "host"); err != nil || res != (dataset.VerifyResult{Files: 3, Bytes: 6}) {
+		t.Errorf("verify %+v: %v", res, err)
+	}
+	blob := filepath.Join(root, "data", "blobs", shas["a.jpg"][:2], shas["a.jpg"])
+	_ = os.Chmod(blob, 0o644)
+	if err := os.WriteFile(blob, []byte("ONE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res, _, err := call[dataset.VerifyResult](t, manifest(), "data-verify", "host"); err != nil || res.Damaged != 1 {
+		t.Errorf("verify a changed file: %+v, %v", res, err)
+	}
+	if got := Probe("win-pc", false).Data; len(got) != 0 {
+		t.Errorf("the probe tells of a damaged set: %+v", got)
+	}
+
+	for _, name := range []string{"data-missing", "data-put", "data-commit", "data-verify"} {
+		for _, args := range [][]string{{}, {"guest"}, {"host", "../up"}, {"host", "a\nb"}, {"host", "a", "-1"}, {"host", "a", "1", "2"}} {
+			if _, _, err := call[any](t, manifest(), append([]string{name}, args...)...); !errors.Is(err, errArgs) {
+				t.Errorf("%s %q: %v", name, args, err)
+			}
+		}
+		if _, _, err := call[any](t, manifest(), name, "vm"); err == nil || errors.Is(err, errArgs) {
+			t.Errorf("%s for a VM: %v", name, err)
+		}
+	}
+	if _, _, err := call[any](t, strings.NewReader("takt-data 1\n"+shas["a.jpg"]+" 3 ../a\n"), "data-commit", "host"); err == nil {
+		t.Error("a set with a path out of its folder was entered")
+	}
+}
+
+// failRead is a pack that must not be read.
+type failRead struct{ t *testing.T }
+
+func (r failRead) Read([]byte) (int, error) {
+	r.t.Error("it read from a pack it has no room for")
+	return 0, io.EOF
+}
+
+func TestDataRefusedWhenDiskIsShort(t *testing.T) {
+	root, disk := dataWorker(t, 12*gb, 100*gb)
+	big := dataset.File{Path: "a.bin", Size: int64(14 * gb), SHA256: strings.Repeat("a", 64)}
+	m, err := dataset.NewManifest([]dataset.File{big})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(args ...string) error {
+		_, _, err := call[any](t, bytes.NewReader(m.Encode()), append([]string{"data-missing", "host"}, args...)...)
+		return err
+	}
+	name := tidyMachineName()
+	err = ask("data/images")
+	if want := name + " has 12 GB free; data/images needs 14 GB more and Takt leaves 5% free"; err == nil || err.Error() != want {
+		t.Errorf("refused with %v, want %s", err, want)
+	}
+	disk.free = 20 * gb
+	if err := ask("data/images"); err != nil {
+		t.Errorf("with room for it: %v", err)
+	}
+	// A native job's own copy needs as much again.
+	if err := ask("data/images", "15032385536"); err == nil || !strings.Contains(err.Error(), "needs 28 GB more") {
+		t.Errorf("with no room for the job's copy: %v", err)
+	}
+	disk.free = 5 * gb
+	if _, _, err := call[any](t, failRead{t}, "data-put", "host"); err == nil || !strings.Contains(err.Error(), "5.0 GB free") {
+		t.Errorf("a pack without room: %v", err)
+	}
+
+	// Sets nobody uses make room, but only when that is enough, and never
+	// one a job may need.
+	disk.free = 50 * gb
+	old := sendData(t, "data/old", map[string]string{"a": "one"})
+	pinned := sendData(t, "data/pinned", map[string]string{"a": "two"})
+	fresh := sendData(t, "data/fresh", map[string]string{"a": "three"})
+	unused(t, root, old, 48*time.Hour)
+	unused(t, root, pinned, 72*time.Hour) // the first to go, but for its job
+	if _, _, err := call[any](t, strings.NewReader(`{"keep":[],"grace_sec":60,"owner":"o","data":["host/`+pinned+`"]}`), "reap"); err != nil {
+		t.Fatal(err)
+	}
+	disk.free = 19*gb - 10 // ten bytes short, and the old set has three
+	if err := ask("data/images"); err == nil {
+		t.Error("ten bytes short, it was taken")
+	}
+	if !heldData(root)[old] {
+		t.Error("a set went although that made too little room")
+	}
+	disk.free = 19*gb - 2
+	if err := ask("data/images"); err != nil {
+		t.Errorf("an unused set could make room: %v", err)
+	}
+	if held := heldData(root); held[old] || !held[pinned] || !held[fresh] {
+		t.Errorf("held then: %v", held)
+	}
+}
+
+func TestTidyKeepsDataInUse(t *testing.T) {
+	root, disk := dataWorker(t, 50*gb, 100*gb)
+	sets := map[string]string{}
+	for _, name := range []string{"unused", "locked", "pinned", "fresh"} {
+		sets[name] = sendData(t, "data/"+name, map[string]string{"a": name, "b": "shared"})
+		if name != "fresh" {
+			unused(t, root, sets[name], 40*24*time.Hour)
+		}
+	}
+	held, err := dataStore(root).Use(sets["locked"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	unused(t, root, sets["locked"], 40*24*time.Hour) // a job of 40 days
+	if _, _, err := call[any](t, strings.NewReader(`{"keep":[],"grace_sec":60,"owner":"o","data":["host/`+sets["pinned"]+`","vm/`+sets["unused"]+`"]}`), "reap"); err != nil {
+		t.Fatal(err)
+	}
+
+	disk.free = 1 * gb // full
+	e := &tidyEnv{now: time.Now(), root: root, jobs: t.TempDir(), cacheDisk: disk}
+	var log bytes.Buffer
+	rep := runTidy(context.Background(), e.steps(), &log)
+	got := heldData(root)
+	if got[sets["unused"]] {
+		t.Error("an unused set stayed on a full disk")
+	}
+	for _, name := range []string{"locked", "pinned", "fresh"} {
+		if !got[sets[name]] {
+			t.Errorf("the %s set went", name)
+		}
+	}
+	if rep.Freed[tidyData] != uint64(len("unused")) {
+		t.Errorf("freed %v: what sets share must stay", rep.Freed)
+	}
+	if !strings.Contains(rep.message("win-pc"), "data folders") || strings.Contains(rep.message("win-pc"), "data/unused") {
+		t.Errorf("the event says %q", rep.message("win-pc"))
+	}
+	if !strings.Contains(log.String(), "data/unused") {
+		t.Errorf("the log says %q", log.String())
+	}
+	if slices.Contains(unknownDirs(root), "data") {
+		t.Error("the store is called not Takt's")
+	}
+	// The job ended, and nothing waits for the pinned one any more.
+	held.Release()
+	if _, _, err := call[any](t, strings.NewReader(`{"keep":[],"grace_sec":60,"owner":"o","data":[]}`), "reap"); err != nil {
+		t.Fatal(err)
+	}
+	runTidy(context.Background(), e.steps(), io.Discard)
+	if got := heldData(root); len(got) != 1 || !got[sets["fresh"]] {
+		t.Errorf("held then: %v", got)
+	}
+}
+
+// An older coordinator names no sets: that is not the same as none.
+func TestReapWithoutDataLeavesPins(t *testing.T) {
+	root, _ := dataWorker(t, 50*gb, 100*gb)
+	reap := func(body string) {
+		t.Helper()
+		if _, _, err := call[any](t, strings.NewReader(body), "reap"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := strings.Repeat("a", 64)
+	reap(`{"keep":[],"grace_sec":60,"owner":"o","data":["host/` + id + `"]}`)
+	if _, err := os.Stat(filepath.Join(root, "data")); !os.IsNotExist(err) {
+		t.Error("a worker without data got a folder for it")
+	}
+	sendData(t, "d", map[string]string{"a": "one"})
+	reap(`{"keep":[],"grace_sec":60,"owner":"o","data":["host/` + id + `","host/../x","elsewhere"]}`)
+	reap(`{"keep":[],"grace_sec":60,"owner":"o"}`)
+	if pins := dataStore(root).Pins(); len(pins) != 1 || !pins[id] {
+		t.Errorf("pinned %v", pins)
+	}
+}
+
+func TestTidyDataBudgetOldestFirst(t *testing.T) {
+	root, _ := dataWorker(t, 50*gb, 100*gb)
+	disk := fakeDisk(9000, 10000, 0) // of which 2,000 are for data
+	content := func(c string, n int) string { return strings.Repeat(c, n) }
+	oldest := sendData(t, "oldest", map[string]string{"a": content("a", 700), "s": content("s", 200)})
+	older := sendData(t, "older", map[string]string{"a": content("b", 900)})
+	newer := sendData(t, "newer", map[string]string{"a": content("c", 900), "s": content("s", 200)})
+	inUse := sendData(t, "in use", map[string]string{"a": content("d", 1500)}) // counts for nothing
+	for id, age := range map[string]time.Duration{oldest: 72 * time.Hour, older: 48 * time.Hour, newer: 24 * time.Hour} {
+		unused(t, root, id, age)
+	}
+	e := &tidyEnv{now: time.Now(), root: root, jobs: t.TempDir(), cacheDisk: disk}
+	pass := func() map[string]bool {
+		runTidy(context.Background(), e.steps(), io.Discard)
+		return heldData(root)
+	}
+	// 1,100 + 900 is the budget: the 700 only the oldest has are over it.
+	if got := pass(); got[oldest] || !got[older] || !got[newer] || !got[inUse] {
+		t.Errorf("held %v", got)
+	}
+	if got := pass(); len(got) != 3 {
+		t.Errorf("within the budget, a second pass left %v", got)
+	}
+	unused(t, root, older, 31*24*time.Hour)
+	if got := pass(); got[older] || !got[newer] {
+		t.Errorf("after 31 days unused: held %v", got)
+	}
+	if limit := dataBudget(1000 * gb); limit != 100*gb {
+		t.Errorf("on a large disk the budget is %d GB", limit/gb)
+	}
+}
+
+// Files of a transfer that never ended go in time, sooner on a full disk.
+func TestTidyDataLeftovers(t *testing.T) {
+	root, disk := dataWorker(t, 50*gb, 100*gb)
+	if _, _, err := call[dataset.PutResult](t, dataPack(t, "orphan"), "data-put", "host"); err != nil {
+		t.Fatal(err)
+	}
+	part := filepath.Join(root, "data", "incoming", strings.Repeat("a", 64)+".part")
+	if err := os.WriteFile(part, []byte("half"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	left := func(after time.Duration) (n int) {
+		e := &tidyEnv{now: time.Now().Add(after), root: root, jobs: t.TempDir(), cacheDisk: disk}
+		runTidy(context.Background(), e.steps(), io.Discard)
+		return len(dataStore(root).Leftovers())
+	}
+	if n := left(23 * time.Hour); n != 2 {
+		t.Errorf("after 23 hours: %d left", n)
+	}
+	if n := left(25 * time.Hour); n != 1 {
+		t.Errorf("after 25 hours: %d left, want the part", n)
+	}
+	disk.free = 1 * gb
+	if n := left(30 * time.Minute); n != 1 {
+		t.Errorf("a transfer may still go on, but on a full disk its part went")
+	}
+	if n := left(2 * time.Hour); n != 0 {
+		t.Errorf("on a full disk, after 2 hours: %d left", n)
+	}
+}
+
+func TestStorageCountsData(t *testing.T) {
+	root, disk := dataWorker(t, 50*gb, 100*gb)
+	unusedSet := sendData(t, "old", map[string]string{"a": "123", "s": "shared"})
+	sendData(t, "new", map[string]string{"a": "45", "s": "shared"})
+	unused(t, root, unusedSet, 2*time.Hour)
+	e := &tidyEnv{now: time.Now(), root: root, jobs: t.TempDir(), cacheDisk: disk}
+	e.measure(t.Context())
+	if disk.takt != 3 {
+		t.Errorf("%d bytes count for Takt's share, want what it could remove", disk.takt)
+	}
+	if s := e.storage(t.Context()); s == nil || s.ReclaimableBytes != 3 || s.ProtectedBytes != 8 {
+		t.Errorf("storage %+v", s)
+	}
+}

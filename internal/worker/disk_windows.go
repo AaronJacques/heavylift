@@ -28,7 +28,7 @@ func newTidyEnv(_ context.Context, root string, measure bool) *tidyEnv {
 }
 
 func (e *tidyEnv) steps() []tidyStep {
-	return []tidyStep{{"checkouts", e.checkoutItems}, {"mirrors", e.mirrorItems}, {"caches", e.cacheItems}, {"leftovers", e.leftoverItems}}
+	return []tidyStep{{"checkouts", e.checkoutItems}, {"mirrors", e.mirrorItems}, {"caches", e.cacheItems}, {"data", e.dataItems}, {"leftovers", e.leftoverItems}}
 }
 
 // For cleanup, protect any process with the runner's PID, including

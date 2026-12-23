@@ -281,6 +281,9 @@ type Machine struct {
 	// the machine's Docker VM (a Mac), as Docker reports it.
 	VMJobsMeasured bool `json:"vm_jobs_measured,omitempty"`
 
+	// Data are the data sets it has whole, for jobs that need one.
+	Data []DataHolding `json:"data,omitempty"`
+
 	// InteractiveApplied is the Interactive mode its worker last applied to the jobs
 	// running there (nil: not yet, or a worker too old to apply it live).
 	InteractiveApplied *bool `json:"interactive_applied,omitempty"`
@@ -288,6 +291,25 @@ type Machine struct {
 	// LastSleep is what its worker saw the last time it asked the OS to
 	// sleep (nil: never, or a worker too old to say).
 	LastSleep *SleepAttempt `json:"last_sleep,omitempty"`
+}
+
+// Where on a machine a data set is: on its own disk, for native jobs and a
+// Linux machine's containers, or in Takt's WSL distro on a Windows machine,
+// for containers there.
+const (
+	DataOnHost = "host"
+	DataInVM   = "vm"
+)
+
+// DataHolding is a data set a machine has whole: the files of a data folder
+// as they were at one time.
+type DataHolding struct {
+	ID       string    `json:"id"`              // the SHA-256 of its manifest (internal/dataset)
+	Side     string    `json:"side"`            // DataOnHost or DataInVM
+	Label    string    `json:"label,omitempty"` // the folder's path in its project
+	Files    int       `json:"files"`
+	Bytes    int64     `json:"bytes"`
+	LastUsed time.Time `json:"last_used,omitempty"`
 }
 
 // SessionPressure is an agent session stalled at its own memory cap.

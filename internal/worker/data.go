@@ -1,0 +1,339 @@
+package worker
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"takt.now/takt/internal/dataset"
+	"takt.now/takt/internal/model"
+)
+
+// The data folders of jobs on this machine: the coordinator's calls that
+// bring them, what the probe tells of them, and what the disk policy may
+// remove. internal/dataset keeps them.
+
+func dataStore(root string) *dataset.Store { return dataset.Open(filepath.Join(root, "data")) }
+
+// dataDisk is the free and total room where data folders go; tests replace it.
+var dataDisk = func() (free, size uint64, ok bool) {
+	_ = os.MkdirAll(cacheRoot(), 0o755)
+	free, size, _, ok = statDisk(cacheRoot())
+	return free, size, ok
+}
+
+// dataArgs checks the arguments the data calls share: the side of the
+// machine, then at most more others, the first of them the folder's path,
+// which names it for people.
+func dataArgs(args []string, more int) (label string, err error) {
+	if len(args) == 0 || len(args) > 1+more || args[0] != model.DataOnHost && args[0] != model.DataInVM {
+		return "", errArgs
+	}
+	if len(args) > 1 {
+		if label = args[1]; label != "" && !dataset.ValidPath(label) {
+			return "", errArgs
+		}
+	}
+	if args[0] == model.DataInVM {
+		return "", errors.New("this worker keeps no data folders in a VM")
+	}
+	return label, nil
+}
+
+// dataMissing writes a line for each file of the manifest in that isn't
+// here: its hash, and how much of it came already. It refuses a data folder
+// the disk has no room for before any of it is sent; the third argument is
+// how much the job needs on top, for a copy of its own.
+func dataMissing(args []string, in io.Reader, out io.Writer) error {
+	label, err := dataArgs(args, 2)
+	if err != nil {
+		return err
+	}
+	var extra uint64
+	if len(args) == 3 {
+		if extra, err = strconv.ParseUint(args[2], 10, 63); err != nil {
+			return errArgs
+		}
+	}
+	m, err := dataset.ParseManifest(in)
+	if err != nil {
+		return err
+	}
+	store := dataStore(cacheRoot())
+	want, err := store.Missing(m)
+	if err != nil {
+		return err
+	}
+	need := extra
+	for _, w := range want {
+		need += uint64(w.Size - w.Have)
+	}
+	if err := makeDataRoom(store, m, label, need); err != nil {
+		return err
+	}
+	return writeWanted(out, want)
+}
+
+func writeWanted(out io.Writer, want []dataset.Wanted) error {
+	b := bufio.NewWriter(out)
+	for _, w := range want {
+		fmt.Fprintf(b, "%s %d\n", w.SHA256, w.Have)
+	}
+	return b.Flush()
+}
+
+// makeDataRoom makes sure need more bytes fit on the disk. When they don't,
+// data sets nobody uses go, oldest first, if that is enough; files of m stay.
+func makeDataRoom(store *dataset.Store, m dataset.Manifest, label string, need uint64) error {
+	free, size, ok := dataDisk()
+	reserve := size / 100 * minFreePercent
+	if need == 0 || !ok || free >= need+reserve {
+		return nil
+	}
+	now := time.Now()
+	keep := map[string]bool{}
+	for _, f := range m.Files {
+		keep[f.SHA256] = true
+	}
+	idle, _ := idleData(store, now, keep)
+	could := free
+	for _, s := range idle {
+		could += s.frees
+	}
+	if could >= need+reserve {
+		for _, s := range slices.Backward(idle) {
+			freed, err := store.Remove(s.ID, now.Add(-dataRecentlyUsed), keep)
+			if err != nil && !errors.Is(err, dataset.ErrInUse) {
+				return err
+			}
+			before := free
+			if now, _, ok := dataDisk(); ok {
+				free = now
+			}
+			// A disk may take a moment to count what was removed.
+			if free = max(free, before+uint64(freed)); free >= need+reserve {
+				return nil
+			}
+		}
+	}
+	if label == "" {
+		label = "the data folder"
+	}
+	return fmt.Errorf("%s has %s free; %s needs %s more and Takt leaves %d%% free", tidyMachineName(), fmtBytes(free), label, fmtBytes(need), minFreePercent)
+}
+
+// dataPut stores the files of the pack in.
+func dataPut(args []string, in io.Reader) (dataset.PutResult, error) {
+	if _, err := dataArgs(args, 0); err != nil {
+		return dataset.PutResult{}, err
+	}
+	// Others fill the disk too since dataMissing looked.
+	if free, size, ok := dataDisk(); ok && free < size/100*minFreePercent+uint64(dataset.MaxPackBytes) {
+		return dataset.PutResult{}, fmt.Errorf("%s has only %s free and Takt leaves %d%% free: no room for more of the data folder", tidyMachineName(), fmtBytes(free), minFreePercent)
+	}
+	return dataStore(cacheRoot()).Put(in)
+}
+
+// DataCommitted answers data-commit: the set the machine has now, or how
+// many of its files are missing, which the output lists as data-missing does.
+type DataCommitted struct {
+	Holding *model.DataHolding `json:"holding,omitempty"`
+	Missing int                `json:"missing,omitempty"`
+}
+
+func dataCommit(args []string, in io.Reader, out io.Writer) (DataCommitted, error) {
+	label, err := dataArgs(args, 1)
+	if err != nil {
+		return DataCommitted{}, err
+	}
+	m, err := dataset.ParseManifest(in)
+	if err != nil {
+		return DataCommitted{}, err
+	}
+	want, err := dataStore(cacheRoot()).Commit(m, label)
+	if err != nil {
+		return DataCommitted{}, err
+	}
+	if len(want) > 0 {
+		return DataCommitted{Missing: len(want)}, writeWanted(out, want)
+	}
+	id := m.ID()
+	for _, h := range dataHoldings() {
+		if h.ID == id {
+			return DataCommitted{Holding: &h}, nil
+		}
+	}
+	return DataCommitted{}, errors.New("the data folder was removed as it was entered")
+}
+
+func dataVerify(ctx context.Context, args []string, in io.Reader) (dataset.VerifyResult, error) {
+	if _, err := dataArgs(args, 0); err != nil {
+		return dataset.VerifyResult{}, err
+	}
+	m, err := dataset.ParseManifest(in)
+	if err != nil {
+		return dataset.VerifyResult{}, err
+	}
+	return dataStore(cacheRoot()).Verify(ctx, m)
+}
+
+// dataHoldings are the data sets this machine has whole, for the probe.
+func dataHoldings() []model.DataHolding {
+	var out []model.DataHolding
+	for _, s := range dataStore(cacheRoot()).Sets() {
+		out = append(out, model.DataHolding{ID: s.ID, Side: model.DataOnHost, Label: s.Label, Files: s.Files, Bytes: s.Bytes, LastUsed: s.LastUsed})
+	}
+	return out
+}
+
+// pinData keeps the data sets waiting and running jobs need, each named as
+// <side>/<id>, whatever the disk policy says. nil comes from a coordinator
+// that names none because it is older: what was said before stands.
+func pinData(owner string, data []string) {
+	root := cacheRoot()
+	if _, err := os.Stat(filepath.Join(root, "data")); data == nil || err != nil {
+		return
+	}
+	var ids []string
+	for _, d := range data {
+		if id, ok := strings.CutPrefix(d, model.DataOnHost+"/"); ok && dataset.ValidID(id) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	if err := dataStore(root).SetPins(owner, slices.Compact(ids)); err != nil {
+		fmt.Fprintf(os.Stderr, "takt: could not note which data folders jobs need: %v\n", err)
+	}
+}
+
+// --- The disk policy ----------------------------------------------------------
+
+// dataBudget is how much the data sets nobody uses may take together on a
+// disk of size bytes (0 when unknown).
+func dataBudget(size uint64) uint64 {
+	if part := size / 100 * dataBudgetPercent; size > 0 && part < dataBudgetMax {
+		return part
+	}
+	return dataBudgetMax
+}
+
+// idleSet is a data set no job uses or waits for.
+type idleSet struct {
+	dataset.Set
+	frees uint64 // the files no set used later names, nor one that is kept
+}
+
+// idleData lists the sets that may go, the last used first, and the bytes
+// of the files the others name. Files in keep count for neither.
+func idleData(store *dataset.Store, now time.Time, keep map[string]bool) (idle []idleSet, kept uint64) {
+	pinned := store.Pins()
+	counted := map[string]bool{}
+	for sha := range keep {
+		counted[sha] = true
+	}
+	count := func(id string) (n uint64) {
+		for sha, size := range store.Uses(id) {
+			if !counted[sha] {
+				counted[sha] = true
+				n += uint64(size)
+			}
+		}
+		return n
+	}
+	for _, s := range store.Sets() {
+		if pinned[s.ID] || now.Sub(s.LastUsed) < dataRecentlyUsed || store.Busy(s.ID) {
+			kept += count(s.ID)
+		} else {
+			idle = append(idle, idleSet{Set: s})
+		}
+	}
+	slices.SortStableFunc(idle, func(a, b idleSet) int { return b.LastUsed.Compare(a.LastUsed) })
+	for i := range idle {
+		idle[i].frees = count(idle[i].ID)
+	}
+	return idle, kept
+}
+
+// dataItems: the data sets of jobs, and what transfers that never ended left.
+// A set goes dataMaxAge after its last use, the oldest once those nobody
+// uses are over their budget (dataBudget), and under pressure in their turn.
+// Never one a job uses, one a waiting job needs, or one used or sent within
+// dataRecentlyUsed.
+func (e *tidyEnv) dataItems(context.Context) []tidyItem {
+	store := dataStore(e.root)
+	var out []tidyItem
+	var total uint64
+	budget := dataBudget(diskSize(e.cacheDisk))
+	idle, _ := idleData(store, e.now, nil)
+	for _, s := range idle {
+		total += s.frees
+		what := "data folder " + s.ID[:12]
+		if s.Label != "" {
+			what = "data folder " + s.Label + " (" + s.ID[:12] + ")"
+		}
+		out = append(out, tidyItem{what: what, kind: tidyData, disk: e.cacheDisk, used: s.LastUsed, bytes: s.frees,
+			expired: e.now.Sub(s.LastUsed) > dataMaxAge || total > budget,
+			remove: func(context.Context) error {
+				if store.Pins()[s.ID] {
+					return errInUse // a job came to need it since the pass began
+				}
+				_, err := store.Remove(s.ID, e.now.Add(-dataRecentlyUsed), nil)
+				if errors.Is(err, dataset.ErrInUse) {
+					return errInUse
+				}
+				return err
+			}})
+	}
+
+	var old, recent []dataset.Leftover
+	for _, l := range store.Leftovers() {
+		age, limit := e.now.Sub(l.Changed), dataOrphanMaxAge
+		if l.Part {
+			limit = dataPartMaxAge
+		}
+		if age > limit {
+			old = append(old, l)
+		} else if age > dataRecentlyUsed {
+			recent = append(recent, l)
+		}
+	}
+	leftovers := func(what string, left []dataset.Leftover, expired bool) {
+		if len(left) == 0 {
+			return
+		}
+		it := tidyItem{what: what, kind: tidyData, disk: e.cacheDisk, expired: expired,
+			remove: func(context.Context) error { _, err := store.RemoveLeftovers(left); return err }}
+		for _, l := range left {
+			it.bytes += uint64(l.Bytes)
+			it.used = latest(it.used, l.Changed)
+		}
+		out = append(out, it)
+	}
+	leftovers("what old transfers of data folders left", old, true)
+	leftovers("what unfinished transfers of data folders sent", recent, false)
+	return out
+}
+
+// dataStorage is what data folders take: what the policy could remove, and
+// the rest.
+func (e *tidyEnv) dataStorage(ctx context.Context) (reclaimable, protected uint64) {
+	for _, it := range e.dataItems(ctx) {
+		reclaimable += it.bytes
+	}
+	store := dataStore(e.root)
+	_, protected = idleData(store, e.now, nil)
+	for _, l := range store.Leftovers() {
+		if e.now.Sub(l.Changed) <= dataRecentlyUsed {
+			protected += uint64(l.Bytes)
+		}
+	}
+	return reclaimable, protected
+}

@@ -86,6 +86,7 @@ func Calls(name string) map[string]link.Command {
 			for _, k := range req.Keep {
 				keep[k] = true
 			}
+			pinData(req.Owner, req.Data)
 			return Reap(keep, time.Duration(req.GraceSec)*time.Second, req.Owner), nil
 		},
 		// receive-bundle <repo>: fetch the snapshot bundle on stdin.
@@ -124,6 +125,31 @@ func Calls(name string) map[string]link.Command {
 				return nil, errArgs
 			}
 			return nil, collectArtifacts(args[0], args[1], args[2], args[3:], out)
+		},
+		// The data folders of jobs (data.go). <side> is host or vm: where on
+		// this machine. The files of one come as its manifest names them.
+		//
+		// data-missing <side> [folder [extra-bytes]]: what of the manifest
+		// on stdin isn't here, a line each: hash, bytes that came already.
+		"data-missing": func(_ context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+			defer holdAwakeWhile()()
+			return nil, dataMissing(args, in, out)
+		},
+		// data-put <side>: store the files in the pack on stdin.
+		"data-put": func(_ context.Context, args []string, in io.Reader, _ io.Writer) (any, error) {
+			defer holdAwakeWhile()()
+			return dataPut(args, in)
+		},
+		// data-commit <side> [folder]: the manifest on stdin is here whole
+		// now; if not, what is missing, as data-missing says it.
+		"data-commit": func(_ context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+			defer holdAwakeWhile()()
+			return dataCommit(args, in, out)
+		},
+		// data-verify <side>: read every file of the manifest on stdin.
+		"data-verify": func(ctx context.Context, args []string, in io.Reader, _ io.Writer) (any, error) {
+			defer holdAwakeWhile()()
+			return dataVerify(ctx, args, in)
 		},
 		"fetch-canary": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
 			if len(args) != 1 {
@@ -199,10 +225,12 @@ func Calls(name string) map[string]link.Command {
 }
 
 // ReapRequest is what the coordinator sends to reap: the attempts it still
-// runs ("<job>-r<attempt>"), the age under which attempts are spared, and
-// the coordinator's id.
+// runs ("<job>-r<attempt>"), the age under which attempts are spared, the
+// coordinator's id, and the data sets its waiting and running jobs need
+// ("<side>/<id>"): empty for none, nil from a coordinator too old to say.
 type ReapRequest struct {
 	Keep     []string `json:"keep"`
 	GraceSec int      `json:"grace_sec"`
 	Owner    string   `json:"owner"`
+	Data     []string `json:"data"`
 }

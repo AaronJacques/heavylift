@@ -217,7 +217,7 @@ func (e *tidyEnv) mirrorItems(context.Context) []tidyItem {
 // taktDirs are the directories Takt keeps in its cache dir. Anything else
 // there isn't Takt's: a pass leaves it alone and names it.
 var taktDirs = map[string]bool{"cache": true, "worktrees": true, "mirrors": true, "jobs": true, "canary": true,
-	"images": true, "locks": true, "used": true, "registry": true, "pushes": true, "linux-vm": true, "keep-awake": true}
+	"images": true, "locks": true, "used": true, "registry": true, "pushes": true, "linux-vm": true, "keep-awake": true, "data": true}
 
 // leftoverItems: canary builds canaryMaxAge after they were fetched (under
 // pressure sooner).
@@ -519,7 +519,8 @@ func SweepProjectCaches(ctx context.Context, log io.Writer, dry bool) (CacheSwee
 }
 
 // measure adds up, per disk, what the policy could remove: job checkouts,
-// mirrors, project caches and canary builds, Takt's images and volumes, and VM images no longer needed.
+// mirrors, project caches and canary builds, data folders nobody uses, Takt's
+// images and volumes, and VM images no longer needed.
 // The registry and a needed VM image stay whatever the policy does, and
 // what isn't Takt's isn't its to remove, so neither counts against
 // maxTaktPercent.
@@ -528,6 +529,9 @@ func (e *tidyEnv) measure(ctx context.Context) {
 		e.measureProjects()
 		for _, dir := range []string{"mirrors", "canary"} {
 			e.cacheDisk.takt += dirBytes(filepath.Join(e.root, dir))
+		}
+		for _, it := range e.dataItems(ctx) {
+			e.cacheDisk.takt += it.bytes
 		}
 	}
 	if e.docker != nil && e.dockerDisk != nil {

@@ -462,6 +462,15 @@ func (s *Store) load(id string) (Manifest, error) {
 	return m, nil
 }
 
+// Busy says whether a job holds the set id right now.
+func (s *Store) Busy(id string) bool {
+	release, ok := filelock.TryLock(s.set(id) + ".lock")
+	if ok {
+		release()
+	}
+	return !ok
+}
+
 // InUse is a set held for a job: nothing removes it until Release.
 type InUse struct {
 	Manifest Manifest
