@@ -242,6 +242,50 @@ func (c *Coordinator) stillAwake(m *model.Machine, now time.Time) {
 	_, _ = c.addEvent(m.Name, WorkerEvent{Kind: "sleep", Text: fmt.Sprintf("%s didn't go to sleep (%s); it takes jobs again", m.Name, why)})
 }
 
+// WokeSilence is how long an asleep machine's worker must have been silent
+// for its next answer to say that it woke. Awake, it answers a probe every
+// ProbeInterval.
+const WokeSilence = 5 * time.Second
+
+// DownBy is when a machine told to sleep is down: one that still answers
+// then, after a wake packet, is awake, however short its silence was.
+const DownBy = 15 * time.Second
+
+// wokeOnOldLink ends the sleep of a machine that slept and woke before the
+// coordinator lost its link (link.PingTimeout): nothing connects again to
+// say so. It answered now, before that at heard, and Takt last sent it a
+// wake packet at wokeAt. It says whether it did.
+func wokeOnOldLink(m *model.Machine, heard, wokeAt, now time.Time) bool {
+	down := now.Sub(m.AsleepSince)
+	silent := !heard.IsZero() && now.Sub(heard) >= WokeSilence && down >= WokeSilence
+	woken := wokeAt.After(m.AsleepSince) && down >= DownBy
+	if !m.Asleep() || m.LidClosed || !silent && !woken {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "takt: %s woke up (asleep since %s)\n", m.Name, m.AsleepSince.Local().Format("15:04"))
+	m.AsleepSince = time.Time{}
+	return true
+}
+
+// noteWoken acts on name being awake again: Takt doesn't put it straight
+// back to sleep, and a Mac it woke for work stays up.
+func (c *Coordinator) noteWoken(name, goos string, wasAsleep bool) {
+	c.mu.Lock()
+	wokenByTakt := !c.wokeAt[name].IsZero() && time.Since(c.wokeAt[name]) < 5*time.Minute
+	c.noteConnectedLocked(name, wasAsleep || wokenByTakt, time.Now())
+	c.mu.Unlock()
+	if wokenByTakt && goos == "darwin" {
+		// Takt woke it for work: make the dark wake a full one, or macOS puts
+		// it back to sleep within seconds. A wake macOS made by itself is left
+		// alone and ends in sleep again.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_ = c.hub.Call(ctx, name, []string{"stay-awake"}, nil, nil, nil)
+		}()
+	}
+}
+
 // Wake sends a machine the magic packet and waits for its worker to dial back in.
 // wakeSender picks who sends a machine's wake packet: the coordinator when
 // the sleeper is on its network ("" means the coordinator), else an awake
@@ -341,7 +385,8 @@ func (c *Coordinator) waitForWorker(ctx context.Context, m model.Machine, start 
 	deadline := time.Now().Add(WakeTimeout)
 	resend := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		if c.hub.Connected(name) {
+		// Its link can still look up while it sleeps, so its record decides.
+		if cur, _, _ := c.store.GetMachine(name); c.hub.Connected(name) && !cur.Asleep() {
 			return time.Since(start), nil
 		}
 		if send != nil && time.Now().After(resend) {

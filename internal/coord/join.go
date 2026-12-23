@@ -1128,20 +1128,7 @@ func (c *Coordinator) linkConnected(name string, hello link.Hello) {
 	go c.applyRole(name)
 	go c.applyCapabilities(name, false)
 	go c.reapJustConnected(name)
-	c.mu.Lock()
-	wokenByTakt := !c.wokeAt[name].IsZero() && time.Since(c.wokeAt[name]) < 5*time.Minute
-	c.noteConnectedLocked(name, wasAsleep || wokenByTakt, time.Now())
-	c.mu.Unlock()
-	if wokenByTakt && hello.OS == "darwin" {
-		// Takt woke it for work: make the dark wake a full one, or macOS puts
-		// it back to sleep within seconds. A wake macOS made by itself is left
-		// alone and ends in sleep again.
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			_ = c.hub.Call(ctx, name, []string{"stay-awake"}, nil, nil, nil)
-		}()
-	}
+	c.noteWoken(name, hello.OS, wasAsleep)
 }
 
 func (c *Coordinator) linkDisconnected(name string) {

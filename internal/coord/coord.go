@@ -648,6 +648,7 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 			updated.AsleepSince = cur.AsleepSince
 		}
 		updated.PausedSince, updated.DrainingSince, updated.RemoveWhenDrained = cur.PausedSince, cur.DrainingSince, cur.RemoveWhenDrained
+		woke := false
 		if c.linkDroppedAt[m.Name].After(linkUp) {
 			updated.Online, updated.OfflineSince = false, c.linkDroppedAt[m.Name]
 			if !cur.Online && !cur.OfflineSince.IsZero() {
@@ -656,9 +657,14 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 		} else {
 			updated.Online = true
 			updated.OfflineSince = time.Time{}
+			woke = wokeOnOldLink(&updated, cur.LastProbeAt, c.wokeAt[m.Name], time.Now())
 		}
 		_ = c.store.UpsertMachine(updated)
 		c.mu.Unlock()
+		if woke {
+			c.noteWoken(m.Name, updated.OS, true)
+			c.triggerTick()
+		}
 		if lidChanged {
 			c.lidChanged(updated)
 		}

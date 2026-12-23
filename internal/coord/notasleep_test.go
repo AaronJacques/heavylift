@@ -62,6 +62,97 @@ func TestAMachineThatStillAnswersDidntSleep(t *testing.T) {
 	}
 }
 
+// A machine that sleeps and wakes within PingTimeout keeps its link, so
+// nothing connects again to say it woke: it showed asleep for two minutes
+// more, and the job it was woken for waited. An answer after a silence says
+// so (an awake machine answers every second), or one after a wake packet
+// once it must have been down.
+func TestAMachineThatWokeOnItsOldLinkTakesJobsAtOnce(t *testing.T) {
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.probeFn = func(_ context.Context, m model.Machine) (model.Machine, error) {
+		return model.Machine{Name: m.Name, OS: "linux", Power: ready()}, nil
+	}
+	now := time.Now()
+	for _, tc := range []struct {
+		name                  string
+		asleep, heard, packet time.Duration // how long ago
+		lid, woke             bool
+	}{
+		{"silent since it went down", 20 * time.Second, 18 * time.Second, 0, false, true},
+		{"it still answers", 20 * time.Second, time.Second, 0, false, false},
+		{"put to sleep a moment ago", time.Second, 20 * time.Second, 0, false, false},
+		{"woken at once, after a short silence", 20 * time.Second, time.Second, 18 * time.Second, false, true},
+		{"woken while it may still be going down", 10 * time.Second, time.Second, 8 * time.Second, false, false},
+		{"woken before this sleep", 20 * time.Second, time.Second, 40 * time.Second, false, false},
+		{"its lid is closed", 20 * time.Second, 18 * time.Second, 15 * time.Second, true, false},
+	} {
+		m := model.Machine{Name: "win-pc", OS: "linux", Online: true, Power: ready(), AutoSleep: true, LidClosed: tc.lid,
+			AsleepSince: now.Add(-tc.asleep), LastProbeAt: now.Add(-tc.heard)}
+		if err := c.store.UpsertMachine(m); err != nil {
+			t.Fatal(err)
+		}
+		c.mu.Lock()
+		if c.wokeAt = nil; tc.packet > 0 {
+			c.wokeAt = map[string]time.Time{m.Name: now.Add(-tc.packet)}
+		}
+		if tc.lid {
+			c.lidReportAt = map[string]time.Time{m.Name: now.Add(time.Hour)} // its report wins over the probe
+		}
+		c.mu.Unlock()
+		if err := c.probeRemote(m, false); err != nil {
+			t.Fatal(err)
+		}
+		if cur, _, _ := c.store.GetMachine(m.Name); cur.Asleep() == tc.woke {
+			t.Errorf("%s: asleep %v", tc.name, cur.Asleep())
+		}
+	}
+	if events, _ := c.store.ListEvents(10); len(events) != 0 {
+		t.Errorf("it did sleep, and the event log says otherwise: %+v", events)
+	}
+}
+
+// A link that still looks up says nothing about a machine Takt put to
+// sleep: a wake waits until the machine is awake, and sends its packet
+// again meanwhile, since the first may come before it slept.
+func TestAWakeWaitsPastALinkThatOnlyLooksUp(t *testing.T) {
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.probeFn = idleProbe
+	linkWorkerCalls(t, c, "win-pc", false, testWorkerCalls("win-pc"))
+	if err := c.setAsleepSince("win-pc", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	m, _, _ := c.store.GetMachine("win-pc")
+	woke := make(chan error, 1)
+	go func() {
+		_, err := c.waitForWorker(context.Background(), m, time.Now(), func() error { return nil })
+		woke <- err
+	}()
+	select {
+	case err := <-woke:
+		t.Fatalf("it said the machine woke: %v", err)
+	case <-time.After(1500 * time.Millisecond):
+	}
+	if err := c.setAsleepSince("win-pc", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-woke:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("it never noticed that the machine woke")
+	}
+}
+
 // A Windows machine whose only sleep is Modern Standby sleeps by its own
 // idle timer: Takt never asks it to sleep, and when its link drops while
 // idle it is asleep, woken by a magic packet as any other.
