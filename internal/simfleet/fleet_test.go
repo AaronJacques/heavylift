@@ -7,7 +7,6 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/testhome"
 )
 
 // patience is how long a test waits for something to happen on a computer
@@ -235,11 +235,10 @@ func TestPowerOffMidJob(t *testing.T) {
 // Everything a fleet writes is in its folder, and nothing of it outlives it,
 // nor the process that ran it.
 func TestFleetTouchesNothingOutside(t *testing.T) {
-	real := realTaktDirs(t)
-	before := map[string]time.Time{}
-	for _, d := range real {
-		before[d] = changed(d)
-	}
+	home, err := os.UserHomeDir() // these tests' own, empty but for what Go keeps there
+	must(t, err)
+	before, err := testhome.Left(home)
+	must(t, err)
 	f := Start(t, WinPC(), Laptop())
 	r := submit(t, f, "laptop", "outside", 1)
 	ranOnce(t, f, r, "outside", 1)
@@ -262,10 +261,8 @@ func TestFleetTouchesNothingOutside(t *testing.T) {
 		return !slices.ContainsFunc(ps, func(p process) bool { return strings.Contains(p.args, f.cfg.Dir) || slices.Contains(left, p.pid) })
 	})
 	must(t, f.Close())
-	for _, d := range real {
-		if now := changed(d); !now.Equal(before[d]) {
-			t.Errorf("%s changed at %s", d, now)
-		}
+	if now, err := testhome.Left(home); err != nil || !slices.Equal(now, before) {
+		t.Errorf("the home of who started the fleet held %v, and now %v, %v", before, now, err)
 	}
 	if st, err := os.Stat(f.cfg.Dir); err != nil || st.Mode().Perm() != 0o700 {
 		t.Errorf("others can look into the fleet's folder: %v, %v", st.Mode(), err)
@@ -310,34 +307,4 @@ func leftBehind(t testing.TB, f *Fleet) []int {
 		pids = append(pids, pid)
 	}
 	return pids
-}
-
-// realTaktDirs are the folders this computer's own Takt uses, there or not.
-// A Takt at work in them changes them itself, which would prove nothing.
-func realTaktDirs(t *testing.T) []string {
-	t.Helper()
-	ps, err := listProcesses()
-	must(t, err)
-	for _, p := range ps {
-		if prog, _, _ := strings.Cut(p.args, " "); filepath.Base(prog) == "takt" {
-			t.Logf("this computer runs a takt of its own (%s): its folders aren't compared", p.args)
-			return nil
-		}
-	}
-	home, err := os.UserHomeDir()
-	must(t, err)
-	var dirs []string
-	for _, d := range []string{"Library/Application Support/takt", "Library/Caches/takt", "Library/LaunchAgents", ".config/takt", ".cache/takt", ".local/state/takt"} {
-		dirs = append(dirs, filepath.Join(home, d))
-	}
-	return dirs
-}
-
-// changed is when an entry of dir last came or went; zero without a dir.
-func changed(dir string) time.Time {
-	st, err := os.Stat(dir)
-	if err != nil {
-		return time.Time{}
-	}
-	return st.ModTime()
 }

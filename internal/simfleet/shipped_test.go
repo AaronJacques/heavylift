@@ -78,9 +78,9 @@ func TestCheckRunsEveryTestEachTime(t *testing.T) {
 	}
 	runs := 0
 	for l := range strings.Lines(string(raw)) {
-		if strings.HasPrefix(l, "go test ") {
+		if strings.Contains(l, "go test ") && !strings.HasPrefix(l, "#") {
 			runs++
-			if !strings.HasPrefix(l, "go test -count=1 ") {
+			if !strings.Contains(l, "go test -count=1 ") {
 				t.Errorf("script/check may show an old result: %s", l)
 			}
 		}

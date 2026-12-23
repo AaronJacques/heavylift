@@ -13,6 +13,7 @@ import (
 	"takt.now/takt/internal/coord"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/paths"
+	"takt.now/takt/internal/testhome"
 )
 
 // The coordinator these tests start keeps its registry and its machine's
@@ -23,6 +24,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	testhome.Use(dir)
 	os.Setenv("TAKT_CACHE_DIR", dir)
 	paths.IgnoreSystemInstall() // never the machine's real system install (/etc/takt/system.json)
 	os.Setenv("TAKT_WINDOWS_VMS", "off")

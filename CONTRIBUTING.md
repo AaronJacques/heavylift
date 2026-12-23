@@ -7,6 +7,10 @@ script/check   # gofmt, vet and build for Linux, macOS and Windows, then go test
 CGO_ENABLED=0 go build -o ~/.local/bin/takt ./cmd/takt
 ```
 
+The tests never see your home folder. `script/check` gives them an empty one
+and fails when they leave something in it: a package whose tests write to the
+home folder calls `testhome.Use` in its `TestMain` (`internal/testhome`).
+
 Run the check through Takt when Takt is running: `takt run --here -- script/check`.
 
 ## Try it on a simulated fleet
@@ -29,8 +33,10 @@ script/simfleet down
 
 Every machine has its own home in the fleet's folder and listens on
 127.0.0.1 only. Your own Takt, its settings and your network are left alone,
-and wake packets go to the fleet, never to a real machine. Jobs do run on your
-computer, as you: a container job without its container, a Windows job in a
+and wake packets go to the fleet, never to a real machine. On its machines
+`tart`, `docker`, `launchctl` and `sudo` are stand-ins that refuse, so nothing
+there reaches your VMs, containers or services, and each reports a disk of its
+own, however full yours is. Jobs do run on your computer, as you: a container job without its container, a Windows job in a
 POSIX shell. There is no WSL, no Job Object and no GPU behind the figures, so
 those still need a real machine.
 

@@ -20,7 +20,21 @@ done
 echo "vet with the taktsim tag"
 CGO_ENABLED=0 go vet -tags taktsim ./...
 
+# The tests get an empty home and leave it empty: a package whose tests write
+# to one gives them their own (internal/testhome), never a person's.
+GOCACHE=$(go env GOCACHE) GOMODCACHE=$(go env GOMODCACHE) GOPATH=$(go env GOPATH) GOENV=$(go env GOENV)
+export GOCACHE GOMODCACHE GOPATH GOENV
+home=$(mktemp -d "${TMPDIR:-/tmp}/takt-check.XXXXXX")
+trap 'rm -rf "$home"' EXIT
+
 # -count=1: some tests build takt and run it, which Go's test cache doesn't
 # know. It showed an old pass for a coordinator broken since.
-go test -count=1 ./...
-go test -count=1 -tags taktsim -run '^TestSim' ./internal/power ./internal/paths
+HOME=$home go test -count=1 ./...
+HOME=$home go test -count=1 -tags taktsim -run '^TestSim' ./internal/power ./internal/paths
+
+left=$(find "$home" -mindepth 1 \( -name go -o -name go-build \) -prune -o \( ! -type d -o -empty \) -print)
+if [ -n "$left" ]; then
+  echo "tests wrote to the home they were given:" >&2
+  echo "$left" >&2
+  exit 1
+fi

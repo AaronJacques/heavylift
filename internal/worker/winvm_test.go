@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"takt.now/takt/internal/paths"
+	"takt.now/takt/internal/testhome"
 	"time"
 )
 
@@ -25,13 +26,18 @@ import (
 // note out of other tests' readiness, and never start a real build.
 func TestMain(m *testing.M) {
 	os.Setenv("TAKT_WINDOWS_VMS", "off")
-	paths.IgnoreSystemInstall() // never the machine's real system install (/etc/takt/system.json)
-	// Tests set HOME to a temp dir; an operator's own TAKT_CACHE_DIR or
-	// XDG dirs in the environment would point them back at real data.
-	for _, k := range []string{"TAKT_CACHE_DIR", "TAKT_STATE_DIR", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"} {
-		os.Unsetenv(k)
+	paths.IgnoreSystemInstall()                     // never the machine's real system install (/etc/takt/system.json)
+	if os.Getenv("TAKT_HERE_SHELL_HELPER") == "1" { // a test's here-shell, with the home that test gave it
+		os.Exit(m.Run())
 	}
-	os.Exit(m.Run())
+	dir, err := os.MkdirTemp("", "takt-worker-")
+	if err != nil {
+		panic(err)
+	}
+	testhome.Use(dir)
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 // The image goes none (ask the coordinator) → downloading or building →

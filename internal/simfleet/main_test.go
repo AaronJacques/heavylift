@@ -5,6 +5,8 @@ package simfleet
 import (
 	"os"
 	"testing"
+
+	"takt.now/takt/internal/testhome"
 )
 
 func TestMain(m *testing.M) {
@@ -12,5 +14,12 @@ func TestMain(m *testing.M) {
 		actAsRunner(dir)
 		return
 	}
-	os.Exit(Main(m))
+	dir, err := os.MkdirTemp("", "simhome")
+	if err != nil {
+		panic(err)
+	}
+	testhome.Use(dir)
+	code := Main(m)
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }

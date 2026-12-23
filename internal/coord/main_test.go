@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"takt.now/takt/internal/paths"
+	"takt.now/takt/internal/testhome"
 )
 
 // A coordinator whose state is the default one keeps its registry in Takt's
@@ -18,6 +19,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	testhome.Use(dir) // nor in their home: locks, a worker's key, jobs' folders
 	os.Setenv("TAKT_CACHE_DIR", dir)
 	paths.IgnoreSystemInstall() // never the machine's real system install (/etc/takt/system.json)
 	// No background git gc in tests: a detached auto-gc kept writing into a
