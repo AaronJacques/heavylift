@@ -126,6 +126,7 @@ type Coordinator struct {
 	stopFn              func(m model.Machine, jobID string)                 // tests replace stopping a job on a worker
 	stopWinVMFn         func(host model.Machine, jobID string, attempt int) // tests replace destroying a Windows job's VM
 	waiters             map[string][]chan model.Job
+	waiterLeft          map[string]time.Time // queued job -> when the last one waiting for it left
 	sealedSecrets       map[string]map[string]string
 	interactiveFn       func(ctx context.Context, m model.Machine, on bool) error // tests replace applying Interactive mode on a machine
 	capabilitiesFn      func(ctx context.Context, m model.Machine, caps worker.Capabilities) error
@@ -173,6 +174,7 @@ func New(cfg Config) (*Coordinator, error) {
 		requeueing:      map[string]string{},
 		shedAt:          map[string]time.Time{},
 		waiters:         map[string][]chan model.Job{},
+		waiterLeft:      map[string]time.Time{},
 		sealedSecrets:   map[string]map[string]string{},
 		startedAt:       time.Now(),
 		reapInterval:    reapInterval(cfg.ReapInterval),
@@ -850,7 +852,45 @@ const (
 	// ReasonRunEnded: its takt run ended (closed, killed) before the job
 	// did, and nobody else waits for it.
 	ReasonRunEnded = "its takt run ended"
+	// ReasonAbandoned: another machine submitted it, and nobody has waited
+	// for it since for AbandonedAfter.
+	ReasonAbandoned = "nobody waited for it for 24 hours"
 )
+
+// AbandonedAfter is how long a queued job from another machine waits with
+// nobody waiting for it: its submitter may be a laptop that sleeps, and
+// asks for the result once it wakes.
+const AbandonedAfter = 24 * time.Hour
+
+// localWaiterGrace is the same for a job from the coordinator's own machine
+// that names no process: its waiter only has a restart to come back from.
+const localWaiterGrace = 2 * time.Minute
+
+// abandonedLocked says why j, queued with no process of this machine behind
+// it, is given up: nobody has waited for it for its grace. That counts from
+// when the last one waiting left, or from its submit, and starts afresh
+// with the coordinator, which can't know who waited before it. "" keeps it.
+func (c *Coordinator) abandonedLocked(j model.Job, now time.Time) string {
+	if j.SubmitterPID > 0 || len(c.waiters[j.ID]) > 0 {
+		return ""
+	}
+	since := j.CreatedAt
+	for _, t := range []time.Time{c.startedAt, c.waiterLeft[j.ID]} {
+		if t.After(since) {
+			since = t
+		}
+	}
+	if j.Submitter != "" {
+		if now.Sub(since) >= AbandonedAfter {
+			return ReasonAbandoned
+		}
+		return ""
+	}
+	if now.Sub(since) >= localWaiterGrace {
+		return ReasonRunEnded
+	}
+	return ""
+}
 
 func (c *Coordinator) scheduleTick() {
 	c.mu.Lock()
@@ -907,11 +947,11 @@ func (c *Coordinator) scheduleTick() {
 				c.notifyWaitersLocked(j)
 				continue
 			}
-			// For queued non-detached jobs without a local SubmitterPID (e.g. MCP/remote HTTP),
-			// keep them across a 2-minute startup grace period so waiters can reconnect after restart.
-			if j.SubmitterPID <= 0 && time.Since(c.startedAt) >= 2*time.Minute && time.Since(j.CreatedAt) >= 2*time.Minute && len(c.waiters[j.ID]) == 0 {
+			// Without a process to look at (another machine's job), whether
+			// anyone still wants it shows only in who waits for it.
+			if why := c.abandonedLocked(j, time.Now()); why != "" {
 				j.State = model.StateCancelled
-				j.Reason = "orphan: waiter did not reconnect after restart grace period"
+				j.Reason = why
 				j.WasteCause = "cancelled"
 				j.EndedAt = time.Now()
 				_ = c.store.SaveJob(j)
@@ -1781,6 +1821,9 @@ func (c *Coordinator) Wait(ctx context.Context, jobID string) (model.Job, error)
 		for i, w := range ws {
 			if w == ch {
 				ws = append(ws[:i:i], ws[i+1:]...)
+				if len(ws) == 0 {
+					c.waiterLeft[jobID] = time.Now()
+				}
 				break
 			}
 		}
@@ -1805,6 +1848,7 @@ func (c *Coordinator) notifyWaitersLocked(j model.Job) {
 	delete(c.waiters, j.ID)
 	if j.State.Terminal() {
 		c.dropSealedLocked(j.ID)
+		delete(c.waiterLeft, j.ID)
 	}
 	for _, ch := range chans {
 		select {
@@ -2342,8 +2386,8 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 				}
 				if cur.Submitter != "" {
 					// Another machine's wait crosses the network and may
-					// drop and come back; the tick cancels the job once no
-					// one has waited on it for a while.
+					// drop and come back, or its machine sleeps: the job
+					// stays queued for AbandonedAfter (abandonedLocked).
 					return
 				}
 				_ = c.Cancel(id, ReasonRunEnded)
