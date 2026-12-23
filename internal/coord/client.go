@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -51,6 +52,9 @@ type Client struct {
 	// coordVersion is the takt version the coordinator named on the last
 	// reply that named one; nil before any did.
 	coordVersion atomic.Pointer[string]
+	// submitsAgain is whether the coordinator said, on its last reply, that
+	// a submit sent again under its id is the same job (submitHeader).
+	submitsAgain atomic.Bool
 	// reloadToken reads the machine's token again, and reloaded is what it
 	// last returned that differed (retryWithNewToken).
 	reloadToken func() string
@@ -269,6 +273,10 @@ type UnreachableError struct {
 	// Who names the coordinator for a person: "fresh-debian, 192.168.77.10",
 	// its host alone, or "" for the coordinator on this machine.
 	Who string
+	// Sent says a submit reached the coordinator before the connection
+	// broke, so it may have the job: running it here too could run it twice.
+	Sent bool
+	Job  string // the job a sent submit named
 }
 
 func (e *UnreachableError) Error() string { return e.msg }
@@ -415,6 +423,9 @@ func (c *Client) do(req *http.Request) (*http.Response, error) {
 		}
 		return nil, &UnreachableError{msg: fmt.Sprintf("connect to takt coordinator (%s): %v%s", c.where, err, hint), err: err, Who: c.who}
 	}
+	if resp.Header.Get("X-Takt-Version") != "" {
+		c.submitsAgain.Store(resp.Header.Get(submitHeader) == submitIdempotent)
+	}
 	if resp.StatusCode == http.StatusUnauthorized && c.Remote() {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
@@ -462,16 +473,36 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) e
 	return nil
 }
 
+// SubmitRetryFor is how long a submit whose answer got lost is sent again.
+var SubmitRetryFor = time.Minute
+
+// Submit queues j. The client names the job itself, so when the connection
+// breaks after the submit went out, it asks again under the same id and
+// gets the job the first one made, if it made one. An error with Sent is a
+// submit that may have made a job all the same.
 func (c *Client) Submit(ctx context.Context, j model.Job) (model.Job, error) {
 	if why := j.LocalMismatch(runtime.GOOS); why != "" {
 		return model.Job{}, errors.New(why)
+	}
+	if j.ID == "" {
+		j.ID = newJobID()
 	}
 	req := SubmitRequest{
 		Job:           j,
 		SealedSecrets: j.SealedSecrets,
 	}
 	var out model.Job
-	err := c.doJSON(ctx, "POST", "/submit", req, &out)
+	var sent atomic.Bool
+	err := c.doJSON(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				sent.Store(true)
+			}
+		},
+	}), "POST", "/submit", req, &out)
+	if sent.Load() && answerLost(err) {
+		out, err = c.submitAgain(ctx, req, err)
+	}
 	if err == nil && j.Here && !out.State.Terminal() {
 		root := scratch.Root(os.Getenv)
 		paths := []string{j.WorkDir, os.Getenv("TAKT_SCRATCH"), os.Getenv("TMPDIR"), j.Command}
@@ -480,6 +511,55 @@ func (c *Client) Submit(ctx context.Context, j model.Job) (model.Job, error) {
 		}
 	}
 	return out, err
+}
+
+// answerLost says whether err is a call that broke before its answer was
+// read, rather than an answer that refuses.
+func answerLost(err error) bool {
+	var refused *RefusedError
+	return err != nil && !errors.As(err, &refused) && isTransientCoordError(err)
+}
+
+// submitAgain sends req, whose answer got lost, again for SubmitRetryFor.
+// Only a coordinator that says it takes a repeated submit as the same job
+// is asked: an older one would make the job a second time.
+func (c *Client) submitAgain(ctx context.Context, req SubmitRequest, lost error) (model.Job, error) {
+	id := req.Job.ID
+	note(ctx, "the connection to the coordinator broke during the submit; asking again for job %s", id)
+	rctx, cancel := context.WithTimeout(ctx, SubmitRetryFor)
+	defer cancel()
+	for backoff := 200 * time.Millisecond; ; backoff = min(2*backoff, time.Second) {
+		select {
+		case <-rctx.Done():
+			return model.Job{}, c.lostSubmit(id, lost)
+		case <-time.After(backoff):
+		}
+		if !c.submitsAgain.Load() {
+			// No reply said so yet: a submit is often a client's first call.
+			if _, err := c.Machines(rctx); err != nil && answerLost(err) {
+				continue
+			}
+			if !c.submitsAgain.Load() {
+				return model.Job{}, c.lostSubmit(id, lost)
+			}
+		}
+		var out model.Job
+		err := c.doJSON(rctx, "POST", "/submit", req, &out)
+		if err == nil || rctx.Err() == nil && !answerLost(err) {
+			return out, err
+		}
+	}
+}
+
+// lostSubmit is the error of a submit that may have made job id.
+func (c *Client) lostSubmit(id string, err error) error {
+	return &UnreachableError{
+		msg:  fmt.Sprintf("the coordinator may have job %s: takt wait %s (its answer to the submit got lost: %v)", id, id, err),
+		err:  err,
+		Who:  c.who,
+		Sent: true,
+		Job:  id,
+	}
 }
 
 func (c *Client) Wait(ctx context.Context, jobID string) (model.Job, error) {

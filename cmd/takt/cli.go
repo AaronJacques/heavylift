@@ -261,6 +261,7 @@ func explain(err error) (msg string, code int) {
 	var notFound notFoundError
 	var skew *coord.SkewError
 	var refused *coord.RefusedError
+	var lost *coord.UnreachableError
 	switch {
 	case errors.As(err, &usage):
 		return usage.msg, exitUsage
@@ -273,6 +274,8 @@ func explain(err error) (msg string, code int) {
 	case errors.As(err, &refused):
 		// The coordinator's answer, without the call it answered.
 		return strings.Replace(err.Error(), refused.Error(), refused.Msg, 1), exitFailed
+	case errors.As(err, &lost) && lost.Sent:
+		return fmt.Sprintf("the coordinator may have job %s: takt wait %s. Its answer to the submit got lost, so nothing ran here.", lost.Job, lost.Job), exitUnreachable
 	case coord.Unreachable(err):
 		return "can't reach the coordinator. takt doctor says why, and -v shows the details.", exitUnreachable
 	}

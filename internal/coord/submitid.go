@@ -17,6 +17,13 @@ import (
 
 var jobIDPattern = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$`)
 
+// submitHeader is on every reply of a coordinator that takes a submit sent
+// again under its id as the same job: a client asks again only then.
+const (
+	submitHeader     = "X-Takt-Submit"
+	submitIdempotent = "idempotent"
+)
+
 // statusError is a refusal with the HTTP status that says what kind.
 type statusError struct {
 	status int

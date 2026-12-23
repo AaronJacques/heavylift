@@ -58,6 +58,10 @@ macOS may keep apps off the local network until you allow them. The installer an
 
 The coordinator's machine is off, asleep or out of reach. A blocking `takt run` already set to run in place can continue under its memory limit. Jobs that ship a snapshot and detached jobs need the coordinator. A failed snapshot also stops the job before execution. Use `takt -v run` for details. Turn the coordinator's machine on, or check the network between the two.
 
+## "The coordinator may have job ..."
+
+The connection broke after the job went out and before the coordinator answered. Takt asked again for a minute under the same job ID, which never makes a second job, and got no answer. It doesn't run the job in place then, because the coordinator may be running it. Once the coordinator answers again, `takt wait ID` brings the result, or says there is no such job.
+
 ## A job was stopped at its memory cap
 
 Takt runs it again once with 1.5 times the memory, and remembers the size for next time. If that isn't enough, ask for more with `--mem`.

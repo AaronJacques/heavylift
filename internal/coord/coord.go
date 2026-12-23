@@ -2025,6 +2025,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 	withVersion := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Takt-Version", model.BuildVersion)
+			w.Header().Set(submitHeader, submitIdempotent)
 			h(w, r)
 		}
 	}

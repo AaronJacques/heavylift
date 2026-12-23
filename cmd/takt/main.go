@@ -659,13 +659,18 @@ func runApprove(stateDir, sub string, args []string) {
 
 // runHereWithoutCoordinator says whether takt run may run a job in place
 // after its submit failed with err: only when no coordinator answered at
-// all, never when one refused it (its reason is the answer), and never
-// when the job names another machine with --machine or asks for another
-// operating system. A portable job runs in place too, in the checkout as
-// it is: the work gets done, and a git hook never blocks a commit because
-// the fleet is away.
+// all, never when one refused it (its reason is the answer), never when
+// the submit went out and only its answer got lost (the coordinator may
+// have the job, and it would run twice), and never when the job names
+// another machine with --machine or asks for another operating system. A
+// portable job runs in place too, in the checkout as it is: the work gets
+// done, and a git hook never blocks a commit because the fleet is away.
 func runHereWithoutCoordinator(err error, j model.Job, here []string) bool {
 	if otherOS(j, runtime.GOOS) {
+		return false
+	}
+	var lost *coord.UnreachableError
+	if errors.As(err, &lost) && lost.Sent {
 		return false
 	}
 	pin := j.PinMachine
