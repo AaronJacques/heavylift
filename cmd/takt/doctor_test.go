@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -152,6 +154,77 @@ func TestProjectChecksOutsideAProject(t *testing.T) {
 	project, got := projectChecks(t.TempDir())
 	if project != "" || len(got) != 1 || got[0].Status != checkInfo {
 		t.Errorf("%q %+v", project, got)
+	}
+}
+
+// Before anything is sent, takt doctor shows what takt.yml's exclude keeps
+// here, a pattern that matches nothing, and a list Takt can't use.
+func TestProjectChecksPreviewExclude(t *testing.T) {
+	base := t.TempDir()
+	app, lib := filepath.Join(base, "webapp"), filepath.Join(base, "lib")
+	put := func(dir, name, body string) {
+		t.Helper()
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(dir string, args ...string) {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	put(lib, "keys/dev.pem", "a\n")
+	put(app, "Dockerfile", "FROM scratch\n")
+	put(app, "prod.json", "b\n")
+	for i := range 11 {
+		put(app, fmt.Sprintf("config/prod/%02d.json", i), fmt.Sprint(i))
+	}
+	for _, dir := range []string{lib, app} {
+		git(dir, "init", "-q")
+		git(dir, "add", "-A")
+		git(dir, "commit", "-qm", "one")
+	}
+	git(app, "submodule", "-q", "add", lib, "vendor/lib")
+
+	doctor := func(yml string) (found []check) {
+		t.Helper()
+		put(app, "takt.yml", yml)
+		_, all := projectChecks(app)
+		for _, c := range all {
+			if c.Name == "exclude" || c.Status == checkProblem {
+				found = append(found, c)
+			}
+		}
+		return found
+	}
+	if got := doctor("prepare: true\n"); len(got) != 0 {
+		t.Errorf("without a list: %+v", got)
+	}
+	// vendor/lib/keys/ names files of the submodule only: no typo.
+	got := doctor("exclude: [prod.json, vendor/lib/keys/]\n")
+	if len(got) != 1 || got[0].Status != checkOK || got[0].Message != "exclude: 2 files stay on this machine\n      prod.json\n      vendor/lib/keys/dev.pem" {
+		t.Errorf("%+v", got)
+	}
+	got = doctor("exclude: [prod.json, config/prod/, prdo.json]\n")
+	if len(got) != 2 || !strings.HasPrefix(got[0].Message, "exclude: 12 files stay on this machine\n      config/prod/00.json\n") ||
+		strings.Count(got[0].Message, "\n") != 11 || !strings.HasSuffix(got[0].Message, "\n      and 2 more") {
+		t.Errorf("%+v", got)
+	}
+	if len(got) == 2 && (got[1].Status != checkWarning || !strings.Contains(got[1].Message, `"prdo.json"`) || !strings.Contains(got[1].Message, "matches no file")) {
+		t.Errorf("%+v", got[1])
+	}
+	for _, yml := range []string{"exclude:\n", "exclude: Dockerfile\n"} {
+		if got := doctor(yml); len(got) != 1 || got[0].Status != checkProblem || !strings.Contains(got[0].Message, "exclude") {
+			t.Errorf("%q: %+v", yml, got)
+		}
+	}
+	put(app, "copy.json", "b\n")
+	if got := doctor("exclude: prod.json\n"); len(got) != 1 || got[0].Status != checkProblem || !strings.Contains(got[0].Message, "copy.json") {
+		t.Errorf("a copy: %+v", got)
 	}
 }
 

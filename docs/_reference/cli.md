@@ -645,7 +645,7 @@ Global options:
 
 Check this machine, its coding agents and this project.
 
-takt doctor checks that this takt matches the coordinator, that this machine's worker is connected and ready, that each coding agent has Takt's skill, MCP server and hooks (as takt skill status reports them), and that this project has an image. Each problem comes with the command that fixes it.
+takt doctor checks that this takt matches the coordinator, that this machine's worker is connected and ready, that each coding agent has Takt's skill, MCP server and hooks (as takt skill status reports them), that this project has an image, and that its snapshot can be taken: it lists the files takt.yml's exclude keeps on this machine. Each problem comes with the command that fixes it.
 
 With --mxc it unpacks the bundled helper into the local cache and runs the isolation probe in a temporary workspace. Default checks only read. It exits 1 when it finds a problem. What comes by itself, such as a VM image still downloading, shows as getting ready (…) and isn't one.
 

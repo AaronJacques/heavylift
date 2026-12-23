@@ -490,5 +490,27 @@ func projectChecks(dir string) (project string, out []check) {
 	case cfg != nil:
 		out = append(out, mk("takt.yml", checkOK, fmt.Sprintf("takt.yml: %s", plural(len(cfg.JobNames()), "job")), ""))
 	}
+	if cfgErr != nil {
+		return project, out // the list may be what can't be read
+	}
+	// What a job would leave here, while nothing has been sent yet.
+	applies, kept, unused, err := coord.PreviewExclude(root, cfg, spec)
+	if err != nil {
+		return project, append(out, mk("exclude", checkProblem, "No job can be sent: "+err.Error(), ""))
+	}
+	if applies {
+		msg := "exclude: " + coord.FilesStay(len(kept)) + " on this machine"
+		for i, f := range kept {
+			if i == 10 {
+				msg += fmt.Sprintf("\n      and %d more", len(kept)-i)
+				break
+			}
+			msg += "\n      " + f
+		}
+		out = append(out, mk("exclude", checkOK, msg, ""))
+	}
+	for _, p := range unused {
+		out = append(out, mk("exclude", checkWarning, coord.UnusedExclude(p), ""))
+	}
 	return project, out
 }

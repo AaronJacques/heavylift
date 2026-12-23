@@ -120,12 +120,8 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 		return nil, err
 	}
 	own := ships.list[0]
-	if spec != nil {
-		for _, p := range append([]string{spec.Source, spec.Dockerfile}, spec.Compose...) {
-			if ships.keptBack(p) {
-				return nil, fmt.Errorf("the job's image comes from %s, which exclude in takt.yml keeps on this machine", p)
-			}
-		}
+	if err := ships.hasImage(spec); err != nil {
+		return nil, err
 	}
 	for _, line := range ships.notes() {
 		note(ctx, "%s", line)
@@ -263,6 +259,48 @@ func (s *shipments) keptBack(p string) bool {
 	return p != "" && slices.ContainsFunc(s.kept, func(f string) bool { return strings.EqualFold(f, path.Clean(filepath.ToSlash(p))) })
 }
 
+// hasImage refuses an exclude that keeps what the job's image comes from.
+func (s *shipments) hasImage(spec *model.Container) error {
+	if spec == nil {
+		return nil
+	}
+	for _, p := range append([]string{spec.Source, spec.Dockerfile}, spec.Compose...) {
+		if s.keptBack(p) {
+			return fmt.Errorf("the job's image comes from %s, which exclude in takt.yml keeps on this machine", p)
+		}
+	}
+	return nil
+}
+
+// PreviewExclude is what a job from repoRoot would do about takt.yml's
+// exclude, its submodules' and its with: repositories' included, with
+// nothing sent: the files that stay here and the patterns that match none,
+// or the error that stops it. applies is false when no list is involved.
+func PreviewExclude(repoRoot string, cfg *config.Config, spec *model.Container) (applies bool, kept, unused []string, err error) {
+	// Most projects have no list: don't read all their files to say so.
+	ex, err := config.Excludes(repoRoot)
+	if err != nil {
+		return false, nil, nil, err
+	}
+	subs, err := gitship.Submodules(repoRoot)
+	if err == nil && len(ex) == 0 && len(subs) == 0 && (cfg == nil || len(cfg.With) == 0) {
+		return false, nil, nil, nil
+	}
+	ships, err := takeSnapshots(repoRoot, cfg, &model.Job{WorkDir: repoRoot})
+	if err == nil {
+		err = ships.hasImage(spec)
+	}
+	if err != nil {
+		return false, nil, nil, err
+	}
+	return ships.filtered(), ships.kept, ships.unused(), nil
+}
+
+// filtered says whether exclude applies to any of them.
+func (s *shipments) filtered() bool {
+	return slices.ContainsFunc(s.list, func(sh shipment) bool { return sh.filtered })
+}
+
 // unused are the exclude patterns that match no file.
 func (s *shipments) unused() []string {
 	var out []string
@@ -280,18 +318,24 @@ func (s *shipments) unused() []string {
 func (s *shipments) notes() []string {
 	var out []string
 	for _, p := range s.unused() {
-		out = append(out, fmt.Sprintf("warning: exclude %s matches no file, so nothing is left out for it: check its spelling", p))
+		out = append(out, "warning: "+UnusedExclude(p))
 	}
-	switch filtered := slices.ContainsFunc(s.list, func(sh shipment) bool { return sh.filtered }); {
+	switch {
 	case s.list[0].filtered:
-		out = append(out, filesStay(len(s.kept))+" on this machine (exclude in takt.yml), and so does the git history: no origin/main, git log or git describe in the job")
-	case filtered:
-		out = append(out, filesStay(len(s.kept))+" on this machine (exclude in takt.yml)")
+		out = append(out, FilesStay(len(s.kept))+" on this machine (exclude in takt.yml), and so does the git history: no origin/main, git log or git describe in the job")
+	case s.filtered():
+		out = append(out, FilesStay(len(s.kept))+" on this machine (exclude in takt.yml)")
 	}
 	return out
 }
 
-func filesStay(n int) string {
+// UnusedExclude is what the submitter reads of a pattern that matches nothing.
+func UnusedExclude(pattern string) string {
+	return "exclude " + pattern + " matches no file, so nothing is left out for it: check its spelling"
+}
+
+// FilesStay says how many files exclude keeps here.
+func FilesStay(n int) string {
 	if n == 1 {
 		return "1 file stays"
 	}
