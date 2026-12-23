@@ -281,9 +281,11 @@ func holds(list, other []string) bool {
 // otherLists reads every exclude in the clone root belongs to. unread are
 // those it can't, which may name anything.
 func otherLists(root string) (out []otherList, unread []string) {
-	states, unread := gitship.States(root, "takt.yml")
+	states, unread, gone := gitship.States(root, "takt.yml")
+	broken := false
+	const lost = ". If it has an exclude list, that one doesn't hold"
 	for i, w := range unread {
-		unread[i] = w + ". If it has an exclude list, that one doesn't hold"
+		unread[i] = w + lost
 	}
 	for _, st := range states {
 		where := "takt.yml of " + st.Where[0]
@@ -293,6 +295,7 @@ func otherLists(root string) (out []otherList, unread []string) {
 		l, err := listIn(st.Data)
 		if err != nil {
 			unread = append(unread, fmt.Sprintf("exclude can't be read in the %s: %v. What only that list names is sent", where, err))
+			broken = true
 			continue
 		}
 		if len(l) > 0 {
@@ -302,6 +305,10 @@ func otherLists(root string) (out []otherList, unread []string) {
 			}
 			out = append(out, o)
 		}
+	}
+	// Without any list, a worktree that someone deleted is no news.
+	if gone != "" && (broken || len(out) > 0) {
+		unread = append(unread, gone+lost)
 	}
 	return out, unread
 }

@@ -373,6 +373,12 @@ func TestWhatCannotBeReadElsewhereStopsNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = os.Remove(filepath.Join(main, "takt.yml"))
+		warned(t, main, state) // no list anywhere: nothing to miss
+		gitIn(t, main, "checkout", "-qb", "listed")
+		write(t, main, map[string]string{"takt.yml": "exclude: other.json\n"})
+		gitIn(t, main, "add", "takt.yml")
+		gitIn(t, main, "commit", "-qm", "list")
+		gitIn(t, main, "checkout", "-q", "--detach", "HEAD~1")
 		warned(t, main, state, "the worktree "+old+" isn't there", "git worktree prune")
 		gitIn(t, main, "worktree", "lock", old)
 		warned(t, main, state)

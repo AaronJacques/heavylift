@@ -51,8 +51,9 @@ func (s State) EachFiles(repoRoot string, fn func(files []string) (bool, error))
 // repoRoot belongs to: each branch, each branch of a remote as last fetched,
 // and each worktree, as committed and as it is on disk. States with the same
 // content come as one. It takes three git commands, however many there are.
-// What it can't look into is no error: unread says so, a sentence for each.
-func States(repoRoot, name string) (states []State, unread []string) {
+// What it can't look into is no error: unread says so, a sentence for each,
+// and gone of the worktrees that aren't there, "" for none.
+func States(repoRoot, name string) (states []State, unread []string, gone string) {
 	where := map[string][]string{} // by commit
 	var commits []string
 	add := func(sha, from string) {
@@ -74,15 +75,15 @@ func States(repoRoot, name string) (states []State, unread []string) {
 		}
 	}
 	last := map[string]string{} // the last commit, by worktree
-	dirs, gone, err := worktrees(repoRoot, func(sha, dir string) {
+	dirs, away, err := worktrees(repoRoot, func(sha, dir string) {
 		add(sha, "the last commit in "+dir)
 		last[dir] = sha
 	})
 	if err != nil {
 		unread = append(unread, fmt.Sprintf("the worktrees of %s can't be listed: %v", repoRoot, err))
 	}
-	if len(gone) > 0 {
-		unread = append(unread, fmt.Sprintf("the worktree %s isn't there, so a %s in it that was never committed can't be read (git worktree prune, if it is gone for good)", andMore(gone), name))
+	if len(away) > 0 {
+		gone = fmt.Sprintf("the worktree %s isn't there, so a %s in it that was never committed can't be read (git worktree prune, if it is gone for good)", andMore(away), name)
 	}
 
 	found := func(data, from, commit, dir string) {
@@ -141,7 +142,7 @@ func States(repoRoot, name string) (states []State, unread []string) {
 	if len(lost) > 0 {
 		unread = append(unread, fmt.Sprintf("%s of %s can't be read: this clone doesn't have it (git clone --filter) and its server can't be reached, or it is damaged", name, andMore(lost)))
 	}
-	return states, unread
+	return states, unread, gone
 }
 
 // linked reads the file that a link at the top of the checkout dir leads to.
