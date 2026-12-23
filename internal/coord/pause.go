@@ -164,11 +164,18 @@ func backToQueue(j *model.Job) {
 	j.Requeues++
 	j.StartedAt = time.Time{}
 	j.Reason = ""
+	forgetResult(j)
 	if j.AskedCores > 0 {
 		j.Needs.Cores, j.AskedCores = j.AskedCores, 0
 	}
 	j.MemClampMB, j.ClampNote = 0, ""
 	j.ReservedMemMB, j.ReservedCores = 0, 0
+}
+
+// forgetResult clears what is known of how a run's command ended: a new
+// attempt has a time limit, a result and artifacts of its own.
+func forgetResult(j *model.Job) {
+	j.CommandEndedAt, j.Result, j.ArtifactsMissing = time.Time{}, nil, ""
 }
 
 // stopAttemptOn stops a job's run on m for real (its scope, container or

@@ -503,7 +503,11 @@ func (c *Coordinator) reattachWindowsVM(j model.Job, capMem int) {
 		case <-ctx.Done():
 		}
 	}()
-	linked := c.waitLinked(ctx, name, LinkReattachWait)
+	wait := LinkReattachWait
+	if !j.CommandEndedAt.IsZero() {
+		wait = ArtifactRetryFor // only its artifacts are to come
+	}
+	linked := c.waitLinked(ctx, name, wait)
 	cancel()
 	if c.isStopping() {
 		return
@@ -529,7 +533,8 @@ func (c *Coordinator) reattachWindowsVM(j model.Job, capMem int) {
 // the coordinator stopped: the coordinator drove it (booting the VM,
 // shipping the checkout, attaching to its worker), so nothing can pick it
 // up again. Its VM goes, and j goes back to the queue on a new attempt
-// with no retry counted, as when its machine is stopped.
+// with no retry counted, as when its machine is stopped. One whose command
+// had ended ends as that did, without its artifacts.
 func (c *Coordinator) lostWindowsVMAttempt(j model.Job) {
 	c.endWindowsVM(winVMMachine(j), j.Machine, j.ID, j.Attempt())
 	c.mu.Lock()
@@ -539,6 +544,11 @@ func (c *Coordinator) lostWindowsVMAttempt(j model.Job) {
 		return
 	}
 	host := cur.Machine
+	if !cur.CommandEndedAt.IsZero() {
+		c.mu.Unlock()
+		c.endWithoutArtifacts(cur, model.Machine{Name: host}, "its Windows VM on "+host+" didn't come back after the coordinator restarted")
+		return
+	}
 	backToQueue(&cur)
 	err := c.store.SaveJob(cur)
 	c.mu.Unlock()

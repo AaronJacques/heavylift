@@ -292,7 +292,8 @@ func (c *Coordinator) reattachRunningJobs(machine string) {
 		}
 		m, ok, _ := c.store.GetMachine(j.Machine)
 		if !ok {
-			continue
+			// It left the fleet meanwhile: as one that doesn't come back.
+			m = model.Machine{Name: j.Machine}
 		}
 		go c.attachAndFinish(j, m, readAttachOffset(j.LogPath), jobCapMem(j), true)
 	}
@@ -709,7 +710,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
 	// The coordinator's own, never the request's.
 	j.SubmitHash, j.Starting, j.RunnerLost = "", false, 0
-	j.CommandEndedAt, j.ArtifactsMissing = time.Time{}, ""
+	forgetResult(&j)
 	if j.ID == "" {
 		j.ID = newJobID()
 	} else {
@@ -1458,6 +1459,13 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 	}
 	defer logFile.Close()
 
+	if j.Result != nil {
+		// Its command ended under the coordinator before this one: only
+		// its artifacts are still to come.
+		c.collectAndFinish(ctx, j, m, *j.Result, logFile)
+		return
+	}
+
 	var res worker.ExecResult
 	var attached time.Time
 	for {
@@ -1481,8 +1489,9 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 				// A --here job is never run again by itself
 				// (handleInfraFailure says why).
 				host := c.hostOf(m)
-				c.requeue(j.ID, host, host.Name+" went offline and didn't reconnect; back to the queue to run elsewhere", LidStopWait)
-				return
+				if c.requeue(j.ID, host, host.Name+" went offline and didn't reconnect; back to the queue to run elsewhere", LidStopWait) {
+					return
+				}
 			}
 			break
 		}
@@ -1571,10 +1580,6 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 	}
 	cur.OOMKills = res.OOMKills
 	if res.ExitCode == 0 {
-		_, artifacts, _ := c.bringBackArtifacts(ctx, m, j, logFile)
-		if c.isStopping() {
-			return
-		}
 		peak := res.PeakMemMB
 		if res.OOMKills > 0 && capMem > peak {
 			// It passed with processes killed at its cap: it needed the
@@ -1582,7 +1587,7 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 			// one gets more.
 			peak = capMem
 		}
-		c.finishJobSharing(j.ID, model.StateDone, 0, peak, res.AvgCPUCores, res.PeakCPUCores, "", "", m, artifacts)
+		c.collectAndFinish(ctx, j, m, model.RunResult{PeakMemMB: peak, AvgCPUCores: res.AvgCPUCores, PeakCPUCores: res.PeakCPUCores}, logFile)
 		return
 	}
 	if worker.IsCapHit(res.FailReason) {
@@ -1592,6 +1597,22 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 	failReason := res.FailReason
 	if failReason == "" {
 		failReason = fmt.Sprintf("exit %d", res.ExitCode)
+	}
+	c.collectAndFinish(ctx, j, m, model.RunResult{ExitCode: res.ExitCode, PeakMemMB: res.PeakMemMB,
+		AvgCPUCores: res.AvgCPUCores, PeakCPUCores: res.PeakCPUCores, Reason: failReason}, logFile)
+}
+
+// collectAndFinish brings back the artifacts of j, whose command ended on m
+// with res, and ends j as it did, with them or without. A coordinator that
+// stops meanwhile leaves that to the next.
+func (c *Coordinator) collectAndFinish(ctx context.Context, j model.Job, m model.Machine, res model.RunResult, logFile io.Writer) {
+	j.Result = &res
+	if res.ExitCode == 0 {
+		_, artifacts, _ := c.bringBackArtifacts(ctx, m, j, logFile)
+		if !c.isStopping() {
+			c.finishAs(j, m, res, artifacts)
+		}
+		return
 	}
 	artifacts, wanted, hints := c.failedRunArtifacts(ctx, m, j, logTail(j.LogPath, 64<<10), logFile)
 	if c.isStopping() {
@@ -1606,7 +1627,29 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 			_ = c.store.SaveJob(latest)
 		}
 	}
-	c.finishJobSharing(j.ID, model.StateFailed, res.ExitCode, res.PeakMemMB, res.AvgCPUCores, res.PeakCPUCores, failReason, "", m, artifacts)
+	c.finishAs(j, m, res, artifacts)
+}
+
+// finishAs ends j as its command on m did.
+func (c *Coordinator) finishAs(j model.Job, m model.Machine, res model.RunResult, artifacts []byte) {
+	state := model.StateDone
+	if res.ExitCode != 0 {
+		state = model.StateFailed
+	}
+	c.finishJobSharing(j.ID, state, res.ExitCode, res.PeakMemMB, res.AvgCPUCores, res.PeakCPUCores, res.Reason, "", m, artifacts)
+}
+
+// endWithoutArtifacts ends j, whose command had ended when its run on m was
+// lost for the reason why: as the command did, or as lost when nobody kept
+// how that was. It never runs again: it would do its work twice.
+func (c *Coordinator) endWithoutArtifacts(j model.Job, m model.Machine, why string) {
+	appendJobLog(j.LogPath, "its artifacts didn't come back: "+why)
+	c.noteArtifactsMissing(j, errors.New(why))
+	if j.Result == nil {
+		c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, "its command ended, but its result was lost: "+why, "infra", m)
+		return
+	}
+	c.finishAs(j, m, *j.Result, nil)
 }
 
 // handleMemoryCapOOM ends a run stopped at its memory cap: it goes back to
@@ -1691,6 +1734,10 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 		c.requeueWithoutGPU(j, m.Name, strings.TrimPrefix(reason, worker.WSLGPULost))
 		return
 	}
+	if !j.CommandEndedAt.IsZero() {
+		c.endWithoutArtifacts(j, m, reason)
+		return
+	}
 	if neverStarted(j, reason) {
 		c.requeue(j.ID, m, "the coordinator restarted before this job started on "+m.Name+"; back to the queue", RequeueStopWait)
 		return
@@ -1761,7 +1808,7 @@ func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitC
 		c.mu.Unlock()
 		return
 	}
-	j.State, j.Starting = state, false
+	j.State, j.Starting, j.Result = state, false, nil
 	j.ExitCode = exitCode
 	j.PeakMemMB = peakMemMB
 	j.AvgCPUCores = avgCores
@@ -1861,7 +1908,7 @@ func (c *Coordinator) cancelLocked(jobID, reason, wasteCause string) error {
 			go c.stopOnWorker(m, jobID)
 		}
 	}
-	j.State, j.Starting = model.StateCancelled, false
+	j.State, j.Starting, j.Result = model.StateCancelled, false, nil
 	j.Reason = reason
 	j.WasteCause = wasteCause
 	j.EndedAt = time.Now()

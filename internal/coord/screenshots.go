@@ -77,10 +77,10 @@ func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j
 	return collected, data, err
 }
 
-// commandEnded records that j's command ended and its artifacts come back
-// next, which its timeout doesn't count, and returns the context to
-// collect them with: ctx without its deadline, that cancelling the job and
-// stopping the coordinator end.
+// commandEnded records that j's command ended, and how (j.Result), and its
+// artifacts come back next, which its timeout doesn't count, and returns
+// the context to collect them with: ctx without its deadline, that
+// cancelling the job and stopping the coordinator end.
 func (c *Coordinator) commandEnded(ctx context.Context, j model.Job) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	c.mu.Lock()
@@ -94,7 +94,10 @@ func (c *Coordinator) commandEnded(ctx context.Context, j model.Job) (context.Co
 		return ctx, cancel
 	}
 	c.cancels[j.ID] = cancel
-	cur.CommandEndedAt = time.Now()
+	if cur.CommandEndedAt.IsZero() { // else the last coordinator noted it
+		cur.CommandEndedAt = time.Now()
+	}
+	cur.Result = j.Result
 	_ = c.store.SaveJob(cur)
 	return ctx, cancel
 }

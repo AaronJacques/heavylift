@@ -1082,6 +1082,10 @@ type Job struct {
 	// back its artifacts: the job is running until they are here, and its
 	// timeout counts no further.
 	CommandEndedAt time.Time `json:"command_ended_at,omitzero"`
+	// Result is how that command ended, kept until the job ends as it did:
+	// a coordinator that stops meanwhile leaves the next one only the
+	// artifacts to collect, whether or not the machine comes back.
+	Result *RunResult `json:"result,omitempty"`
 	// ArtifactsMissing says why its artifacts didn't come back, on a job
 	// that ended without them.
 	ArtifactsMissing string `json:"artifacts_missing,omitempty"`
@@ -1089,6 +1093,15 @@ type Job struct {
 	// SubmitHash fingerprints the submit that made the job, when its client
 	// named the job itself: the same one sent again is this job, not another.
 	SubmitHash string `json:"submit_hash,omitempty"`
+}
+
+// RunResult is how a job's command ended: what decides the job's own end.
+type RunResult struct {
+	ExitCode     int     `json:"exit_code"`
+	PeakMemMB    int     `json:"peak_mem_mb,omitempty"`
+	AvgCPUCores  float64 `json:"avg_cpu_cores,omitempty"`
+	PeakCPUCores float64 `json:"peak_cpu_cores,omitempty"`
+	Reason       string  `json:"reason,omitempty"` // why it failed
 }
 
 // WithRepo is another local repository a job builds against, shipped

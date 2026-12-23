@@ -17,9 +17,9 @@ import (
 )
 
 // passedRun is a coordinator that attaches to a run on win-pc, submitted
-// from laptop with an artifact, that has passed. collect answers the nth
-// try to collect it.
-func passedRun(t *testing.T, f *fakeWorker, left time.Duration, collect func(ctx context.Context, n int) ([]byte, error)) (stateDir string, c *Coordinator, drop context.CancelFunc, j model.Job) {
+// from laptop with an artifact, that has passed (or ended with res).
+// collect answers the nth try to collect it.
+func passedRun(t *testing.T, f *fakeWorker, left time.Duration, collect func(ctx context.Context, n int) ([]byte, error), res ...worker.ExecResult) (stateDir string, c *Coordinator, drop context.CancelFunc, j model.Job) {
 	t.Helper()
 	stateDir = t.TempDir()
 	c, err := New(Config{StateDir: stateDir})
@@ -36,7 +36,7 @@ func passedRun(t *testing.T, f *fakeWorker, left time.Duration, collect func(ctx
 	c.Close()
 	key := j.ID + "#0"
 	f.running[key] = true
-	f.end(key, worker.ExecResult{})
+	f.end(key, append(res, worker.ExecResult{})[0])
 	f.collect = collect
 	c, drop = fakeFleet(t, stateDir, "win-pc", f)
 	return stateDir, c, drop, j
