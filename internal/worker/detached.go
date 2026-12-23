@@ -106,6 +106,9 @@ func writeResultFile(dir string, res ExecResult) {
 // without writing its result: it was stopped, or its machine restarted.
 const RunnerGone = "detached worker exited without result"
 
+// TimedOut is the InfraError of a job its worker stopped at its time limit.
+const TimedOut = "timeout"
+
 // Attach streams output.log starting at byte offset until result.json appears
 // or ctx is cancelled. Returns (res, true) on completion or (zero, false) if ctx was cancelled.
 func Attach(ctx context.Context, jobID string, attempt int, offset int64, out io.Writer) (ExecResult, bool) {

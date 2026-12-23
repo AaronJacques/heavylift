@@ -121,6 +121,7 @@ type Coordinator struct {
 	sawFresh            map[string]bool                 // a scheduling pass ran with the probe from after it dialed in
 	cancels             map[string]context.CancelFunc
 	runDone             map[string]chan struct{}                            // job attempt -> closed when the goroutine running it returns
+	following           map[string]int                                      // attempts whose run is followed to its end (followRun), by runKey
 	requeueing          map[string]string                                   // job -> why it waits: its stopped machine is still ending its last run
 	shedAt              map[string]time.Time                                // machine -> when Takt last sent a job back from it to free memory
 	stopFn              func(m model.Machine, jobID string)                 // tests replace stopping a job on a worker
@@ -171,6 +172,7 @@ func New(cfg Config) (*Coordinator, error) {
 		store:           st,
 		cancels:         map[string]context.CancelFunc{},
 		runDone:         map[string]chan struct{}{},
+		following:       map[string]int{},
 		requeueing:      map[string]string{},
 		shedAt:          map[string]time.Time{},
 		waiters:         map[string][]chan model.Job{},
@@ -280,7 +282,11 @@ func (c *Coordinator) reattachRunningJobs(machine string) {
 			// It runs in a Windows VM, not on its host: attach there once
 			// the VM's worker is back (once, at the coordinator's start).
 			if machine == "" {
-				go c.reattachWindowsVM(j, jobCapMem(j))
+				followed := c.followRun(j)
+				go func() {
+					defer followed()
+					c.reattachWindowsVM(j, jobCapMem(j))
+				}()
 			}
 			continue
 		}
@@ -295,7 +301,11 @@ func (c *Coordinator) reattachRunningJobs(machine string) {
 			// It left the fleet meanwhile: as one that doesn't come back.
 			m = model.Machine{Name: j.Machine}
 		}
-		go c.attachAndFinish(j, m, readAttachOffset(j.LogPath), jobCapMem(j), true)
+		followed := c.followRun(j) // before the first tick
+		go func() {
+			defer followed()
+			c.attachAndFinish(j, m, readAttachOffset(j.LogPath), jobCapMem(j), true)
+		}()
 	}
 }
 
@@ -918,7 +928,8 @@ func (c *Coordinator) scheduleTick() {
 	// Enforce timeouts from original StartedAt and drop running non-detached orphans across restarts.
 	var activeRunning []model.Job
 	for _, r := range running {
-		if d := r.Deadline(); !d.IsZero() && time.Now().After(d) {
+		// A run that is followed ends at its limit there (attachAndFinish).
+		if d := r.Deadline(); !d.IsZero() && time.Now().After(d) && c.following[runKey(r)] == 0 {
 			c.cancelLocked(r.ID, fmt.Sprintf("timeout after %ds", r.TimeoutSec), "timeout")
 			continue
 		}
@@ -1423,23 +1434,49 @@ func readAttachOffset(logPath string) int64 {
 	return 0
 }
 
+// AskWait is how long a machine has to answer for a run that was out of
+// sight when its time limit passed: it may have ended in time meanwhile.
+var AskWait = 2 * time.Minute
+
+// followRun notes that this attempt of j is followed: whoever does ends it
+// at its time limit, once its machine answered for it, and the scheduling
+// tick doesn't. The function it returns ends that.
+func (c *Coordinator) followRun(j model.Job) func() {
+	key := runKey(j)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.following[key]++
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.following[key]--; c.following[key] == 0 {
+			delete(c.following, key)
+		}
+	}
+}
+
+// untilLimit is ctx until j's time limit, and for AskWait at least when its
+// run was unseen.
+func untilLimit(ctx context.Context, j model.Job, unseen bool) (context.Context, context.CancelFunc) {
+	limit := j.Deadline()
+	if limit.IsZero() {
+		return context.WithCancel(ctx)
+	}
+	if ask := time.Now().Add(AskWait); unseen && ask.After(limit) {
+		limit = ask
+	}
+	return context.WithDeadline(ctx, limit)
+}
+
 // attachAndFinish follows j's run on m from offset until it ends, and ends
 // the job as it did. unseen says there was a time nobody followed the run
-// (a coordinator restart), in which m may have restarted.
+// (a coordinator restart), in which m may have restarted. The run's time
+// limit ends it only while it is in sight: after that time, its machine is
+// asked first how it ended.
 func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64, capMem int, unseen bool) {
 	defer c.trackRun(j)()
-	var ctx context.Context
-	var cancel context.CancelFunc
-	if deadline := j.Deadline(); !deadline.IsZero() {
-		if time.Now().After(deadline) {
-			c.stopOnWorker(m, j.ID)
-			c.finishJob(j.ID, model.StateFailed, 124, 0, 0, 0, fmt.Sprintf("timeout after %ds", j.TimeoutSec), "timeout", m)
-			return
-		}
-		ctx, cancel = context.WithDeadline(context.Background(), deadline)
-	} else {
-		ctx, cancel = context.WithCancel(context.Background())
-	}
+	defer c.followRun(j)()
+	ctx, cancel := context.WithCancel(context.Background())
 	c.mu.Lock()
 	c.cancels[j.ID] = cancel
 	c.mu.Unlock()
@@ -1468,15 +1505,20 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 
 	var res worker.ExecResult
 	var attached time.Time
+	timedOut := false
 	for {
 		attached = time.Now()
 		cw := &countingWriter{w: logFile, base: offset, path: attachOffsetPath(j.LogPath)}
-		res = c.remoteFor(m).AttachJob(ctx, j.ID, j.Attempt(), offset, cw)
+		actx, done := untilLimit(ctx, j, unseen)
+		res = c.remoteFor(m).AttachJob(actx, j.ID, j.Attempt(), offset, cw)
+		dropped := strings.HasPrefix(res.InfraError, "link:")
+		timedOut = dropped && actx.Err() == context.DeadlineExceeded
+		done()
 		offset += cw.n
 		// A dropped link (the worker restarting to update, a network blip)
 		// leaves the job running on the worker: attach again once the
 		// worker is back, rather than run the job a second time elsewhere.
-		if !strings.HasPrefix(res.InfraError, "link:") || ctx.Err() != nil || c.isStopping() {
+		if !dropped || timedOut || ctx.Err() != nil || c.isStopping() {
 			break
 		}
 		unseen = true
@@ -1500,8 +1542,10 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		// Leave StateRunning in SQLite so the next coordinator reattaches on startup.
 		return
 	}
-	if ctx.Err() == context.DeadlineExceeded {
-		c.stopOnWorker(m, j.ID)
+	if timedOut || res.InfraError == worker.TimedOut {
+		if timedOut {
+			c.stopOnWorker(m, j.ID)
+		}
 		c.finishJob(j.ID, model.StateFailed, 124, 0, 0, 0, fmt.Sprintf("timeout after %ds", j.TimeoutSec), "timeout", m)
 		return
 	}
