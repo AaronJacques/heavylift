@@ -29,7 +29,7 @@ type fakeWorker struct {
 	// error of onStart's is a start that never got there.
 	onStart   func(ctx context.Context) error
 	onStarted func(ctx context.Context)
-	collect   func(n int) ([]byte, error) // answers the nth artifact collection
+	collect   func(ctx context.Context, n int) ([]byte, error) // answers the nth artifact collection
 }
 
 func newFakeWorker() *fakeWorker {
@@ -104,7 +104,7 @@ func (f *fakeWorker) calls(name string) map[string]link.Command {
 		f.stopped = append(f.stopped, args[0])
 		return nil, nil
 	}
-	calls["collect-artifacts"] = func(_ context.Context, _ []string, _ io.Reader, out io.Writer) (any, error) {
+	calls["collect-artifacts"] = func(ctx context.Context, _ []string, _ io.Reader, out io.Writer) (any, error) {
 		f.mu.Lock()
 		f.collects++
 		n, collect := f.collects, f.collect
@@ -112,7 +112,7 @@ func (f *fakeWorker) calls(name string) map[string]link.Command {
 		if collect == nil {
 			return nil, nil
 		}
-		data, err := collect(n)
+		data, err := collect(ctx, n)
 		if err != nil {
 			return nil, err
 		}

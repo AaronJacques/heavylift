@@ -62,3 +62,12 @@ func TestShedVictimIsTheNewestOfTheLowestClass(t *testing.T) {
 		t.Fatal("nothing runs on mac-mini")
 	}
 }
+
+// A job whose command has ended only waits for its artifacts: sending it
+// back frees nothing.
+func TestShedVictimSkipsAJobWhoseCommandEnded(t *testing.T) {
+	running := []model.Job{{ID: "ended", Machine: "box", CommandEndedAt: time.Now()}}
+	if j, ok := ShedVictim("box", running, nil); ok {
+		t.Fatalf("picked %s", j.ID)
+	}
+}

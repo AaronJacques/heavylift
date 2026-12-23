@@ -107,6 +107,9 @@ func JobLine(j Job, own bool, now time.Time) string {
 		if !j.EndedAt.IsZero() {
 			line += " " + now.Sub(j.EndedAt).Round(time.Second).String() + " ago"
 		}
+		if j.ArtifactsMissing != "" {
+			line += ", artifacts missing: " + j.ArtifactsMissing
+		}
 	}
 	return line
 }

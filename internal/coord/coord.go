@@ -707,7 +707,9 @@ func (c *Coordinator) CheckAgain(name string) (model.MachineStatus, error) {
 // under its own id returns the job it made the first time (submitid.go).
 func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
-	j.SubmitHash, j.Starting, j.RunnerLost = "", false, 0 // the coordinator's own, never the request's
+	// The coordinator's own, never the request's.
+	j.SubmitHash, j.Starting, j.RunnerLost = "", false, 0
+	j.CommandEndedAt, j.ArtifactsMissing = time.Time{}, ""
 	if j.ID == "" {
 		j.ID = newJobID()
 	} else {
@@ -1570,6 +1572,9 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 	cur.OOMKills = res.OOMKills
 	if res.ExitCode == 0 {
 		_, artifacts, _ := c.bringBackArtifacts(ctx, m, j, logFile)
+		if c.isStopping() {
+			return
+		}
 		peak := res.PeakMemMB
 		if res.OOMKills > 0 && capMem > peak {
 			// It passed with processes killed at its cap: it needed the
@@ -1589,6 +1594,9 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 		failReason = fmt.Sprintf("exit %d", res.ExitCode)
 	}
 	artifacts, wanted, hints := c.failedRunArtifacts(ctx, m, j, logTail(j.LogPath, 64<<10), logFile)
+	if c.isStopping() {
+		return
+	}
 	if len(hints) > 0 || len(wanted) > len(j.Artifacts) {
 		if latest, ok, _ := c.store.GetJob(j.ID); ok {
 			latest.FailHints = hints
@@ -1763,6 +1771,9 @@ func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitC
 	j.EndedAt = now
 
 	dur := now.Sub(j.StartedAt).Seconds()
+	if !j.CommandEndedAt.IsZero() {
+		dur = j.CommandEndedAt.Sub(j.StartedAt).Seconds() // not the wait for its machine to send its artifacts
+	}
 	// A run whose work was in containers it started measured only their
 	// client, unless they ran in a slice of its own: it keeps its
 	// duration, but sizes nothing.
@@ -1795,6 +1806,9 @@ func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitC
 		aj.PeakMemMB = peakMemMB
 		aj.PeakGPUMemMB = j.PeakGPUMemMB
 		aj.Machine, aj.VM = j.Machine, j.VM
+		if len(aj.Artifacts) > 0 {
+			aj.ArtifactsMissing = j.ArtifactsMissing
+		}
 		if reason != "" {
 			aj.Reason = reason + " (in job " + j.ID + ", whose run it shared)"
 		}
@@ -2041,6 +2055,9 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 		for _, m := range machines {
 			if m.Name == r.Machine && !m.Online && r.AttachedTo == "" {
 				running[i].WaitReason = offlineRunWords(m, now)
+				if !r.CommandEndedAt.IsZero() {
+					running[i].WaitReason = fmt.Sprintf("its command ended; its artifacts follow once %s reconnects", m.Name)
+				}
 			}
 		}
 	}

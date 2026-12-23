@@ -110,7 +110,9 @@ var RequeueStopWait = 2 * time.Minute
 func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWait time.Duration) bool {
 	c.mu.Lock()
 	j, ok, _ := c.store.GetJob(jobID)
-	if !ok || j.State != model.StateRunning || j.Machine != m.Name {
+	if !ok || j.State != model.StateRunning || j.Machine != m.Name || !j.CommandEndedAt.IsZero() {
+		// Over, or as good as: once its command ended only its artifacts
+		// are still to come, and running it again would do it twice.
 		c.mu.Unlock()
 		return false
 	}

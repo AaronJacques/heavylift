@@ -338,7 +338,7 @@ func tailLines(s string, n int) string {
 // checkout, as the agent's user (a system install's service never writes
 // into a home), and says where they landed.
 func deliverArtifacts(ctx context.Context, client *coord.Client, j model.Job) []string {
-	written, err := client.DeliverArtifacts(ctx, j)
+	written, err := client.FinishedArtifacts(ctx, j)
 	var out []string
 	for _, w := range written {
 		out = append(out, "artifact written: "+filepath.Join(j.WorkDir, w))

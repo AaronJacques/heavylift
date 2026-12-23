@@ -19,6 +19,10 @@ const (
 	waitMax     = 1500 * time.Second
 )
 
+// resultWait is how long an ended job's log and artifacts are asked for
+// over a connection that drops, before the answer goes without them.
+const resultWait = 2 * time.Minute
+
 // progressEvery is how often wait sends a progress notification.
 var progressEvery = 30 * time.Second
 
@@ -49,7 +53,9 @@ func waitForJob(ctx context.Context, client *coord.Client, req *mcp.CallToolRequ
 // the end of its log), with its artifacts written to its checkout, never
 // the whole job record.
 func finishedAnswer(ctx context.Context, client *coord.Client, j model.Job) map[string]any {
-	logs, _ := client.Logs(ctx, j.ID)
+	ctx, cancel := context.WithTimeout(ctx, resultWait)
+	defer cancel()
+	logs, logErr := client.FinishedLogs(ctx, j.ID)
 	out := map[string]any{
 		"job_id":        j.ID,
 		"state":         j.State,
@@ -69,6 +75,12 @@ func finishedAnswer(ctx context.Context, client *coord.Client, j model.Job) map[
 	}
 	if len(j.FailHints) > 0 {
 		out["hints"] = j.FailHints
+	}
+	if logErr != nil {
+		out["log_error"] = "the log didn't come back whole; call logs with this job_id: " + logErr.Error()
+	}
+	if j.ArtifactsMissing != "" {
+		out["artifacts_missing"] = j.ArtifactsMissing
 	}
 	if a := deliverArtifacts(ctx, client, j); len(a) > 0 {
 		out["artifacts"] = a

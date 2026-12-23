@@ -52,8 +52,8 @@ func ShedVictim(machine string, running []model.Job, skip map[string]string) (mo
 	var victim model.Job
 	found := false
 	for _, j := range running {
-		if j.Machine != machine || j.AttachedTo != "" {
-			continue
+		if j.Machine != machine || j.AttachedTo != "" || !j.CommandEndedAt.IsZero() {
+			continue // it holds no memory there
 		}
 		if _, going := skip[j.ID]; going {
 			continue

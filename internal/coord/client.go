@@ -588,6 +588,63 @@ func (c *Client) Wait(ctx context.Context, jobID string) (model.Job, error) {
 	}
 }
 
+// ResultRetryFor is how long an ended job's log and artifacts are asked for
+// again over a connection that drops.
+var ResultRetryFor = 10 * time.Minute
+
+// FinishedLogs is an ended job's log, asked for again when the connection
+// drops.
+func (c *Client) FinishedLogs(ctx context.Context, jobID string) (log string, err error) {
+	err = c.overDrops(ctx, jobID+"'s log", func(ctx context.Context) error {
+		log, err = c.Logs(ctx, jobID)
+		return err
+	})
+	return log, err
+}
+
+// FinishedArtifacts is DeliverArtifacts, asked for again when the
+// connection drops: each try writes every file anew.
+func (c *Client) FinishedArtifacts(ctx context.Context, j model.Job) (written []string, err error) {
+	err = c.overDrops(ctx, j.ID+"'s artifacts", func(ctx context.Context) error {
+		written, err = c.DeliverArtifacts(ctx, j)
+		return err
+	})
+	return written, err
+}
+
+// overDrops runs call, which fetches what, again while the connection to
+// the coordinator fails it, for ResultRetryFor.
+func (c *Client) overDrops(ctx context.Context, what string, call func(context.Context) error) error {
+	deadline := time.Now().Add(ResultRetryFor)
+	said := false
+	for backoff := 200 * time.Millisecond; ; backoff = min(2*backoff, time.Second) {
+		err := call(ctx)
+		if err == nil || ctx.Err() != nil || !connectionLost(err) || time.Now().After(deadline) {
+			return err
+		}
+		if backoff == time.Second && !said {
+			said = true // not for a blip
+			note(ctx, "the connection to the coordinator dropped; fetching %s once it is back", what)
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(backoff):
+		}
+	}
+}
+
+// connectionLost says whether err is a connection that failed, before an
+// answer or within one, rather than a file here that couldn't be written.
+func connectionLost(err error) bool {
+	var file *os.PathError
+	if errors.As(err, &file) {
+		return false
+	}
+	var op *net.OpError
+	return isTransientCoordError(err) || errors.As(err, &op)
+}
+
 // Unreachable says whether err means the coordinator couldn't be reached
 // at all, as opposed to refusing the request.
 // Unreachable says whether err is a call the coordinator never answered;

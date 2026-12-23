@@ -74,6 +74,20 @@ func TestRunAnswersWhatTheCLIPrints(t *testing.T) {
 	check("failed prepare", finishedAnswer(ctx, client, ended), `"execution":"container from .devcontainer/devcontainer.json"`, `"reason":"prepare failed (exit 127)"`)
 }
 
+// A job whose artifacts stayed on their machine says so, and why.
+func TestAnAnswerSaysItsArtifactsAreMissing(t *testing.T) {
+	j := model.Job{ID: "20261201-190411-d0c5fd09", State: model.StateDone, Machine: "win-pc", ArtifactsMissing: "win-pc: not connected"}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	out := finishedAnswer(ctx, coord.NewClient(t.TempDir()), j)
+	if out["artifacts_missing"] != "win-pc: not connected" || out["log_error"] == nil {
+		t.Fatalf("got %v", out)
+	}
+	if line := progressLine(j, time.Now()); !strings.Contains(line, "artifacts missing: win-pc: not connected") {
+		t.Fatalf("status line %q", line)
+	}
+}
+
 func TestQueuedProgressPreservesManualAction(t *testing.T) {
 	why := strings.Repeat("machine unavailable ", 10) + "turn it on by hand"
 	out := map[string]any{}

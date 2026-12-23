@@ -1078,6 +1078,14 @@ type Job struct {
 	// machine restarted under it and lost its run.
 	RunnerLost int `json:"runner_lost,omitempty"`
 
+	// CommandEndedAt is when its command ended, once Takt began bringing
+	// back its artifacts: the job is running until they are here, and its
+	// timeout counts no further.
+	CommandEndedAt time.Time `json:"command_ended_at,omitzero"`
+	// ArtifactsMissing says why its artifacts didn't come back, on a job
+	// that ended without them.
+	ArtifactsMissing string `json:"artifacts_missing,omitempty"`
+
 	// SubmitHash fingerprints the submit that made the job, when its client
 	// named the job itself: the same one sent again is this job, not another.
 	SubmitHash string `json:"submit_hash,omitempty"`
@@ -1149,9 +1157,10 @@ const WindowsSetupFeature = "windows-setup-2"
 func (j Job) WindowsDeclared() bool { return j.WindowsSetup != "" || len(j.WindowsEnv) > 0 }
 
 // Deadline is when the job times out: TimeoutSec after it started, not
-// counting the build of its project's Windows image. Zero means never.
+// counting the build of its project's Windows image. Zero means never, as
+// once its command has ended.
 func (j Job) Deadline() time.Time {
-	if j.TimeoutSec <= 0 || j.StartedAt.IsZero() {
+	if j.TimeoutSec <= 0 || j.StartedAt.IsZero() || !j.CommandEndedAt.IsZero() {
 		return time.Time{}
 	}
 	return j.StartedAt.Add(time.Duration(j.TimeoutSec)*time.Second + time.Duration(j.SetupSec*float64(time.Second)))

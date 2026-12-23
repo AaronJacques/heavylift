@@ -165,6 +165,9 @@ func main() {
 			fatal(jobErr(id, err))
 		}
 		if n := deliverArtifacts(stateDir, j); n == 0 {
+			if j.ArtifactsMissing != "" {
+				fatal(fmt.Errorf("%s's artifacts didn't come back: %s", j.ID, j.ArtifactsMissing))
+			}
 			fmt.Printf("takt: %s has no artifacts waiting (written already, or it made none)\n", j.ID)
 		}
 	case "logs":
@@ -1011,8 +1014,10 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	if err != nil {
 		fatal(err)
 	}
-	if logs, err := coord.NewClient(stateDir).Logs(context.Background(), done.ID); err == nil && logs != "" {
-		fmt.Print(logs)
+	logs, err := coord.NewClient(stateDir).FinishedLogs(context.Background(), done.ID)
+	fmt.Print(logs)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "takt: its log didn't come back whole (%v); takt logs %s prints it\n", err, done.ID)
 	}
 	deliverArtifacts(stateDir, done)
 	detail := fmt.Sprintf("exit %d", done.ExitCode)
@@ -1052,7 +1057,7 @@ func submittedLine(j model.Job, block bool) string {
 // its checkout, as the person running this (a system install's service
 // never writes into a home), and says what it wrote; it returns how many.
 func deliverArtifacts(stateDir string, j model.Job) int {
-	written, err := coord.NewClient(stateDir).DeliverArtifacts(context.Background(), j)
+	written, err := coord.NewClient(stateDir).FinishedArtifacts(context.Background(), j)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "takt: warning collecting artifacts: %v\n", err)
 	}
@@ -1198,6 +1203,9 @@ func runWait(stateDir string, args []string) {
 func printResultNotes(w io.Writer, j model.Job) {
 	if execution := j.Execution(); execution != "" {
 		fmt.Fprintf(w, "takt: %s on %s\n", execution, j.Machine)
+	}
+	if j.ArtifactsMissing != "" {
+		fmt.Fprintf(w, "takt: its artifacts didn't come back: %s\n", j.ArtifactsMissing)
 	}
 	if j.SizingHint != "" {
 		fmt.Fprintf(w, "takt: hint: %s\n", j.SizingHint)

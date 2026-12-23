@@ -9,7 +9,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
+	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
 )
 
@@ -46,23 +48,90 @@ func screenshotPaths(log string) []string {
 	return out
 }
 
+// ArtifactRetryFor is how long Takt tries to bring a job's artifacts back
+// over a link that drops.
+var ArtifactRetryFor = 10 * time.Minute
+
 // bringBackArtifacts collects j's artifacts from m, says in its log what
 // came back, and returns the files and the tarball for the jobs attached
-// to it.
+// to it. When they don't come back, the job says so (ArtifactsMissing).
 func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j model.Job, logFile io.Writer) (collected []string, data []byte, err error) {
-	if len(j.Artifacts) == 0 {
+	if len(j.Artifacts) == 0 || j.Here || j.WorkDir == "" {
 		return nil, nil, nil
 	}
-	collected, kept, data, err := c.collectArtifacts(ctx, m, j)
+	ctx, cancel := c.commandEnded(ctx, j)
+	defer cancel()
+	collected, kept, data, err := c.collectOverLink(ctx, m, j, logFile)
+	if c.isStopping() {
+		return nil, nil, err // the next coordinator attaches again and collects them
+	}
 	switch {
 	case err != nil:
 		_, _ = fmt.Fprintf(logFile, "\ntakt: warning collecting artifacts: %v\n", err)
+		c.noteArtifactsMissing(j, err)
 	case len(collected) > 0 && kept:
 		_, _ = fmt.Fprintf(logFile, "\ntakt: %d artifact(s) ready for %s: %s (takt run and takt wait write them there; takt artifacts %s does for a detached job)\n", len(collected), j.WorkDir, strings.Join(collected, ", "), j.ID)
 	case len(collected) > 0:
 		_, _ = fmt.Fprintf(logFile, "\ntakt: collected %d artifact(s): %s\n", len(collected), strings.Join(collected, ", "))
 	}
 	return collected, data, err
+}
+
+// commandEnded records that j's command ended and its artifacts come back
+// next, which its timeout doesn't count, and returns the context to
+// collect them with: ctx without its deadline, that cancelling the job and
+// stopping the coordinator end.
+func (c *Coordinator) commandEnded(ctx context.Context, j model.Job) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur, ok, _ := c.store.GetJob(j.ID)
+	if !ok {
+		return ctx, cancel
+	}
+	if c.stopping || cur.State != model.StateRunning || cur.Attempt() != j.Attempt() {
+		cancel()
+		return ctx, cancel
+	}
+	c.cancels[j.ID] = cancel
+	cur.CommandEndedAt = time.Now()
+	_ = c.store.SaveJob(cur)
+	return ctx, cancel
+}
+
+// collectOverLink is collectArtifacts that waits for m's link and tries
+// again when it drops, for ArtifactRetryFor.
+func (c *Coordinator) collectOverLink(ctx context.Context, m model.Machine, j model.Job, logFile io.Writer) (files []string, kept bool, data []byte, err error) {
+	deadline := time.Now().Add(ArtifactRetryFor)
+	for said := false; ; {
+		files, kept, data, err = c.collectArtifacts(ctx, m, j)
+		if !link.LinkFailed(err) || ctx.Err() != nil {
+			return files, kept, data, err
+		}
+		if !said {
+			said = true
+			_, _ = fmt.Fprintf(logFile, "\ntakt: the link to %s dropped while the job's artifacts came back; they follow once it reconnects\n", c.hostOf(m).Name)
+		}
+		// A moment first: a link that just broke can still look connected.
+		select {
+		case <-ctx.Done():
+			return nil, false, nil, err
+		case <-time.After(time.Second):
+		}
+		if !c.waitLinked(ctx, m.Name, time.Until(deadline)) {
+			return nil, false, nil, err
+		}
+	}
+}
+
+// noteArtifactsMissing records why the artifacts j declared didn't come back.
+func (c *Coordinator) noteArtifactsMissing(j model.Job, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cur, ok, _ := c.store.GetJob(j.ID); ok && cur.State == model.StateRunning && len(cur.Artifacts) > 0 {
+		cur.ArtifactsMissing = err.Error()
+		_ = c.store.SaveJob(cur)
+	}
 }
 
 // failedRunArtifacts brings back what a failed job declared and the
