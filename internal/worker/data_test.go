@@ -451,7 +451,7 @@ func TestTidyDataNothingWhileInDoubt(t *testing.T) {
 	})
 	t.Run("what jobs wait for", func(t *testing.T) {
 		root, disk := dataWorker(t, 50*gb, 100*gb)
-		sendData(t, "data/first", map[string]string{"a": "one"})
+		unused(t, root, sendData(t, "data/first", map[string]string{"a": "one"}), 48*time.Hour)
 		if n, log := tidy(t, root, disk, filepath.Join(root, "data", "pins.json")); n != 1 || len(heldData(root)) != 1 {
 			t.Errorf("the set went: %s", log)
 		}
