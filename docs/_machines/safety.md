@@ -92,7 +92,9 @@ On Linux (cgroup v2), all jobs share one memory budget: what is free, plus what 
 
 On Linux a job that reaches its own limit is stopped whole, not a process at a time: a `--here` job's scope has `OOMPolicy=kill` (its `memory.oom.group` on systemd older than 253), and the worker kills a container job's container at the first process the kernel kills in it. The job ends as a cap hit and runs again once with more memory.
 
-On Linux, a job Takt stops (`takt cancel`, a timeout, a machine stopped) gets TERM first, so its traps and cleanup run, and KILL only for what is still there 10 seconds later: its scope's `TimeoutStopSec`, `docker stop --time 10` for its containers, and the same for a plain process group. Its log says so as it starts.
+On Linux and on a Mac, a job Takt stops (`takt cancel`, a timeout, a machine stopped) gets TERM first, so its traps and cleanup run, and KILL only for what is still there 10 seconds later: its scope's `TimeoutStopSec`, `docker stop --time 10` for its containers, and the same for a job that runs as plain processes. Its log says so as it starts.
+
+Without a scope, as on a Mac, Takt finds a job's processes by their parents, process groups and session, also when the job's runner died before them. It can't find a daemon that started a session of its own and whose parent has ended. There, what a job that ended by itself left running, such as a dev server, keeps running.
 
 ### Containers a `--here` job starts
 
