@@ -172,9 +172,11 @@ func Serve(ctx context.Context, cfg WorkerConfig, hello Hello, handler http.Hand
 // The connection takes more unread input than the commands that may stop
 // reading theirs leave: a data folder's transfer that stalls would otherwise
 // hold up every job's start with it. Go takes less than 4 MiB for either.
+// One command alone gets no more through in a round trip than its own buffer,
+// so that is as large as leaves room for three that stall.
 const (
 	linkBuffer    = 4<<20 - 64<<10
-	commandBuffer = 768 << 10
+	commandBuffer = 1000 << 10
 	// MaxStalled is how many commands may stop reading at once and leave
 	// room for another: a worker reads no more packs of data at a time.
 	MaxStalled = (linkBuffer - commandBuffer) / commandBuffer

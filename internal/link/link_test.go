@@ -178,7 +178,13 @@ func TestBuffersAreOnesGoTakes(t *testing.T) {
 	if linkBuffer < 64<<10 || linkBuffer >= 4<<20 || commandBuffer >= 4<<20 {
 		t.Errorf("buffers of %d and %d bytes", linkBuffer, commandBuffer)
 	}
-	if (MaxStalled+1)*commandBuffer > linkBuffer || MaxStalled < 2 {
+	// Go's own size for a command: a job's snapshot over a slow link would
+	// take longer with a smaller one.
+	if commandBuffer < 1<<20*95/100 {
+		t.Errorf("%d bytes for one command", commandBuffer)
+	}
+	// Two packs of a data folder's transfer, and one of another's.
+	if (MaxStalled+1)*commandBuffer > linkBuffer || MaxStalled < 3 {
 		t.Errorf("%d stalled commands of %d bytes leave no room in %d", MaxStalled, commandBuffer, linkBuffer)
 	}
 }
