@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"io/fs"
 	"maps"
@@ -18,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"takt.now/takt/internal/filelock"
@@ -69,12 +69,13 @@ var (
 	errEntry = errors.New("the data set's list of files is damaged")
 )
 
-// DamagedError says that files of a set changed outside Takt. They are gone
-// from the store, and so is the set: sent again, it is whole again.
+// DamagedError says that files of a set changed outside Takt, or that the
+// disk doesn't give them back. They are gone from the store, and so is the
+// set: sent again, it is whole again.
 type DamagedError struct{ Files int }
 
 func (e *DamagedError) Error() string {
-	return fmt.Sprintf("%d files of the data set were changed outside Takt", e.Files)
+	return fmt.Sprintf("%d files of the data set were changed outside Takt or can't be read", e.Files)
 }
 
 // fileTime is the time every stored file has: file times are no part of a
@@ -233,7 +234,7 @@ func (s *Store) Put(r io.Reader) (PutResult, error) {
 		h := sha256.New()
 		n, err := io.Copy(io.MultiWriter(f, h), content)
 		if err == nil {
-			err = checkContent(h, n, p)
+			err = checkContent(hex.EncodeToString(h.Sum(nil)), n, p)
 		}
 		if err != nil {
 			_ = f.Close()
@@ -273,8 +274,8 @@ func (s *Store) Put(r io.Reader) (PutResult, error) {
 	return res, err
 }
 
-func checkContent(h hash.Hash, n int64, p piece) error {
-	if n != p.size || hex.EncodeToString(h.Sum(nil)) != p.sha {
+func checkContent(sum string, n int64, p piece) error {
+	if n != p.size || sum != p.sha {
 		return errors.New("a data file came with another content than announced")
 	}
 	return nil
@@ -371,18 +372,18 @@ func (s *Store) putPiece(p piece, content io.Reader) (got int64, whole bool, err
 	if have += got; have < p.size {
 		return got, false, nil
 	}
+	sum := hex.EncodeToString(h.Sum(nil))
 	if !fresh {
 		// It came in several goes, perhaps with a power cut between them.
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return got, false, err
-		}
-		h.Reset()
-		if have, err = io.Copy(h, f); err != nil {
+		if sum, err = hashStored(f.Name()); tooMany(err) {
 			return got, false, err
 		}
 	}
 	kept = true
-	if err := checkContent(h, have, p); err != nil {
+	if err == nil {
+		err = checkContent(sum, have, p)
+	}
+	if err != nil { // also when it can't be read: it comes anew then
 		_ = f.Close()
 		_ = os.Remove(f.Name())
 		return got, false, err
@@ -415,23 +416,58 @@ func sound(path string, f File) (bool, error) {
 	return holds(path, f)
 }
 
-// holds reads the file at path: whether it is f.
+// openStored opens a file of the store, or of a tree, to read it; tests
+// replace it.
+var openStored = func(path string) (io.ReadCloser, error) { return os.OpenFile(path, openFlags, 0) }
+
+// readAgainAfter: what couldn't be read once may be free again by then.
+const readAgainAfter = 50 * time.Millisecond
+
+// holds reads the file at path: whether it is f. One that can't be read,
+// twice, is as good as damaged: were that an error, no job could ever use
+// the set again, and nothing would send the file anew.
 func holds(path string, f File) (bool, error) {
-	r, err := os.OpenFile(path, openFlags, 0)
-	if errors.Is(err, fs.ErrNotExist) {
+	if info, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	sum, err := hashStored(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		_ = os.Chmod(path, 0o444) // the right to read it may have been taken away
+		time.Sleep(readAgainAfter)
+		sum, err = hashStored(path)
+	}
+	switch {
+	case tooMany(err):
+		return false, err
+	case err != nil || sum != f.SHA256:
 		return false, nil
 	}
-	if err != nil {
+	_ = os.Chmod(path, 0o644) // Windows sets no time on a read-only file
+	if err := finish(path, 0o444); errors.Is(err, fs.ErrNotExist) {
+		return false, nil // it went meanwhile
+	} else if err != nil {
 		return false, err
 	}
+	return true, nil
+}
+
+// tooMany: this computer can open no more files, which says nothing of the
+// one it tried.
+func tooMany(err error) bool {
+	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ENOMEM)
+}
+
+func hashStored(path string) (string, error) {
+	r, err := openStored(path)
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
 	h := sha256.New()
 	_, err = io.Copy(h, r)
-	_ = r.Close()
-	if err != nil || hex.EncodeToString(h.Sum(nil)) != f.SHA256 {
-		return false, err
-	}
-	_ = os.Chmod(path, 0o644) // Windows sets no time on a read-only file
-	return true, finish(path, 0o444)
+	return hex.EncodeToString(h.Sum(nil)), err
 }
 
 // Commit enters m as a set the store has whole, or says what of it is still
@@ -677,7 +713,7 @@ func (s *Store) Verify(ctx context.Context, m Manifest) (VerifyResult, error) {
 		if ok, err := holds(path, f); err != nil || ok {
 			return err
 		}
-		return os.Remove(path)
+		return removeFile(path)
 	})
 }
 
@@ -747,10 +783,9 @@ func (s *Store) drop(m Manifest, bad map[string]bool) error {
 		set, _ := readEntry(s.recheck(id), id)
 		look(id, set)
 	}
+	var stuck error
 	for sha := range bad {
-		if err := removeFile(s.blob(sha)); err != nil {
-			return err
-		}
+		stuck = errors.Join(stuck, removeFile(s.blob(sha)))
 	}
 	for path, f := range inTrees {
 		// A copy or an older clone may be right still. One that can't go is
@@ -758,6 +793,9 @@ func (s *Store) drop(m Manifest, bad map[string]bool) error {
 		if ok, _ := holds(path, f); !ok {
 			_ = removeFile(path)
 		}
+	}
+	if stuck != nil {
+		return stuck // only a person can help: it names the file
 	}
 	return damaged
 }

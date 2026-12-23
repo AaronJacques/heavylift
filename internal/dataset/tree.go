@@ -203,33 +203,72 @@ func nameTaken(p string) error {
 }
 
 // copyFile writes a stored file to dst, and says whether what it read is
-// what the file should hold.
+// what the file should hold: not when it can't be read. ErrNoSet when it
+// went meanwhile, as another job found the set damaged.
 func (s *Store) copyFile(f File, dst string, mode fs.FileMode) (bool, error) {
+	sum, unread, err := s.copyOnce(f, dst)
+	if unread != nil && !errors.Is(unread, fs.ErrNotExist) {
+		if ok, err := holds(s.blob(f.SHA256), f); err != nil || !ok {
+			return false, err
+		}
+		sum, unread, err = s.copyOnce(f, dst) // only for a moment
+	}
+	switch {
+	case errors.Is(unread, fs.ErrNotExist):
+		return false, ErrNoSet
+	case unread != nil:
+		return false, unread
+	case err != nil:
+		return false, err
+	case sum != f.SHA256:
+		return false, os.Remove(dst)
+	}
+	return true, finish(dst, mode)
+}
+
+// copyOnce makes dst, or leaves nothing there. unread is what kept it from
+// reading the stored file, err what else went wrong.
+func (s *Store) copyOnce(f File, dst string) (sum string, unread, err error) {
 	w, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, fs.ErrExist) {
-		return false, nameTaken(f.Path)
+		return "", nil, nameTaken(f.Path)
 	}
 	if err != nil {
-		return false, err
+		return "", nil, err
 	}
 	h := sha256.New()
 	if f.Size > 0 {
-		var r *os.File
-		if r, err = os.OpenFile(s.blob(f.SHA256), openFlags, 0); err == nil {
-			_, err = io.Copy(io.MultiWriter(w, h), r)
+		var r io.ReadCloser
+		if r, unread = openStored(s.blob(f.SHA256)); unread == nil {
+			from := &source{Reader: r}
+			_, err = io.Copy(io.MultiWriter(w, h), from)
 			_ = r.Close()
+			if from.failed != nil {
+				unread, err = from.failed, nil
+			}
 		}
 	}
 	if closed := w.Close(); err == nil {
 		err = closed
 	}
-	if err != nil {
-		return false, err
+	if unread != nil || err != nil {
+		_ = os.Remove(dst)
 	}
-	if hex.EncodeToString(h.Sum(nil)) != f.SHA256 {
-		return false, nil
+	return hex.EncodeToString(h.Sum(nil)), unread, err
+}
+
+// source keeps the error reading ended with, to tell it from one writing.
+type source struct {
+	io.Reader
+	failed error
+}
+
+func (r *source) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.failed = err
 	}
-	return true, finish(dst, mode)
+	return n, err
 }
 
 // mend looks at every file of a tree made before, as look does, and puts
