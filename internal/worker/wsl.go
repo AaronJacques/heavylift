@@ -58,6 +58,9 @@ type vmJobRequest struct {
 	// ArtifactsTo is the host's checkout folder as the VM sees it: the files
 	// the job declares as artifacts are copied there after it runs.
 	ArtifactsTo string `json:"artifacts_to,omitempty"`
+	// WSL says the VM is a Windows machine's WSL 2 distro: a job that asks
+	// for a GPU gets it the way WSL shows it (wslgpu.go).
+	WSL bool `json:"wsl,omitempty"`
 }
 
 // tailBuffer keeps the last max bytes written to it.

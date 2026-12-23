@@ -327,7 +327,7 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	if mirror == "" {
 		mirror = filepath.Join(cache, "mirrors", req.RepoID+".git")
 	}
-	vr := vmJobRequest{}
+	vr := vmJobRequest{WSL: true}
 	var ok bool
 	if vr.Mirror, ok = wslPath(mirror); !ok {
 		return ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): WSL can't see " + mirror + " (Takt's cache must be on a local drive; TAKT_CACHE_DIR moves it)"}

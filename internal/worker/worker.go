@@ -82,6 +82,9 @@ type ExecRequest struct {
 	// withObjects are the objects of the --with repositories' mirrors
 	// their checkouts borrow (never serialized).
 	withObjects []string
+	// wslGPU says the job runs in a Windows machine's WSL 2 distro, whose
+	// GPU a container gets as WSL shows it (never serialized; runVMJob).
+	wslGPU bool
 	// runAs is the person a --here job runs as on a system install (here_unix.go).
 	runAs string
 	// session is the --here job's session variables (model.HereSessionEnv)

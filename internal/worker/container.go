@@ -827,6 +827,14 @@ func runInContainer(ctx context.Context, req ExecRequest, repoRoot string, out i
 	if project == "" {
 		project = req.RepoID
 	}
+	gpu := c.GPU || asksGPU(req.Features)
+	if gpu && req.wslGPU {
+		// Before anything is built: the job goes back to the queue rather
+		// than compute without the GPU it asked for.
+		if why := wslGPUMissing(wslGPURoot); why != "" {
+			return ExecResult{ExitCode: 1, InfraError: wslGPULost + why}
+		}
+	}
 	prepStart := time.Now()
 	name := containerName(req.JobID, req.Attempt)
 	env := map[string]string{}
@@ -1000,7 +1008,15 @@ func runInContainer(ctx context.Context, req ExecRequest, repoRoot string, out i
 	args = append(args, mountArgs(mounts)...)
 	args = append(args, user.Args...)
 	// Only a job that asked for a GPU capability gets a card.
-	if c.GPU || asksGPU(req.Features) {
+	if gpu && req.wslGPU {
+		lib, set := env["LD_LIBRARY_PATH"]
+		if !set {
+			lib = imageEnv(ctx, image, "LD_LIBRARY_PATH")
+		}
+		gr := wslGPURun(wslGPURoot, lib)
+		args = append(args, gr.Args...)
+		maps.Copy(env, gr.Env)
+	} else if gpu {
 		gr := gpuRunFor(req.Features, c.GPU, localGPUs(), deviceGIDs)
 		args = append(args, gr.Args...)
 		for k, v := range gr.Env {

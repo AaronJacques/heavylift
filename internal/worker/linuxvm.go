@@ -678,6 +678,7 @@ func runVMJob(ctx context.Context, vr vmJobRequest, out io.Writer) ExecResult {
 		req.Registry = &acc
 	}
 	req.objectsDir, req.withObjects = vr.ObjectsDir, vr.WithObjects
+	req.wslGPU = vr.WSL
 	repoRoot := vr.RepoRoot
 	if vr.Mirror != "" {
 		// The repositories it builds against (--with) come from their
