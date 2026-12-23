@@ -15,7 +15,7 @@ import (
 // later is a clock on which files just written are old enough to trust.
 func later() time.Time { return time.Now().Add(time.Minute) }
 
-func hash(t *testing.T, root, folder string, opt Options) Result {
+func hashFolder(t *testing.T, root, folder string, opt Options) Result {
 	t.Helper()
 	l, err := Scan(root, folder)
 	if err != nil {
@@ -31,11 +31,11 @@ func hash(t *testing.T, root, folder string, opt Options) Result {
 func TestIndexRehashesOnlyWhatChanged(t *testing.T) {
 	root, opt := t.TempDir(), Options{IndexDir: t.TempDir(), now: later}
 	write(t, root, map[string]string{"d/a.jpg": "one", "d/b.jpg": "two", "d/c/d.jpg": "three"})
-	first := hash(t, root, "d", opt)
+	first := hashFolder(t, root, "d", opt)
 	if first.Hashed != 3 || first.HashedBytes != 11 {
 		t.Fatalf("the first run read %d files, %d bytes", first.Hashed, first.HashedBytes)
 	}
-	if again := hash(t, root, "d", opt); again.Hashed != 0 || again.Manifest.ID() != first.Manifest.ID() {
+	if again := hashFolder(t, root, "d", opt); again.Hashed != 0 || again.Manifest.ID() != first.Manifest.ID() {
 		t.Errorf("an unchanged folder: read %d files, the same set: %v", again.Hashed, again.Manifest.ID() == first.Manifest.ID())
 	}
 
@@ -54,7 +54,7 @@ func TestIndexRehashesOnlyWhatChanged(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	changed := hash(t, root, "d", opt)
+	changed := hashFolder(t, root, "d", opt)
 	if changed.Hashed != 1 || changed.Manifest.ID() == first.Manifest.ID() {
 		t.Errorf("one file changed: read %d, a new set: %v", changed.Hashed, changed.Manifest.ID() != first.Manifest.ID())
 	}
@@ -64,16 +64,16 @@ func TestIndexRehashesOnlyWhatChanged(t *testing.T) {
 
 	verify := opt
 	verify.ReadAll = true
-	if all := hash(t, root, "d", verify); all.Hashed != 3 {
+	if all := hashFolder(t, root, "d", verify); all.Hashed != 3 {
 		t.Errorf("asked to read all, it read %d files", all.Hashed)
 	}
 
 	// Another folder has its own index.
 	write(t, root, map[string]string{"e/a.jpg": "one"})
-	if other := hash(t, root, "e", opt); other.Hashed != 1 {
+	if other := hashFolder(t, root, "e", opt); other.Hashed != 1 {
 		t.Errorf("another folder: read %d files", other.Hashed)
 	}
-	if again := hash(t, root, "d", opt); again.Hashed != 0 {
+	if again := hashFolder(t, root, "d", opt); again.Hashed != 0 {
 		t.Errorf("another folder took this one's index: read %d", again.Hashed)
 	}
 }
@@ -82,7 +82,7 @@ func TestIndexRehashesOnlyWhatChanged(t *testing.T) {
 func TestDamagedIndexIsIgnored(t *testing.T) {
 	root, opt := t.TempDir(), Options{IndexDir: t.TempDir(), now: later}
 	write(t, root, map[string]string{"d/a.jpg": "one", "d/b.jpg": "two"})
-	id := hash(t, root, "d", opt).Manifest.ID()
+	id := hashFolder(t, root, "d", opt).Manifest.ID()
 	files, _ := filepath.Glob(filepath.Join(opt.IndexDir, "*"))
 	if len(files) != 1 {
 		t.Fatalf("index files %q", files)
@@ -99,11 +99,11 @@ func TestDamagedIndexIsIgnored(t *testing.T) {
 		if err := os.WriteFile(files[0], []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if r := hash(t, root, "d", opt); r.Hashed != 2 || r.Manifest.ID() != id {
+		if r := hashFolder(t, root, "d", opt); r.Hashed != 2 || r.Manifest.ID() != id {
 			t.Errorf("%s: read %d files, the right set: %v", what, r.Hashed, r.Manifest.ID() == id)
 		}
 	}
-	if r := hash(t, root, "d", opt); r.Hashed != 0 {
+	if r := hashFolder(t, root, "d", opt); r.Hashed != 0 {
 		t.Errorf("it wasn't written anew: read %d files", r.Hashed)
 	}
 }
@@ -113,13 +113,13 @@ func TestDamagedIndexIsIgnored(t *testing.T) {
 func TestIndexDistrustsFreshFiles(t *testing.T) {
 	root, opt := t.TempDir(), Options{IndexDir: t.TempDir()}
 	write(t, root, map[string]string{"d/a.jpg": "one"})
-	hash(t, root, "d", opt)
-	if r := hash(t, root, "d", opt); r.Hashed != 1 {
+	hashFolder(t, root, "d", opt)
+	if r := hashFolder(t, root, "d", opt); r.Hashed != 1 {
 		t.Errorf("a file just written was taken from the index: read %d", r.Hashed)
 	}
 	opt.now = later
-	hash(t, root, "d", opt)
-	if r := hash(t, root, "d", opt); r.Hashed != 0 {
+	hashFolder(t, root, "d", opt)
+	if r := hashFolder(t, root, "d", opt); r.Hashed != 0 {
 		t.Errorf("an older one was read again: %d", r.Hashed)
 	}
 }
@@ -130,7 +130,7 @@ func TestFileChangingWhileHashedIsReadAgain(t *testing.T) {
 	write(t, root, map[string]string{"d/big": string(before)})
 	big := filepath.Join(root, "d", "big")
 	var once sync.Once
-	r := hash(t, root, "d", Options{midRead: func(string) {
+	r := hashFolder(t, root, "d", Options{midRead: func(string) {
 		once.Do(func() {
 			if err := os.WriteFile(big, after, 0o644); err != nil {
 				t.Error(err)

@@ -1,0 +1,845 @@
+package dataset
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"takt.now/takt/internal/filelock"
+)
+
+// Store keeps data sets on a worker, each file once however many sets name
+// it:
+//
+//	blobs/ab/<sha256>  the files by their hash, read-only, with one fixed time
+//	incoming/          files still coming in
+//	sets/<id>          the manifest of a set that is here whole, written last
+//	sets/<id>.lock     held shared while a job uses the set, exclusively to remove it
+//	trees/<id>/        the set as a folder, for containers, made at its first use
+//	used/<id>          what a listing says of the set; its time is the set's last use
+//	pins.json          the sets of waiting jobs, as coordinators said
+//	lock               held shared to enter a set, exclusively to remove files
+//
+// A file gets its place only once its content was checked and is on the
+// disk, so what is in blobs/ is right unless something else changed it: a
+// use looks at every file's size and time, which such a change moves.
+type Store struct {
+	dir string
+	now func() time.Time
+	// clone and link put the file at src at dst as well; tests replace them.
+	clone, link func(src, dst string) error
+}
+
+// Open is the store in dir, which is made when something is put there.
+func Open(dir string) *Store { return &Store{dir: dir, now: time.Now, clone: clone, link: os.Link} }
+
+var (
+	// ErrInUse: a job uses the set, or did a moment ago.
+	ErrInUse = errors.New("the data set is in use")
+	// ErrNoSet: the store doesn't have the set, or not whole.
+	ErrNoSet = errors.New("the data set isn't here")
+)
+
+// DamagedError says that files of a set changed outside Takt. They are gone
+// from the store, and so is the set: sent again, it is whole again.
+type DamagedError struct{ Files int }
+
+func (e *DamagedError) Error() string {
+	return fmt.Sprintf("%d files of the data set were changed outside Takt", e.Files)
+}
+
+// fileTime is the time every stored file has: file times are no part of a
+// set, and one that differs shows a change.
+var fileTime = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+const (
+	// largeFile: a file over this size that comes in only partly is kept,
+	// so the rest is enough next time. Smaller ones are sent again.
+	largeFile = 4 << 20
+	// syncWorkers write small files through to the disk at once, which is
+	// most of the time they take.
+	syncWorkers = 8
+)
+
+func (s *Store) blob(sha string) string     { return filepath.Join(s.dir, "blobs", sha[:2], sha) }
+func (s *Store) incoming(sha string) string { return filepath.Join(s.dir, "incoming", sha) }
+func (s *Store) set(id string) string       { return filepath.Join(s.dir, "sets", id) }
+func (s *Store) tree(id string) string      { return filepath.Join(s.dir, "trees", id) }
+func (s *Store) used(id string) string      { return filepath.Join(s.dir, "used", id) }
+func (s *Store) lock() string               { return filepath.Join(s.dir, "lock") }
+
+// --- Taking files in --------------------------------------------------------
+
+// Wanted is a file the store lacks, and how much of it came already.
+type Wanted struct {
+	SHA256     string
+	Size, Have int64
+}
+
+// Missing lists the files of m the store lacks, each once. Empty ones are
+// never missing.
+func (s *Store) Missing(m Manifest) ([]Wanted, error) {
+	var out []Wanted
+	seen := map[string]bool{}
+	for _, f := range m.Files {
+		if f.Size == 0 || seen[f.SHA256] {
+			continue
+		}
+		seen[f.SHA256] = true
+		ok, err := sound(s.blob(f.SHA256), f)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			continue
+		}
+		w := Wanted{SHA256: f.SHA256, Size: f.Size}
+		if part, err := os.Stat(s.incoming(f.SHA256) + ".part"); err == nil && part.Size() <= f.Size {
+			// One that came whole but wasn't stored is, with its last byte.
+			w.Have = min(part.Size(), f.Size-1)
+		}
+		out = append(out, w)
+	}
+	return out, nil
+}
+
+// PutResult is what a pack brought.
+type PutResult struct {
+	Files int   `json:"files"` // files that are whole now
+	Bytes int64 `json:"bytes"` // what of the pack wasn't here yet
+	// Busy are files another pack was bringing at the same time: whoever
+	// sent this one asks again what is missing.
+	Busy int `json:"busy,omitempty"`
+}
+
+// Put stores the files of a pack. What it stored before an error stays. It
+// never waits for a lock: its caller may be a connection that carries other
+// things too, which a pack nobody reads would hold up.
+func (s *Store) Put(r io.Reader) (PutResult, error) {
+	var res PutResult
+	if err := os.MkdirAll(filepath.Join(s.dir, "incoming"), 0o755); err != nil {
+		return res, err
+	}
+	var wg sync.WaitGroup
+	var failed atomic.Pointer[error]
+	var written []piece // small files, checked: they get their places together
+	var names []string
+	slots := make(chan bool, syncWorkers)
+	err := readPack(r, func(p piece, content io.Reader) error {
+		if failed.Load() != nil {
+			return *failed.Load()
+		}
+		if ok, err := sound(s.blob(p.sha), File{Size: p.size, SHA256: p.sha}); err != nil {
+			return err
+		} else if ok {
+			_, err := io.Copy(io.Discard, content)
+			return err
+		}
+		if !p.whole() || p.size > largeFile {
+			got, whole, err := s.putPiece(p, content)
+			res.Bytes += got
+			if whole {
+				res.Files++
+			}
+			if errors.Is(err, ErrInUse) {
+				res.Busy++
+				_, err = io.Copy(io.Discard, content)
+			}
+			return err
+		}
+		f, err := os.CreateTemp(filepath.Join(s.dir, "incoming"), "new-*")
+		if err != nil {
+			return err
+		}
+		h := sha256.New()
+		n, err := io.Copy(io.MultiWriter(f, h), content)
+		if err == nil {
+			err = checkContent(h, n, p)
+		}
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+			return err
+		}
+		res.Bytes += n
+		written, names = append(written, p), append(names, f.Name())
+		slots <- true
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if err := writeOut(f, writeThrough); err != nil {
+				failed.CompareAndSwap(nil, &err)
+			}
+		})
+		return nil
+	})
+	wg.Wait()
+	if failed.Load() != nil {
+		for _, name := range names {
+			_ = os.Remove(name)
+		}
+		return res, *failed.Load()
+	}
+	if len(names) > 0 {
+		if flushed := flushDisk(names[0]); flushed != nil {
+			return res, flushed
+		}
+	}
+	for i, p := range written {
+		if placed := s.give(names[i], p); placed != nil {
+			err = placed
+			continue
+		}
+		res.Files++
+	}
+	return res, err
+}
+
+func checkContent(h hash.Hash, n int64, p piece) error {
+	if n != p.size || hex.EncodeToString(h.Sum(nil)) != p.sha {
+		return errors.New("a data file came with another content than announced")
+	}
+	return nil
+}
+
+// writeOut makes a checked file as every stored one is, with its content on
+// the disk, and closes it.
+func writeOut(f *os.File, sync func(*os.File) error) error {
+	err := sync(f)
+	if closed := f.Close(); err == nil {
+		err = closed
+	}
+	if err == nil {
+		err = finish(f.Name(), 0o444)
+	}
+	return err
+}
+
+// give puts the file name, checked and on the disk, in its place.
+func (s *Store) give(name string, p piece) error {
+	dst := s.blob(p.sha)
+	err := os.MkdirAll(filepath.Dir(dst), 0o755)
+	if err == nil {
+		if err = os.Rename(name, dst); err == nil {
+			return nil
+		}
+		// Windows won't replace a read-only file: another pack brought it,
+		// or it is a damaged one.
+		if ok, _ := sound(dst, File{Size: p.size, SHA256: p.sha}); ok {
+			err = nil
+		} else if removeFile(dst) == nil {
+			err = os.Rename(name, dst)
+		}
+	}
+	_ = removeFile(name)
+	return err
+}
+
+// finish gives a file the time every stored one has, and its mode.
+func finish(path string, mode fs.FileMode) error {
+	// In this order: Windows sets no time on a read-only file.
+	if err := os.Chtimes(path, fileTime, fileTime); err != nil {
+		return err
+	}
+	return os.Chmod(path, mode)
+}
+
+// putPiece adds a piece to a large file's part, and stores the file once it
+// is whole. It skips what the part has already.
+func (s *Store) putPiece(p piece, content io.Reader) (got int64, whole bool, err error) {
+	lock := s.incoming(p.sha) + ".lock"
+	unlock, ok := filelock.TryLock(lock)
+	if !ok {
+		return 0, false, ErrInUse
+	}
+	defer func() {
+		unlock()
+		if whole {
+			// Another pack may have opened it by now and hold a lock nobody
+			// sees: the file's hash is checked either way.
+			_ = os.Remove(lock)
+		}
+	}()
+	f, err := os.OpenFile(s.incoming(p.sha)+".part", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return 0, false, err
+	}
+	kept := false
+	defer func() {
+		if !kept {
+			_ = f.Close()
+		}
+	}()
+	have, err := f.Seek(0, io.SeekEnd)
+	if err == nil && have > p.size {
+		have = 0
+		if err = f.Truncate(0); err == nil {
+			_, err = f.Seek(0, io.SeekStart)
+		}
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	if p.offset > have {
+		return 0, false, fmt.Errorf("a piece of a data file from byte %d on, of which only %d came", p.offset, have)
+	}
+	if _, err := io.CopyN(io.Discard, content, min(have-p.offset, p.length)); err != nil {
+		return 0, false, err
+	}
+	h, fresh := sha256.New(), have == 0
+	got, err = io.Copy(io.MultiWriter(f, h), content)
+	if err != nil {
+		return got, false, err
+	}
+	if have += got; have < p.size {
+		return got, false, nil
+	}
+	if !fresh {
+		// It came in several goes, perhaps with a power cut between them.
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return got, false, err
+		}
+		h.Reset()
+		if have, err = io.Copy(h, f); err != nil {
+			return got, false, err
+		}
+	}
+	kept = true
+	if err := checkContent(h, have, p); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return got, false, err
+	}
+	if err := writeOut(f, (*os.File).Sync); err != nil {
+		return got, false, err
+	}
+	if err := s.give(f.Name(), p); err != nil {
+		return got, false, err
+	}
+	return got, true, nil
+}
+
+// sound says whether the file at path is f, which its size and time tell. A
+// file whose time moved is read, and gets it back when it is f after all.
+func sound(path string, f File) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Size() != f.Size {
+		return false, nil
+	}
+	if info.ModTime().Equal(fileTime) {
+		return true, nil
+	}
+	return holds(path, f)
+}
+
+// holds reads the file at path: whether it is f.
+func holds(path string, f File) (bool, error) {
+	r, err := os.OpenFile(path, openFlags, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, r)
+	_ = r.Close()
+	if err != nil || hex.EncodeToString(h.Sum(nil)) != f.SHA256 {
+		return false, err
+	}
+	_ = os.Chmod(path, 0o644) // Windows sets no time on a read-only file
+	return true, finish(path, 0o444)
+}
+
+// Commit enters m as a set the store has whole, or says what of it is still
+// missing. label names it for people.
+func (s *Store) Commit(m Manifest, label string) ([]Wanted, error) {
+	unlock, err := filelock.LockShared(s.lock())
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if want, err := s.Missing(m); err != nil || len(want) > 0 {
+		return want, err
+	}
+	id := m.ID()
+	// Its use first: a set just entered must not look long unused.
+	if err := s.describe(id, m, label); err != nil {
+		return nil, err
+	}
+	return nil, replaceFile(s.set(id), m.Encode())
+}
+
+// --- Sets -------------------------------------------------------------------
+
+// Set is what the store tells of a set without reading its manifest.
+type Set struct {
+	ID       string
+	Label    string
+	Files    int
+	Bytes    int64
+	LastUsed time.Time
+}
+
+type description struct {
+	Label string `json:"label,omitempty"`
+	Files int    `json:"files"`
+	Bytes int64  `json:"bytes"`
+}
+
+func (s *Store) describe(id string, m Manifest, label string) error {
+	raw, _ := json.Marshal(description{Label: label, Files: len(m.Files), Bytes: m.Bytes()})
+	if err := replaceFile(s.used(id), raw); err != nil {
+		return err
+	}
+	now := s.now()
+	return os.Chtimes(s.used(id), now, now)
+}
+
+// Sets lists the sets the store has whole.
+func (s *Store) Sets() []Set {
+	entries, _ := os.ReadDir(filepath.Join(s.dir, "sets"))
+	var out []Set
+	for _, e := range entries {
+		id := e.Name()
+		if !ValidID(id) {
+			continue
+		}
+		var d description
+		raw, err := os.ReadFile(s.used(id))
+		if err != nil || json.Unmarshal(raw, &d) != nil || d.Files == 0 {
+			m, err := s.load(id)
+			if err != nil || s.describe(id, m, "") != nil {
+				continue
+			}
+			d = description{Files: len(m.Files), Bytes: m.Bytes()}
+		}
+		set := Set{ID: id, Label: d.Label, Files: d.Files, Bytes: d.Bytes}
+		if info, err := os.Stat(s.used(id)); err == nil {
+			set.LastUsed = info.ModTime()
+		}
+		out = append(out, set)
+	}
+	return out
+}
+
+// load reads a set's manifest, which its ID proves right.
+func (s *Store) load(id string) (Manifest, error) {
+	if !ValidID(id) {
+		return Manifest{}, ErrNoSet
+	}
+	f, err := os.Open(s.set(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Manifest{}, ErrNoSet
+	}
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer f.Close()
+	m, err := ParseManifest(f)
+	if err != nil || m.ID() != id {
+		return Manifest{}, ErrNoSet
+	}
+	return m, nil
+}
+
+// InUse is a set held for a job: nothing removes it until Release.
+type InUse struct {
+	Manifest Manifest
+	Release  func()
+	id       string
+	store    *Store
+}
+
+// Use holds the set id for a job, and marks it used now.
+func (s *Store) Use(id string) (*InUse, error) {
+	if _, err := s.load(id); err != nil { // before a lock file is made for it
+		return nil, err
+	}
+	unlock, err := filelock.LockShared(s.set(id) + ".lock")
+	if err != nil {
+		return nil, err
+	}
+	m, err := s.load(id)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	now := s.now()
+	_ = os.Chtimes(s.used(id), now, now)
+	return &InUse{Manifest: m, Release: sync.OnceFunc(unlock), id: id, store: s}, nil
+}
+
+// VerifyResult is what reading a whole set found.
+type VerifyResult struct {
+	Files   int   `json:"files"`
+	Bytes   int64 `json:"bytes"`
+	Damaged int   `json:"damaged"` // files that are missing or hold something else
+}
+
+// Verify reads every file of m. Damaged ones go, with the sets that name
+// them, so Missing asks for them again.
+func (s *Store) Verify(ctx context.Context, m Manifest) (VerifyResult, error) {
+	res := VerifyResult{Files: len(m.Files), Bytes: m.Bytes()}
+	unique := map[string]File{}
+	for _, f := range m.Files {
+		if f.Size > 0 {
+			unique[f.SHA256] = f
+		}
+	}
+	bad := map[string]bool{}
+	var mu sync.Mutex
+	err := each(ctx, slices.Collect(maps.Values(unique)), func(f File) error {
+		ok, err := holds(s.blob(f.SHA256), f)
+		if err == nil && !ok {
+			mu.Lock()
+			bad[f.SHA256] = true
+			mu.Unlock()
+		}
+		return err
+	})
+	if err != nil {
+		return res, err
+	}
+	if len(bad) > 0 {
+		var damaged *DamagedError
+		if err := s.drop(m, bad); !errors.As(err, &damaged) {
+			return res, err
+		}
+		res.Damaged = damaged.Files
+	}
+	// The folder containers see may be made of files of its own.
+	if _, err := os.Lstat(s.tree(m.ID())); err != nil {
+		return res, nil
+	}
+	unlock, err := filelock.Lock(s.tree(m.ID()) + ".lock")
+	if err != nil {
+		return res, err
+	}
+	defer unlock()
+	return res, each(ctx, m.Files, func(f File) error {
+		path := filepath.Join(s.tree(m.ID()), filepath.FromSlash(f.Path))
+		tree, err := os.Lstat(path)
+		if err != nil {
+			return nil // the tree's next use mends it
+		}
+		if blob, err := os.Lstat(s.blob(f.SHA256)); err == nil && os.SameFile(tree, blob) {
+			return nil
+		}
+		if ok, err := holds(path, f); err != nil || ok {
+			return err
+		}
+		return os.Remove(path)
+	})
+}
+
+// drop removes damaged files and the sets that name them, and returns the
+// DamagedError that says how many of m's files they were.
+func (s *Store) drop(m Manifest, bad map[string]bool) error {
+	unlock, err := filelock.Lock(s.lock())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	damaged := &DamagedError{}
+	for _, f := range m.Files {
+		if bad[f.SHA256] {
+			damaged.Files++
+		}
+	}
+	for _, set := range s.Sets() {
+		other, err := s.load(set.ID)
+		if err == nil && !slices.ContainsFunc(other.Files, func(f File) bool { return bad[f.SHA256] }) {
+			continue
+		}
+		// Only its entry: a job may be using the set right now.
+		if err := removeFile(s.set(set.ID)); err != nil {
+			return err
+		}
+	}
+	for sha := range bad {
+		if err := removeFile(s.blob(sha)); err != nil {
+			return err
+		}
+	}
+	return damaged
+}
+
+// --- Removing ---------------------------------------------------------------
+
+// Remove deletes the set id and the files no other set names, but for those
+// in keep, unless a job uses it or used it since before. It says how many
+// bytes went.
+func (s *Store) Remove(id string, before time.Time, keep map[string]bool) (int64, error) {
+	if !ValidID(id) {
+		return 0, ErrNoSet
+	}
+	release, ok := filelock.TryLock(s.set(id) + ".lock")
+	if !ok {
+		return 0, ErrInUse
+	}
+	defer release()
+	unlock, err := filelock.Lock(s.lock())
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	if info, err := os.Stat(s.used(id)); err == nil && info.ModTime().After(before) {
+		return 0, ErrInUse
+	}
+	m, _ := s.load(id) // without a manifest, its files are leftovers
+	if err := removeFile(s.set(id)); err != nil {
+		return 0, err
+	}
+	named := s.named()
+	var freed int64
+	for _, f := range m.Files {
+		if f.Size == 0 || named[f.SHA256] || keep[f.SHA256] {
+			continue
+		}
+		named[f.SHA256] = true // once
+		if err := removeFile(s.blob(f.SHA256)); err != nil {
+			return freed, err
+		}
+		freed += f.Size
+	}
+	return freed, s.removeRest(id, release)
+}
+
+// removeRest removes what is left of a set once its entry is gone. Its lock
+// goes last, released first, as Windows removes no open file.
+func (s *Store) removeRest(id string, release func()) error {
+	if err := errors.Join(removeTree(s.tree(id)), removeTree(s.tree(id)+".tmp"), removeFile(s.tree(id)+".lock"), removeFile(s.used(id))); err != nil {
+		return err
+	}
+	release()
+	_ = os.Remove(s.set(id) + ".lock")
+	return nil
+}
+
+// named are the files the sets name. The caller holds the store's lock.
+func (s *Store) named() map[string]bool {
+	out := map[string]bool{}
+	for _, set := range s.Sets() {
+		m, _ := s.load(set.ID)
+		for _, f := range m.Files {
+			out[f.SHA256] = true
+		}
+	}
+	return out
+}
+
+// Uses are the files each set names with their sizes, for adding up what
+// removing sets would free. A set whose manifest can't be read has none.
+func (s *Store) Uses(id string) map[string]int64 {
+	out := map[string]int64{}
+	m, _ := s.load(id)
+	for _, f := range m.Files {
+		if f.Size > 0 {
+			out[f.SHA256] = f.Size
+		}
+	}
+	return out
+}
+
+// Leftover is something in the store no set needs: a file sent for a set
+// that was never committed, part of one, or what is left of a set whose
+// entry is gone.
+type Leftover struct {
+	Bytes   int64
+	Changed time.Time
+	Part    bool // it came in only partly
+	path    string
+	set     string // the ID of the set it is left of
+}
+
+// Leftovers lists what no set needs.
+func (s *Store) Leftovers() []Leftover {
+	var out []Leftover
+	named := s.named()
+	_ = filepath.WalkDir(filepath.Join(s.dir, "blobs"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || named[d.Name()] {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
+			// Its own time is the fixed one: when it came is in its ctime.
+			out = append(out, Leftover{Bytes: info.Size(), Changed: time.Unix(0, stampOf(info).ctime), path: p})
+		}
+		return nil
+	})
+	entries, _ := os.ReadDir(filepath.Join(s.dir, "incoming"))
+	for _, e := range entries {
+		if part, ok := strings.CutSuffix(e.Name(), ".lock"); ok {
+			if _, err := os.Stat(s.incoming(part) + ".part"); err == nil {
+				continue // it goes with the part
+			}
+		}
+		if info, err := e.Info(); err == nil {
+			out = append(out, Leftover{Bytes: info.Size(), Changed: info.ModTime(), Part: true, path: filepath.Join(s.dir, "incoming", e.Name())})
+		}
+	}
+	gone := map[string]bool{}
+	for _, dir := range []string{"trees", "used", "sets"} {
+		entries, _ := os.ReadDir(filepath.Join(s.dir, dir))
+		for _, e := range entries {
+			id, _, _ := strings.Cut(e.Name(), ".")
+			if _, err := os.Stat(s.set(id)); gone[id] || !ValidID(id) || !errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if info, err := e.Info(); err == nil {
+				gone[id] = true
+				out = append(out, Leftover{Changed: info.ModTime(), set: id})
+			}
+		}
+	}
+	return out
+}
+
+// RemoveLeftovers removes those of left that are still no set's, and says
+// how many bytes went.
+func (s *Store) RemoveLeftovers(left []Leftover) (int64, error) {
+	unlock, err := filelock.Lock(s.lock())
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	named := s.named()
+	var freed int64
+	var failed error
+	for _, l := range left {
+		name := filepath.Base(l.path)
+		var err error
+		switch {
+		case l.set != "":
+			if _, err := os.Stat(s.set(l.set)); !errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			release, ok := filelock.TryLock(s.set(l.set) + ".lock")
+			if !ok {
+				continue // a job still uses it
+			}
+			err = s.removeRest(l.set, release)
+			release()
+		case l.Part:
+			sha, _, _ := strings.Cut(name, ".")
+			if validSHA(sha) {
+				release, ok := filelock.TryLock(s.incoming(sha) + ".lock")
+				if !ok {
+					continue // more of it is coming in
+				}
+				err = removeFile(s.incoming(sha) + ".part")
+				release()
+				_ = os.Remove(s.incoming(sha) + ".lock")
+			} else {
+				err = removeFile(l.path)
+			}
+		case named[name]:
+			continue
+		default:
+			err = removeFile(l.path)
+		}
+		if err != nil {
+			failed = err
+			continue
+		}
+		freed += l.Bytes
+	}
+	return freed, failed
+}
+
+// removeFile removes a file that may be gone already.
+func removeFile(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, fs.ErrPermission) {
+		_ = os.Chmod(path, 0o644) // read-only, which Windows doesn't remove
+		err = os.Remove(path)
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// removeTree is os.RemoveAll for read-only files too, on Windows.
+func removeTree(dir string) error {
+	if os.RemoveAll(dir) == nil {
+		return nil
+	}
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			_ = os.Chmod(p, 0o644)
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
+}
+
+// --- Pins -------------------------------------------------------------------
+
+// pinsLast: a coordinator not heard from this long no longer keeps the sets
+// it named.
+const pinsLast = 7 * 24 * time.Hour
+
+type pins struct {
+	At   time.Time `json:"at"`
+	Sets []string  `json:"sets"`
+}
+
+func (s *Store) readPins() map[string]pins {
+	all := map[string]pins{}
+	if raw, err := os.ReadFile(filepath.Join(s.dir, "pins.json")); err == nil {
+		_ = json.Unmarshal(raw, &all)
+	}
+	return all
+}
+
+// SetPins replaces the sets the coordinator owner keeps for its waiting and
+// running jobs. It comes every minute, so it writes only news.
+func (s *Store) SetPins(owner string, sets []string) error {
+	all := s.readPins()
+	old, had := all[owner]
+	if !had && len(sets) == 0 || had && slices.Equal(old.Sets, sets) && s.now().Sub(old.At) < time.Hour {
+		return nil
+	}
+	maps.DeleteFunc(all, func(_ string, p pins) bool { return s.now().Sub(p.At) > pinsLast })
+	if all[owner] = (pins{At: s.now(), Sets: sets}); len(sets) == 0 {
+		delete(all, owner)
+	}
+	raw, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	return replaceFile(filepath.Join(s.dir, "pins.json"), raw)
+}
+
+// Pins are the sets a coordinator keeps for its jobs.
+func (s *Store) Pins() map[string]bool {
+	out := map[string]bool{}
+	for _, p := range s.readPins() {
+		if s.now().Sub(p.At) <= pinsLast {
+			for _, id := range p.Sets {
+				out[id] = true
+			}
+		}
+	}
+	return out
+}

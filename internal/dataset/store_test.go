@@ -1,0 +1,751 @@
+package dataset
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"takt.now/takt/internal/filelock"
+)
+
+func sha(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+// set is the data set of files, content by path.
+func set(t *testing.T, files map[string]string) Manifest {
+	t.Helper()
+	var list []File
+	for p, content := range files {
+		list = append(list, File{Path: p, Size: int64(len(content)), SHA256: sha(content)})
+	}
+	m, err := NewManifest(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// pack holds each content whole.
+func pack(t *testing.T, contents ...string) *bytes.Buffer {
+	t.Helper()
+	var b bytes.Buffer
+	w := NewPackWriter(&b)
+	for _, c := range contents {
+		if err := w.Add(sha(c), int64(len(c)), 0, int64(len(c)), strings.NewReader(c)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &b
+}
+
+// store takes files as a client sends them: what is missing, then commit.
+func store(t *testing.T, s *Store, label string, files map[string]string) string {
+	t.Helper()
+	m := set(t, files)
+	want, err := s.Missing(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byHash := map[string]string{}
+	for _, c := range files {
+		byHash[sha(c)] = c
+	}
+	var contents []string
+	for _, w := range want {
+		contents = append(contents, byHash[w.SHA256])
+	}
+	if _, err := s.Put(pack(t, contents...)); err != nil {
+		t.Fatal(err)
+	}
+	if want, err = s.Commit(m, label); err != nil || len(want) > 0 {
+		t.Fatalf("commit wants %v: %v", want, err)
+	}
+	return m.ID()
+}
+
+func use(t *testing.T, s *Store, id string) *InUse {
+	t.Helper()
+	u, err := s.Use(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(u.Release)
+	return u
+}
+
+// contents reads a folder, by slash-separated path.
+func contents(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		rel, _ := filepath.Rel(dir, p)
+		out[filepath.ToSlash(rel)] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func same(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || v != w {
+			return false
+		}
+	}
+	return true
+}
+
+func blobs(t *testing.T, s *Store) []string {
+	t.Helper()
+	var out []string
+	_ = filepath.WalkDir(filepath.Join(s.dir, "blobs"), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			out = append(out, d.Name())
+		}
+		return nil
+	})
+	slices.Sort(out)
+	return out
+}
+
+// overwrite changes a stored file in place, as something outside Takt
+// would, keeping its size.
+func overwrite(t *testing.T, path string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(path, 0o644)
+	for i := range b {
+		b[i] = '!'
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var photos = map[string]string{"a.jpg": "one", "b/c.jpg": "two", "b/copy.jpg": "one", "b/empty.txt": ""}
+
+func TestStoreKeepsASet(t *testing.T) {
+	s := Open(t.TempDir())
+	m := set(t, photos)
+	want, err := s.Missing(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A content twice in the set travels once, an empty file never.
+	if !slices.Equal(want, []Wanted{{sha("one"), 3, 0}, {sha("two"), 3, 0}}) {
+		t.Fatalf("missing %v", want)
+	}
+	res, err := s.Put(pack(t, "one", "two"))
+	if err != nil || res != (PutResult{Files: 2, Bytes: 6}) {
+		t.Fatalf("put %+v: %v", res, err)
+	}
+	if res, err = s.Put(pack(t, "one", "two")); err != nil || res != (PutResult{}) {
+		t.Fatalf("the same again: %+v, %v", res, err)
+	}
+	if want, err = s.Commit(m, "data/images"); err != nil || len(want) > 0 {
+		t.Fatalf("commit wants %v: %v", want, err)
+	}
+	sets := s.Sets()
+	if len(sets) != 1 || sets[0].ID != m.ID() || sets[0].Label != "data/images" || sets[0].Files != 4 || sets[0].Bytes != 9 || time.Since(sets[0].LastUsed) > time.Minute {
+		t.Fatalf("sets %+v", sets)
+	}
+
+	tree, err := use(t, s, m.ID()).Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := contents(t, tree); !same(got, photos) {
+		t.Errorf("the tree holds %q", got)
+	}
+	info, err := os.Stat(filepath.Join(tree, "b", "c.jpg"))
+	if err != nil || info.Mode().Perm()&0o222 != 0 || !info.ModTime().Equal(fileTime) {
+		t.Errorf("a file in the tree: %v %v, %v", info.Mode(), info.ModTime(), err)
+	}
+	if _, err := s.Use(sha("another")); !errors.Is(err, ErrNoSet) {
+		t.Errorf("a set it doesn't have: %v", err)
+	}
+	if _, err := s.Use("../../x"); !errors.Is(err, ErrNoSet) {
+		t.Errorf("an ID that is a path: %v", err)
+	}
+}
+
+func TestPutRefusesWrongContent(t *testing.T) {
+	head := func(line string) string { return packHeader + line + "\n" }
+	good := pack(t, "one").String()
+	for what, text := range map[string]string{
+		"wrong hash":      strings.Replace(good, "\none", "\nOne", 1),
+		"too long":        strings.Replace(good, " 3 0 3\none", " 4 0 4\nonee", 1),
+		"too short":       strings.Replace(good, " 3 0 3\none", " 2 0 2\non", 1),
+		"cut off":         good[:len(good)-len("end\n")-1],
+		"no end":          strings.TrimSuffix(good, "end\n"),
+		"more after it":   good + "x",
+		"a path":          head("../../../../x 3 0 3") + "oneend\n",
+		"a path as long":  head(strings.Repeat("../", 21)+"x 3 0 3") + "oneend\n",
+		"empty":           head(emptySHA+" 0 0 0") + "end\n",
+		"past its size":   head(sha("one")+" 3 1 3") + "oneend\n",
+		"negative":        head(sha("one")+" 3 -1 3") + "oneend\n",
+		"too large":       head(sha("one")+" 99999999999 0 99999999999") + "oneend\n",
+		"a gap":           head(sha("one")+" 3 1 2") + "neend\n",
+		"another version": strings.Replace(good, "pack 1", "pack 2", 1),
+		"nothing":         "",
+	} {
+		s := Open(t.TempDir())
+		if _, err := s.Put(strings.NewReader(text)); err == nil {
+			t.Errorf("%s: taken", what)
+		}
+		// The entry before what is wrong with the pack may stay.
+		if got := blobs(t, s); len(got) > 0 && what != "no end" && what != "more after it" {
+			t.Errorf("%s: stored %q", what, got)
+		}
+		for _, name := range blobs(t, s) {
+			if name != sha("one") {
+				t.Errorf("%s: stored %q", what, name)
+			}
+		}
+	}
+	// What a set names can only be a file inside its folder.
+	if _, err := ParseManifest(strings.NewReader(manifestHeader + sha("one") + " 3 ../one\n")); err == nil {
+		t.Error("a path out of the folder was taken")
+	}
+
+	defer func(n int64) { MaxPackBytes = n }(MaxPackBytes)
+	MaxPackBytes = 5
+	if _, err := Open(t.TempDir()).Put(pack(t, "one", "two")); err == nil {
+		t.Error("a pack over the limit was taken")
+	}
+}
+
+func TestPutResumesALargeFile(t *testing.T) {
+	big := strings.Repeat("0123456789abcdef", 6<<20/16) // over largeFile
+	m := set(t, map[string]string{"big.bin": big})
+	size := int64(len(big))
+	piece := func(offset, length int64) *bytes.Buffer {
+		var b bytes.Buffer
+		w := NewPackWriter(&b)
+		if err := w.Add(sha(big), size, offset, length, strings.NewReader(big[offset:offset+length])); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return &b
+	}
+	have := func(s *Store) int64 {
+		t.Helper()
+		want, err := s.Missing(m)
+		if err != nil || len(want) != 1 {
+			t.Fatalf("missing %v: %v", want, err)
+		}
+		return want[0].Have
+	}
+	s := Open(t.TempDir())
+	// The connection breaks in the middle of the file.
+	cut := piece(0, size).Bytes()[:4<<20]
+	if _, err := s.Put(bytes.NewReader(cut)); err == nil {
+		t.Fatal("half a file was taken as whole")
+	}
+	at := have(s)
+	if at < 4<<20-1000 || at >= size {
+		t.Fatalf("it has %d bytes of the file", at)
+	}
+	if _, err := s.Put(piece(at+1, 100)); err == nil {
+		t.Error("a piece after a gap was taken")
+	}
+	// An overlap is skipped, and only the rest is counted.
+	res, err := s.Put(piece(at-10, 110))
+	if err != nil || res != (PutResult{Bytes: 100}) {
+		t.Errorf("an overlapping piece: %+v, %v", res, err)
+	}
+	if got := have(s); got != at+100 {
+		t.Fatalf("then it has %d bytes, want %d", got, at+100)
+	}
+	res, err = s.Put(piece(at+100, size-at-100))
+	if err != nil || res != (PutResult{Files: 1, Bytes: size - at - 100}) {
+		t.Fatalf("the rest: %+v, %v", res, err)
+	}
+	if want, err := s.Commit(m, "d"); err != nil || len(want) > 0 {
+		t.Fatalf("commit wants %v: %v", want, err)
+	}
+	if left, _ := os.ReadDir(filepath.Join(s.dir, "incoming")); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+
+	// All of it came, but the worker stopped before storing it: a last
+	// byte is asked for, so that it is.
+	s = Open(t.TempDir())
+	if _, err := s.Put(bytes.NewReader(cut)); err == nil {
+		t.Fatal("half a file was taken as whole")
+	}
+	part := filepath.Join(s.dir, "incoming", sha(big)+".part")
+	if err := os.WriteFile(part, []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := have(s); got != size-1 {
+		t.Fatalf("a whole part: it says it has %d of %d bytes", got, size)
+	}
+	if res, err := s.Put(piece(size-1, 1)); err != nil || res.Files != 1 {
+		t.Errorf("the last byte again: %+v, %v", res, err)
+	}
+
+	// A part damaged on the disk is found once whole, and starts over.
+	s = Open(t.TempDir())
+	if _, err := s.Put(bytes.NewReader(cut)); err == nil {
+		t.Fatal("half a file was taken as whole")
+	}
+	at = have(s)
+	overwrite(t, filepath.Join(s.dir, "incoming", sha(big)+".part"))
+	if _, err := s.Put(piece(at, size-at)); err == nil {
+		t.Error("a file with a damaged part was stored")
+	}
+	if got := have(s); got != 0 {
+		t.Errorf("the damaged part is still there: %d bytes", got)
+	}
+}
+
+// Two computers may send the same file at once: neither waits for the
+// other with its request's body unread.
+func TestPutNeverWaits(t *testing.T) {
+	s := Open(t.TempDir())
+	big := strings.Repeat("x", largeFile+1)
+	unlock, err := filelock.Lock(filepath.Join(s.dir, "incoming", sha(big)+".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Put(pack(t, big, "one"))
+	unlock()
+	if err != nil || res != (PutResult{Files: 1, Bytes: 3, Busy: 1}) {
+		t.Errorf("while another sends it: %+v, %v", res, err)
+	}
+
+	var wg sync.WaitGroup
+	files := map[string]string{"big": big, "a": "one", "b": "two", "c": "three"}
+	for range 4 {
+		p := pack(t, big, "one", "two", "three")
+		wg.Go(func() {
+			if _, err := s.Put(p); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	store(t, s, "d", files)
+}
+
+func TestCommitNeedsEveryFile(t *testing.T) {
+	s := Open(t.TempDir())
+	m := set(t, photos)
+	if _, err := s.Put(pack(t, "one")); err != nil {
+		t.Fatal(err)
+	}
+	want, err := s.Commit(m, "d")
+	if err != nil || !slices.Equal(want, []Wanted{{sha("two"), 3, 0}}) {
+		t.Fatalf("commit wants %v: %v", want, err)
+	}
+	if len(s.Sets()) != 0 {
+		t.Error("a set with a gap was entered")
+	}
+	if _, err := s.Use(m.ID()); !errors.Is(err, ErrNoSet) {
+		t.Errorf("a set with a gap can be used: %v", err)
+	}
+	// A file changed since it was stored is a gap too.
+	if _, err := s.Put(pack(t, "two")); err != nil {
+		t.Fatal(err)
+	}
+	overwrite(t, s.blob(sha("one")))
+	want, err = s.Commit(m, "d")
+	if err != nil || !slices.Equal(want, []Wanted{{sha("one"), 3, 0}}) || len(s.Sets()) != 0 {
+		t.Fatalf("with a changed file, commit wants %v: %v", want, err)
+	}
+	store(t, s, "d", photos)
+}
+
+func TestRenameAndDeleteSendNothing(t *testing.T) {
+	s := Open(t.TempDir())
+	store(t, s, "d", photos)
+	next := map[string]string{"renamed.jpg": "one", "b/c.jpg": "two"}
+	want, err := s.Missing(set(t, next))
+	if err != nil || len(want) != 0 {
+		t.Fatalf("missing %v: %v", want, err)
+	}
+	tree, err := use(t, s, store(t, s, "d", next)).Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := contents(t, tree); !same(got, next) {
+		t.Errorf("the new set's tree holds %q", got)
+	}
+}
+
+func TestTreeSurvivesLinkLimit(t *testing.T) {
+	s := Open(t.TempDir())
+	limit := errors.New("too many links")
+	s.clone = func(string, string) error { return limit }
+	s.link = func(string, string) error { return limit }
+	tree, err := use(t, s, store(t, s, "d", photos)).Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := contents(t, tree); !same(got, photos) {
+		t.Errorf("the tree holds %q", got)
+	}
+	info, err := os.Stat(filepath.Join(tree, "a.jpg"))
+	if err != nil || info.Mode().Perm()&0o222 != 0 || !info.ModTime().Equal(fileTime) {
+		t.Errorf("a copied file: %v %v, %v", info.Mode(), info.ModTime(), err)
+	}
+}
+
+// A set from Linux can hold a.jpg beside A.jpg. Where a disk takes them for
+// one name, a job must not get one's content under the other's name.
+func TestNamesThisDiskCannotTellApart(t *testing.T) {
+	probe := t.TempDir()
+	write(t, probe, map[string]string{"a": "x"})
+	_, err := os.Stat(filepath.Join(probe, "A"))
+	folds := err == nil
+	files := map[string]string{"a.jpg": "one", "A.jpg": "two"}
+	s := Open(t.TempDir())
+	u := use(t, s, store(t, s, "d", files))
+	tree, treeErr := u.Tree()
+	dst := filepath.Join(t.TempDir(), "copy")
+	_, copyErr := u.Copy(context.Background(), dst)
+	if !folds {
+		if treeErr != nil || copyErr != nil || !same(contents(t, tree), files) || !same(contents(t, dst), files) {
+			t.Errorf("a disk that tells them apart: %v, %v", treeErr, copyErr)
+		}
+		return
+	}
+	refused(t, "a tree", treeErr, ".jpg can't")
+	refused(t, "a copy", copyErr, ".jpg can't")
+	if _, err := os.Stat(dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("half a copy was left")
+	}
+}
+
+func TestChangedStoreIsNoticed(t *testing.T) {
+	damaged := func(t *testing.T, s *Store, id string, err error) {
+		t.Helper()
+		var d *DamagedError
+		if !errors.As(err, &d) || d.Files != 2 { // "one" is in the set twice
+			t.Fatalf("a changed file went unnoticed: %v", err)
+		}
+		if len(s.Sets()) != 0 {
+			t.Error("the set is still there")
+		}
+		if got := blobs(t, s); !slices.Equal(got, []string{sha("two")}) {
+			t.Errorf("stored %q", got)
+		}
+		// Sent again, it is whole again.
+		store(t, s, "d", photos)
+		tree, err := use(t, s, id).Tree()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := contents(t, tree); !same(got, photos) {
+			t.Errorf("sent again, the tree holds %q", got)
+		}
+	}
+	t.Run("before a tree is made", func(t *testing.T) {
+		s := Open(t.TempDir())
+		id := store(t, s, "d", photos)
+		overwrite(t, s.blob(sha("one")))
+		_, err := use(t, s, id).Tree()
+		damaged(t, s, id, err)
+	})
+	t.Run("before a copy is made", func(t *testing.T) {
+		s := Open(t.TempDir())
+		id := store(t, s, "d", photos)
+		overwrite(t, s.blob(sha("one")))
+		dst := filepath.Join(t.TempDir(), "copy")
+		_, err := use(t, s, id).Copy(context.Background(), dst)
+		damaged(t, s, id, err)
+	})
+	t.Run("linked into a tree", func(t *testing.T) {
+		s := Open(t.TempDir())
+		s.clone = func(string, string) error { return errors.New("no clones") }
+		id := store(t, s, "d", photos)
+		tree, err := use(t, s, id).Tree()
+		if err != nil {
+			t.Fatal(err)
+		}
+		overwrite(t, filepath.Join(tree, "a.jpg"))
+		_, err = use(t, s, id).Tree()
+		damaged(t, s, id, err)
+	})
+	t.Run("only in the tree", func(t *testing.T) {
+		s := Open(t.TempDir())
+		s.clone = func(string, string) error { return errors.New("no clones") }
+		s.link = s.clone
+		id := store(t, s, "d", photos)
+		tree, err := use(t, s, id).Tree()
+		if err != nil {
+			t.Fatal(err)
+		}
+		overwrite(t, filepath.Join(tree, "a.jpg"))
+		if err := os.Remove(filepath.Join(tree, "b", "c.jpg")); err != nil {
+			t.Fatal(err)
+		}
+		write(t, tree, map[string]string{"b/new.jpg": "x", "new/x.jpg": "x"})
+		again, err := use(t, s, id).Tree()
+		if err != nil || again != tree {
+			t.Fatalf("%q: %v", again, err)
+		}
+		if got := contents(t, tree); !same(got, photos) {
+			t.Errorf("the tree wasn't mended: %q", got)
+		}
+	})
+	t.Run("only its time", func(t *testing.T) {
+		s := Open(t.TempDir())
+		id := store(t, s, "d", photos)
+		now := time.Now()
+		_ = os.Chmod(s.blob(sha("one")), 0o644) // Windows sets no time on a read-only file
+		if err := os.Chtimes(s.blob(sha("one")), now, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := use(t, s, id).Tree(); err != nil {
+			t.Errorf("a file with the right content was refused: %v", err)
+		}
+		if info, err := os.Stat(s.blob(sha("one"))); err != nil || !info.ModTime().Equal(fileTime) {
+			t.Error("its time wasn't put right: it would be read before every job")
+		}
+	})
+}
+
+// A native job may write to its folder: that must never reach the store.
+func TestCopyIsTheJobsOwn(t *testing.T) {
+	for name, clones := range map[string]bool{"cloned where it can be": true, "copied": false} {
+		t.Run(name, func(t *testing.T) {
+			s := Open(t.TempDir())
+			if !clones {
+				s.clone = func(string, string) error { return errors.New("no clones") }
+			}
+			id := store(t, s, "d", photos)
+			dst := filepath.Join(t.TempDir(), "data", "images")
+			verified, err := use(t, s, id).Copy(context.Background(), dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !clones && !verified {
+				t.Error("a copy reads every byte, and doesn't say so")
+			}
+			if got := contents(t, dst); !same(got, photos) {
+				t.Fatalf("the copy holds %q", got)
+			}
+			if err := os.WriteFile(filepath.Join(dst, "a.jpg"), []byte("mine"), 0o644); err != nil {
+				t.Errorf("the job can't write to its copy: %v", err)
+			}
+			if err := os.RemoveAll(filepath.Join(dst, "b")); err != nil {
+				t.Error(err)
+			}
+			next := filepath.Join(t.TempDir(), "next")
+			if _, err := use(t, s, id).Copy(context.Background(), next); err != nil {
+				t.Fatal(err)
+			}
+			if got := contents(t, next); !same(got, photos) {
+				t.Errorf("the next job sees %q", got)
+			}
+			if _, err := use(t, s, id).Copy(context.Background(), next); err == nil {
+				t.Error("it copied over a folder that holds files")
+			}
+			if got := contents(t, next); !same(got, photos) {
+				t.Errorf("a refused copy touched the folder: %q", got)
+			}
+		})
+	}
+}
+
+// Verify reads everything: it finds a change that left size and time alone.
+func TestVerifyReadsTheStore(t *testing.T) {
+	s := Open(t.TempDir())
+	id := store(t, s, "d", photos)
+	m := set(t, photos)
+	if res, err := s.Verify(context.Background(), m); err != nil || res != (VerifyResult{Files: 4, Bytes: 9}) {
+		t.Fatalf("a sound set: %+v, %v", res, err)
+	}
+	overwrite(t, s.blob(sha("two")))
+	_ = os.Chtimes(s.blob(sha("two")), fileTime, fileTime)
+	if _, err := use(t, s, id).Tree(); err != nil {
+		t.Fatalf("only reading tells, but it was noticed: %v", err)
+	}
+	res, err := s.Verify(context.Background(), m)
+	if err != nil || res != (VerifyResult{Files: 4, Bytes: 9, Damaged: 1}) {
+		t.Fatalf("a changed set: %+v, %v", res, err)
+	}
+	if len(s.Sets()) != 0 || !slices.Equal(blobs(t, s), []string{sha("one")}) {
+		t.Errorf("left: sets %v, files %q", s.Sets(), blobs(t, s))
+	}
+	store(t, s, "d", photos)
+	tree, err := use(t, s, id).Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.Verify(context.Background(), m); err != nil || res.Damaged != 0 {
+		t.Errorf("sent again: %+v, %v", res, err)
+	}
+	if got := contents(t, tree); !same(got, photos) {
+		t.Errorf("sent again, the tree holds %q", got)
+	}
+}
+
+func TestRemoveKeepsWhatOthersUse(t *testing.T) {
+	s := Open(t.TempDir())
+	first := store(t, s, "d", map[string]string{"a": "one", "b": "two", "c": "three"})
+	second := store(t, s, "d", map[string]string{"a": "one", "b": "TWO"})
+	later := time.Now().Add(time.Hour)
+
+	u, err := s.Use(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.Tree(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Remove(first, later, nil); !errors.Is(err, ErrInUse) {
+		t.Fatalf("a set a job uses: %v", err)
+	}
+	u.Release()
+	if _, err := s.Remove(first, time.Now().Add(-time.Hour), nil); !errors.Is(err, ErrInUse) {
+		t.Errorf("a set used since: %v", err)
+	}
+	keep := map[string]bool{sha("three"): true}
+	freed, err := s.Remove(first, later, keep)
+	if err != nil || freed != 3 {
+		t.Errorf("freed %d: %v", freed, err)
+	}
+	want := []string{sha("one"), sha("TWO"), sha("three")}
+	slices.Sort(want)
+	if got := blobs(t, s); !slices.Equal(got, want) {
+		t.Errorf("stored %q, want %q", got, want)
+	}
+	if sets := s.Sets(); len(sets) != 1 || sets[0].ID != second {
+		t.Errorf("sets %+v", sets)
+	}
+	for _, dir := range []string{"sets", "trees", "used"} {
+		entries, _ := os.ReadDir(filepath.Join(s.dir, dir))
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), first) {
+				t.Errorf("%s/%s is left", dir, e.Name())
+			}
+		}
+	}
+	if tree, err := use(t, s, second).Tree(); err != nil || !same(contents(t, tree), map[string]string{"a": "one", "b": "TWO"}) {
+		t.Errorf("the other set: %v", err)
+	}
+}
+
+func TestLeftoversAreWhatNoSetNames(t *testing.T) {
+	s := Open(t.TempDir())
+	id := store(t, s, "d", map[string]string{"a": "one"})
+	big := strings.Repeat("x", largeFile+1)
+	p := pack(t, "orphan", big).Bytes()
+	if _, err := s.Put(bytes.NewReader(p[:len(p)-1000])); err == nil {
+		t.Fatal("a pack cut off was taken")
+	}
+	write(t, s.dir, map[string]string{"trees/" + sha("gone") + "/a": "x"})
+	var orphans, parts int
+	left := s.Leftovers()
+	for _, l := range left {
+		if l.Part {
+			parts++
+		} else {
+			orphans++
+		}
+		if time.Since(l.Changed) > time.Minute {
+			t.Errorf("%s: changed %v", l.path, l.Changed)
+		}
+	}
+	if orphans != 2 || parts != 1 {
+		t.Fatalf("%d files and trees no set names, %d parts: %+v", orphans, parts, left)
+	}
+	// A set that names one meanwhile keeps it.
+	store(t, s, "d", map[string]string{"b": "orphan"})
+	if _, err := s.RemoveLeftovers(left); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{sha("one"), sha("orphan")}
+	slices.Sort(want)
+	if got := blobs(t, s); !slices.Equal(got, want) {
+		t.Errorf("stored %q", got)
+	}
+	if left := s.Leftovers(); len(left) != 0 {
+		t.Errorf("still left: %+v", left)
+	}
+	if _, err := use(t, s, id).Tree(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestPins(t *testing.T) {
+	s := Open(filepath.Join(t.TempDir(), "data"))
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	if err := s.SetPins("one", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("no pins made a folder on a machine without data")
+	}
+	for owner, ids := range map[string][]string{"one": {"a", "b"}, "two": {"c"}} {
+		if err := s.SetPins(owner, ids); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pinned := func() string {
+		var ids []string
+		for id := range s.Pins() {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		return strings.Join(ids, " ")
+	}
+	if got := pinned(); got != "a b c" {
+		t.Errorf("pinned %q", got)
+	}
+	_ = s.SetPins("one", []string{"b"})
+	if got := pinned(); got != "b c" {
+		t.Errorf("a new list: pinned %q", got)
+	}
+	now = now.Add(6 * 24 * time.Hour)
+	_ = s.SetPins("one", []string{"b"}) // still said
+	now = now.Add(2 * 24 * time.Hour)
+	if got := pinned(); got != "b" {
+		t.Errorf("a coordinator not heard from for a week: pinned %q", got)
+	}
+	_ = s.SetPins("one", nil)
+	if got := pinned(); got != "" {
+		t.Errorf("nothing waits any more: pinned %q", got)
+	}
+}
+
+func TestPackWriterRefusesShortContent(t *testing.T) {
+	w := NewPackWriter(io.Discard)
+	if err := w.Add(sha("one"), 3, 0, 3, strings.NewReader("on")); err == nil {
+		t.Error("a file shorter than it says went into a pack")
+	}
+}

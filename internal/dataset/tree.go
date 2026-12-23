@@ -1,0 +1,331 @@
+package dataset
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
+
+	"takt.now/takt/internal/filelock"
+)
+
+// treeWorkers make files at once.
+const treeWorkers = 4
+
+// each runs do on every file, a few at a time, until one fails.
+func each(ctx context.Context, files []File, do func(File) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var turn atomic.Int64
+	var wg sync.WaitGroup
+	for range min(treeWorkers, len(files)) {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				i := int(turn.Add(1)) - 1
+				if i >= len(files) {
+					return
+				}
+				if err := do(files[i]); err != nil {
+					cancel(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
+// checked says which files of the set aren't sound in the store.
+func (u *InUse) checked(ctx context.Context) (map[string]bool, error) {
+	bad := map[string]bool{}
+	var mu sync.Mutex
+	err := each(ctx, u.Manifest.Files, func(f File) error {
+		if f.Size == 0 {
+			return nil
+		}
+		ok, err := sound(u.store.blob(f.SHA256), f)
+		if err == nil && !ok {
+			mu.Lock()
+			bad[f.SHA256] = true
+			mu.Unlock()
+		}
+		return err
+	})
+	return bad, err
+}
+
+// Tree is the set as a folder a container can mount read-only, with every
+// file's size and time looked at. The first use makes it, of links to the
+// stored files where that is possible, so it takes no room of its own.
+func (u *InUse) Tree() (string, error) {
+	s, ctx := u.store, context.Background()
+	dir := s.tree(u.id)
+	unlock, err := filelock.Lock(dir + ".lock")
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if _, err := os.Lstat(dir); err == nil {
+		return dir, u.mend(ctx, dir)
+	}
+	bad, err := u.checked(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(bad) > 0 {
+		return "", s.drop(u.Manifest, bad)
+	}
+	tmp := dir + ".tmp"
+	if err := removeTree(tmp); err != nil {
+		return "", err
+	}
+	if err := u.makeDirs(tmp); err != nil {
+		return "", err
+	}
+	if err := u.placeAll(ctx, u.Manifest.Files, tmp); err != nil {
+		_ = removeTree(tmp)
+		return "", err
+	}
+	return dir, os.Rename(tmp, dir)
+}
+
+func (u *InUse) makeDirs(dir string) error {
+	if runtime.GOOS == "windows" {
+		if err := u.Manifest.CheckWindowsNames(""); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	last := "."
+	for _, f := range u.Manifest.Files {
+		if d := path.Dir(f.Path); d != last {
+			last = d
+			if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(d)), 0o755); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// placeAll puts stored files into the tree in dir.
+func (u *InUse) placeAll(ctx context.Context, files []File, dir string) error {
+	bad := map[string]bool{}
+	var mu sync.Mutex
+	err := each(ctx, files, func(f File) error {
+		ok, err := u.store.place(f, filepath.Join(dir, filepath.FromSlash(f.Path)))
+		if err == nil && !ok {
+			mu.Lock()
+			bad[f.SHA256] = true
+			mu.Unlock()
+		}
+		return err
+	})
+	if err == nil && len(bad) > 0 {
+		err = u.store.drop(u.Manifest, bad)
+	}
+	return err
+}
+
+// place puts a stored file at dst in a tree. A file system may allow only
+// so many links to a file, or none: then it is a copy, and ok says whether
+// what it read is right.
+func (s *Store) place(f File, dst string) (ok bool, err error) {
+	if f.Size > 0 {
+		// A Mac clones faster than it links, and a clone is a file of its own.
+		ways := []func(string, string) error{s.link}
+		if runtime.GOOS == "darwin" {
+			ways = []func(string, string) error{s.clone, s.link}
+		}
+		for _, way := range ways {
+			err := way(s.blob(f.SHA256), dst)
+			if err == nil {
+				return true, nil
+			}
+			if errors.Is(err, fs.ErrExist) {
+				return false, nameTaken(f)
+			}
+		}
+	}
+	return s.copyFile(f, dst, 0o444)
+}
+
+// nameTaken: the paths of a set differ, but not every file system tells
+// a.jpg from A.jpg.
+func nameTaken(f File) error {
+	return fmt.Errorf("%s can't be made here: this disk takes its name for that of another file in the data set", f.Path)
+}
+
+// copyFile writes a stored file to dst, and says whether what it read is
+// what the file should hold.
+func (s *Store) copyFile(f File, dst string, mode fs.FileMode) (bool, error) {
+	w, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return false, nameTaken(f)
+	}
+	if err != nil {
+		return false, err
+	}
+	h := sha256.New()
+	if f.Size > 0 {
+		var r *os.File
+		if r, err = os.OpenFile(s.blob(f.SHA256), openFlags, 0); err == nil {
+			_, err = io.Copy(io.MultiWriter(w, h), r)
+			_ = r.Close()
+		}
+	}
+	if closed := w.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		return false, err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != f.SHA256 {
+		return false, nil
+	}
+	return true, finish(dst, mode)
+}
+
+// mend looks at every file of a tree made before, and puts right what
+// changed there while the store still has it.
+func (u *InUse) mend(ctx context.Context, dir string) error {
+	s := u.store
+	files, dirs := map[string]bool{}, map[string]bool{".": true}
+	for _, f := range u.Manifest.Files {
+		files[f.Path] = true
+		for d := path.Dir(f.Path); !dirs[d]; d = path.Dir(d) {
+			dirs[d] = true
+		}
+	}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		if rel = filepath.ToSlash(rel); d.IsDir() && dirs[rel] || d.Type().IsRegular() && files[rel] {
+			return nil
+		}
+		// Not the set's, or not what it was: the job must not see it.
+		if err := removeTree(p); err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return fs.SkipDir
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	bad := map[string]bool{}
+	var broken []File
+	var mu sync.Mutex
+	err = each(ctx, u.Manifest.Files, func(f File) error {
+		ok, err := sound(filepath.Join(dir, filepath.FromSlash(f.Path)), f)
+		if err != nil || ok {
+			return err
+		}
+		stored := f.Size == 0
+		if !stored {
+			if stored, err = sound(s.blob(f.SHA256), f); err != nil {
+				return err
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		broken = append(broken, f)
+		if !stored {
+			bad[f.SHA256] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(bad) > 0 {
+		return s.drop(u.Manifest, bad)
+	}
+	if len(broken) == 0 {
+		return nil
+	}
+	if err := u.makeDirs(dir); err != nil {
+		return err
+	}
+	for _, f := range broken {
+		if err := removeFile(filepath.Join(dir, filepath.FromSlash(f.Path))); err != nil {
+			return err
+		}
+	}
+	return u.placeAll(ctx, broken, dir)
+}
+
+// Copy makes the set's folder at dst as files of the job's own, which it may
+// change. Where the disk can, they share their room with the stored ones
+// until then. verified says every byte was read and is right; otherwise the
+// files' sizes and times were looked at. dst must be missing or empty.
+func (u *InUse) Copy(ctx context.Context, dst string) (verified bool, err error) {
+	if info, err := os.Lstat(dst); err == nil && !info.IsDir() {
+		return false, fmt.Errorf("%s is no folder", dst)
+	}
+	if entries, err := os.ReadDir(dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	} else if len(entries) > 0 {
+		return false, fmt.Errorf("%s isn't empty", dst)
+	}
+	s := u.store
+	bad, err := u.checked(ctx)
+	if err != nil {
+		return false, err
+	}
+	if len(bad) > 0 {
+		return false, s.drop(u.Manifest, bad)
+	}
+	defer func() {
+		if err != nil {
+			_ = removeTree(dst)
+		}
+	}()
+	if err := u.makeDirs(dst); err != nil {
+		return false, err
+	}
+	var mu sync.Mutex
+	var cloned atomic.Bool
+	err = each(ctx, u.Manifest.Files, func(f File) error {
+		to := filepath.Join(dst, filepath.FromSlash(f.Path))
+		if f.Size > 0 {
+			switch err := s.clone(s.blob(f.SHA256), to); {
+			case err == nil:
+				cloned.Store(true)
+				_ = os.Chmod(to, 0o644) // the mode of the stored file came along
+				return finish(to, 0o644)
+			case errors.Is(err, fs.ErrExist):
+				return nameTaken(f)
+			}
+		}
+		ok, err := s.copyFile(f, to, 0o644)
+		if err == nil && !ok {
+			mu.Lock()
+			bad[f.SHA256] = true
+			mu.Unlock()
+		}
+		return err
+	})
+	if err == nil && len(bad) > 0 {
+		err = s.drop(u.Manifest, bad)
+	}
+	return !cloned.Load(), err
+}
