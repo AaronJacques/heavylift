@@ -122,7 +122,8 @@ func eachArtifact(r io.Reader, fn func(rel string, size int64, body io.Reader) e
 	}
 }
 
-// writeArtifacts writes an artifacts tarball's files under destRoot.
+// writeArtifacts writes an artifacts tarball's files under destRoot, but
+// for those takt.yml's exclude keeps as they are (keptFiles).
 func writeArtifacts(destRoot string, data []byte) ([]string, error) {
 	return writeArtifactsFrom(destRoot, bytes.NewReader(data))
 }
@@ -131,14 +132,40 @@ func writeArtifacts(destRoot string, data []byte) ([]string, error) {
 // under destRoot, one file at a time as it streams.
 func writeArtifactsFrom(destRoot string, r io.Reader) ([]string, error) {
 	var written []string
+	g := &guard{root: destRoot}
+	defer g.close()
 	err := eachArtifact(r, func(rel string, _ int64, body io.Reader) error {
-		if err := writeArtifact(destRoot, rel, body); err != nil {
-			return err
+		there, err := g.write(rel, body)
+		if there && err == nil {
+			written = append(written, rel)
 		}
-		written = append(written, rel)
-		return nil
+		return err
 	})
+	if err != nil {
+		return written, err
+	}
+	waited, kept, err := g.finish()
+	written = append(written, waited...)
+	if err == nil && len(kept) > 0 {
+		err = kept
+	}
 	return written, err
+}
+
+// putArtifacts writes data, j's artifacts, into its checkout, or keeps them
+// for its client to do that (keepsArtifacts), or as they can't be written.
+func (c *Coordinator) putArtifacts(j model.Job, data []byte) (files []string, kept bool, err error) {
+	if c.keepsArtifacts(j) {
+		files, err := c.keepArtifacts(j.ID, data)
+		return files, true, err
+	}
+	files, err = writeArtifacts(j.WorkDir, data)
+	if err != nil && !errors.As(err, new(keptFiles)) {
+		if _, kerr := c.keepArtifacts(j.ID, data); kerr == nil {
+			err = fmt.Errorf("%w (they are kept: takt artifacts %s writes them once that is put right)", err, j.ID)
+		}
+	}
+	return files, false, err
 }
 
 // serveArtifacts is GET /jobs/{id}/artifacts (the kept tarball, 404 when
@@ -202,7 +229,7 @@ func (c *Client) DeliverArtifacts(ctx context.Context, j model.Job) ([]string, e
 	// Streamed from the coordinator into the files: a job's artifacts can
 	// be gigabytes of screenshots, never held in this process's memory.
 	written, err := writeArtifactsFrom(j.WorkDir, resp.Body)
-	if err != nil {
+	if err != nil && !errors.As(err, new(keptFiles)) {
 		return written, err
 	}
 	if del, err := c.newRequest(ctx, "DELETE", "/jobs/"+url.PathEscape(j.ID)+"/artifacts", nil); err == nil {
@@ -210,5 +237,5 @@ func (c *Client) DeliverArtifacts(ctx context.Context, j model.Job) ([]string, e
 			resp.Body.Close()
 		}
 	}
-	return written, nil
+	return written, err
 }

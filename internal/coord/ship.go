@@ -164,12 +164,8 @@ func (c *Coordinator) collectArtifacts(ctx context.Context, m model.Machine, j m
 	if len(data) == 0 {
 		return nil, false, nil, nil
 	}
-	if c.keepsArtifacts(j) {
-		files, err := c.keepArtifacts(j.ID, data)
-		return files, true, data, err
-	}
-	files, err = writeArtifacts(j.WorkDir, data)
-	return files, false, data, err
+	files, kept, err = c.putArtifacts(j, data)
+	return files, kept, data, err
 }
 
 // writeArtifact puts an artifact the job made at rel under destRoot,

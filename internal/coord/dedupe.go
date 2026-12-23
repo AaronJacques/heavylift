@@ -182,13 +182,9 @@ func (c *Coordinator) shareArtifacts(aj model.Job, data []byte) error {
 	if len(data) == 0 || len(aj.Artifacts) == 0 || aj.Here || aj.WorkDir == "" {
 		return nil
 	}
-	if c.keepsArtifacts(aj) {
-		_, err := c.keepArtifacts(aj.ID, data)
-		return err
-	}
-	if st, err := os.Stat(aj.WorkDir); err != nil || !st.IsDir() {
+	if st, err := os.Stat(aj.WorkDir); !c.keepsArtifacts(aj) && (err != nil || !st.IsDir()) {
 		return fmt.Errorf("%s isn't a folder here", aj.WorkDir)
 	}
-	_, err := writeArtifacts(aj.WorkDir, data)
+	_, _, err := c.putArtifacts(aj, data)
 	return err
 }

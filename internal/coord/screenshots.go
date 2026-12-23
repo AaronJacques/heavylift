@@ -2,6 +2,7 @@ package coord
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -65,10 +66,14 @@ func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j
 	if c.isStopping() {
 		return nil, nil, err // the next coordinator attaches again and collects them
 	}
-	switch {
-	case err != nil:
+	if err != nil {
 		_, _ = fmt.Fprintf(logFile, "\ntakt: warning collecting artifacts: %v\n", err)
-		c.noteArtifactsMissing(j, err)
+		// Only what exclude keeps wasn't written: the others came back.
+		if len(collected) == 0 || !errors.As(err, new(keptFiles)) {
+			c.noteArtifactsMissing(j, err)
+		}
+	}
+	switch {
 	case len(collected) > 0 && kept:
 		_, _ = fmt.Fprintf(logFile, "\ntakt: %d artifact(s) ready for %s: %s (takt run and takt wait write them there; takt artifacts %s does for a detached job)\n", len(collected), j.WorkDir, strings.Join(collected, ", "), j.ID)
 	case len(collected) > 0:
