@@ -398,12 +398,7 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	if req.CanaryVersion != "" {
 		bin += "-canary" // never replaces the distro's live takt
 	}
-	handOverPins(ctx, false)
-	res := runWSLJob(ctx, bin, vr, out)
-	if len(req.Data) > 0 && res.InfraError != "" {
-		_ = refreshVMSets(ctx) // its data may be what was wrong
-	}
-	return res
+	return inVMWithData(ctx, func() ExecResult { return runWSLJob(ctx, bin, vr, out) })
 }
 
 func init() { vmDataRun = wslData }
@@ -703,6 +698,7 @@ func stopIdleLinuxVM() {
 	if !fileExists(wslExe()) || !wslDistroRunning(ctx) {
 		return
 	}
+	vmSetsMayHaveGone(ctx) // nobody can ask it until it runs again, and a cancelled job never did
 	fmt.Fprintf(os.Stderr, "takt worker: stopping the Linux VM (WSL distro %s) after %s without jobs\n", LinuxVMName, LinuxVMIdle)
 	_, _ = wslRun(ctx, time.Minute, wslTerminateArgs()...)
 }
@@ -714,6 +710,7 @@ func stopWSLJob(jobID string) {
 		return
 	}
 	_, _ = wslRun(context.Background(), time.Minute, wslExecArgs(wslUser, "/usr/local/bin/takt", "worker", "stop", jobID)...)
+	vmSetsMayHaveGone(context.Background()) // its runner no longer asks
 }
 
 // wslTidy has the takt in Takt's WSL distro tidy the distro's disk by the
@@ -732,11 +729,11 @@ var wslTidy = func(ctx context.Context) (string, error) {
 		_ = os.Remove(mark)
 		touchLinuxVMActive()
 	}()
-	handOverPins(ctx, false)
-	out, err := wslCmd(ctx, wslExecArgs(wslUser, "/usr/local/bin/takt", "worker", "tidy-disk", "--vm")...).Output()
-	if len(vmHoldings()) > 0 {
-		_ = refreshVMSets(ctx)
-	}
+	var err error
+	out := inVMWithData(ctx, func() (out []byte) {
+		out, err = wslCmd(ctx, wslExecArgs(wslUser, "/usr/local/bin/takt", "worker", "tidy-disk", "--vm")...).Output()
+		return out
+	})
 	return decodeWSLOutput(out), err
 }
 

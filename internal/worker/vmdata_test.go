@@ -120,6 +120,139 @@ func TestDataForTheDistroHeedsWindowsDisk(t *testing.T) {
 	}
 }
 
+// distroDisk gives the distro a disk of its own beside Windows'.
+func distroDisk(t *testing.T, distro string, free, size uint64) *tidyDisk {
+	t.Helper()
+	disk, windows := fakeDisk(free, size, 0), dataDisk
+	dataDisk = func() (uint64, uint64, bool) {
+		if cacheRoot() == distro {
+			return disk.free, disk.size, true
+		}
+		return windows()
+	}
+	t.Cleanup(func() { dataDisk = windows })
+	return disk
+}
+
+// sendToDistro puts files in the distro over the worker's calls.
+func sendToDistro(t *testing.T, label string, files map[string]string) (id string, err error) {
+	t.Helper()
+	m := dataSet(t, files)
+	if _, _, err := call[any](t, bytes.NewReader(m.Encode()), "data-missing", "vm", label); err != nil {
+		return "", err
+	}
+	for _, c := range files {
+		if _, _, err := call[dataset.PutResult](t, dataPack(t, c), "data-put", "vm"); err != nil {
+			return "", err
+		}
+	}
+	_, _, err = call[DataCommitted](t, bytes.NewReader(m.Encode()), "data-commit", "vm", label)
+	return m.ID(), err
+}
+
+func told() map[string]bool {
+	out := map[string]bool{}
+	for _, h := range Probe("win-pc", false).Data {
+		out[h.ID] = true
+	}
+	return out
+}
+
+// What went in the distro is no longer told of, whatever made it go: room for
+// a transfer that then broke off, or a job's or a pass's tidying.
+func TestDistroTellsWhatItStillHas(t *testing.T) {
+	dataWorker(t, 50*gb, 100*gb)
+	distro, _, _ := fakeDistro(t)
+	disk := distroDisk(t, distro, 50*gb, 100*gb)
+	var ids []string
+	for _, content := range []string{"one", "two", "three"} {
+		id, err := sendToDistro(t, "data/"+content, map[string]string{"a": content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if got := told(); len(got) != 3 {
+		t.Fatalf("told of %v", got)
+	}
+	unused(t, distro, ids[0], 48*time.Hour)
+	disk.free = 5*gb + 1 // the oldest set makes room for three bytes more
+	m := dataSet(t, map[string]string{"a": "new"})
+	if _, _, err := call[any](t, bytes.NewReader(m.Encode()), "data-missing", "vm", "data/new"); err != nil {
+		t.Fatal(err)
+	}
+	if got := told(); heldData(distro)[ids[0]] || got[ids[0]] || len(got) != 2 {
+		t.Errorf("after a transfer took its room: %v", got)
+	}
+
+	remove := func(id string) {
+		if _, err := dataStore(distro).Remove(id, time.Now().Add(time.Hour), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if got := inVMWithData(ctx, func() int { remove(ids[1]); cancel(); return 7 }); got != 7 {
+		t.Errorf("the job ended with %d", got)
+	}
+	if got := told(); got[ids[1]] || !got[ids[2]] {
+		t.Errorf("after a job that timed out: %v", got)
+	}
+}
+
+// The distro's disk is a file that doesn't shrink: what goes there makes room
+// for what comes, though Windows' disk is full. That lasts until it is used,
+// also over a transfer that broke off, and only while the file doesn't grow.
+func TestRoomInTheDistroCountsWhenWindowsIsFull(t *testing.T) {
+	_, windows := dataWorker(t, 50*gb, 100*gb)
+	distro, _, _ := fakeDistro(t)
+	distroDisk(t, distro, 500*gb, 1000*gb)
+	old, err := sendToDistro(t, "data/old", map[string]string{"a": "old", "b": "older"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows.free = 5 * gb // what Takt leaves
+	m := dataSet(t, map[string]string{"a": "new", "b": "x"})
+	missing := func(m dataset.Manifest) error {
+		_, _, err := call[any](t, bytes.NewReader(m.Encode()), "data-missing", "vm", "data/new")
+		return err
+	}
+	if err := missing(m); err == nil || !strings.Contains(err.Error(), "has room for 0.0 GB") || !heldData(distro)[old] {
+		t.Errorf("the only set was used just now: %v", err)
+	}
+	unused(t, distro, old, 48*time.Hour)
+	if err := missing(dataSet(t, map[string]string{"a": "more than the old one had"})); err == nil || !heldData(distro)[old] {
+		t.Errorf("an old set went, or the new one was taken, though that is too little: %v", err)
+	}
+	if err := missing(m); err != nil || heldData(distro)[old] {
+		t.Fatalf("an unused set could make room: %v", err)
+	}
+	if err := missing(m); err != nil {
+		t.Errorf("asked again after a break: %v", err)
+	}
+	windows.free = 3 * gb
+	if _, _, err := call[dataset.PutResult](t, dataPack(t, "new"), "data-put", "vm"); err == nil {
+		t.Error("the file grew by 2 GB, and still it goes on")
+	}
+	windows.free = 5 * gb
+	if _, _, err := call[dataset.PutResult](t, dataPack(t, "new", "x"), "data-put", "vm"); err != nil {
+		t.Errorf("a pack that fits: %v", err)
+	}
+	if done, _, err := call[DataCommitted](t, bytes.NewReader(m.Encode()), "data-commit", "vm", "data/new"); err != nil || done.Holding == nil {
+		t.Errorf("commit: %+v %v", done, err)
+	}
+	// Eight bytes went, and four came.
+	if err := missing(dataSet(t, map[string]string{"a": "fives"})); err == nil {
+		t.Error("the same room counted twice")
+	}
+	if err := missing(dataSet(t, map[string]string{"a": "four"})); err != nil {
+		t.Errorf("the rest of the room: %v", err)
+	}
+	forgetVMSets()
+	if err := missing(dataSet(t, map[string]string{"a": "four"})); err == nil {
+		t.Error("a distro made anew has room that the old one had")
+	}
+}
+
 // A call that answers without reading all that is sent to it is over then,
 // however slowly the rest comes.
 func TestAnswerDoesntWaitForTheRestOfAPack(t *testing.T) {

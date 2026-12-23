@@ -55,45 +55,43 @@ func inVM(args []string) bool { return len(args) > 0 && args[0] == model.DataInV
 // here: its hash, and how much of it came already. It refuses a data folder
 // the disk has no room for before any of it is sent; the third argument is
 // how much the job needs on top, for a copy of its own. room is what may be
-// written at most, whatever this disk says.
-func dataMissing(args []string, room uint64, in io.Reader, out io.Writer) error {
+// written at most beside what it frees, whatever this disk says. freed is
+// how much that was.
+func dataMissing(args []string, room uint64, in io.Reader, out io.Writer) (freed uint64, err error) {
 	label, err := dataLabel(args, 2)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var extra uint64
 	if len(args) == 3 {
 		if extra, err = strconv.ParseUint(args[2], 10, 63); err != nil {
-			return errArgs
+			return 0, errArgs
 		}
 	}
 	m, err := dataset.ParseManifest(in)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	store := dataStore(cacheRoot())
 	want, err := store.Lacks(m)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	need := extra
 	for _, w := range want {
 		need += uint64(w.Size - w.Have)
 	}
-	if need > room {
-		return fmt.Errorf("%s needs %s more, and %s has room for %s: Takt leaves %d%% of its disk free", cmp.Or(label, "the data folder"), fmtBytes(need), tidyMachineName(), fmtBytes(room), minFreePercent)
-	}
-	if err := makeDataRoom(store, m, label, need, time.Now()); err != nil {
-		return err
+	if freed, err = makeDataRoom(store, m, label, need, room, time.Now()); err != nil {
+		return freed, err
 	}
 	// Only now is something about to come. A transfer that was refused, or
 	// has nothing to send, must not keep the leftovers.
 	if len(want) > 0 {
 		if want, err = store.Missing(m); err != nil {
-			return err
+			return freed, err
 		}
 	}
-	return writeWanted(out, want)
+	return freed, writeWanted(out, want)
 }
 
 func writeWanted(out io.Writer, want []dataset.Wanted) error {
@@ -104,14 +102,24 @@ func writeWanted(out io.Writer, want []dataset.Wanted) error {
 	return b.Flush()
 }
 
-// makeDataRoom makes sure need more bytes fit on the disk. When they don't,
-// what old transfers left goes, then data sets nobody uses, oldest first, if
-// that is enough; files of m stay.
-func makeDataRoom(store *dataset.Store, m dataset.Manifest, label string, need uint64, now time.Time) error {
+// makeDataRoom makes sure need more bytes fit on the disk, and into room and
+// what it frees. When they don't, what old transfers left goes, then data
+// sets nobody uses, oldest first, if that is enough; files of m stay.
+func makeDataRoom(store *dataset.Store, m dataset.Manifest, label string, need, room uint64, now time.Time) (freed uint64, err error) {
 	free, size, ok := dataDisk()
 	reserve := size / 100 * minFreePercent
-	if need == 0 || !ok || free >= need+reserve {
-		return nil
+	// short is how much has to go once after bytes went.
+	short := func(after uint64) (n uint64) {
+		if ok && free+after < need+reserve {
+			n = need + reserve - free - after
+		}
+		if need > room && need-room > freed+after {
+			n = max(n, need-room-freed-after)
+		}
+		return n
+	}
+	if need == 0 || short(0) == 0 {
+		return 0, nil
 	}
 	keep := map[string]bool{}
 	for _, f := range m.Files {
@@ -120,40 +128,44 @@ func makeDataRoom(store *dataset.Store, m dataset.Manifest, label string, need u
 	idle, _ := idleData(store, now, keep)
 	old, recent, _, _ := dataLeftovers(store, now, keep)
 	left := append(old, recent...)
-	could := free
+	var could uint64
 	for _, s := range idle {
 		could += s.frees
 	}
 	for _, l := range left {
 		could += uint64(l.Bytes)
 	}
-	if could >= need+reserve {
+	if short(could) == 0 {
 		var failed error
-		enough := func(freed int64, err error) bool {
+		enough := func(gone int64, err error) bool {
 			if err != nil && !errors.Is(err, dataset.ErrInUse) {
 				failed = err // the next one may be enough
 			}
+			freed += uint64(gone)
 			before := free
 			if f, _, ok := dataDisk(); ok {
 				free = f
 			}
 			// A disk may take a moment to count what was removed.
-			free = max(free, before+uint64(freed))
-			return free >= need+reserve
+			free = max(free, before+uint64(gone))
+			return short(0) == 0
 		}
 		if len(left) > 0 && enough(store.RemoveLeftovers(left, now.Add(-dataRecentlyUsed), keep)) {
-			return nil
+			return freed, nil
 		}
 		for _, s := range slices.Backward(idle) {
 			if enough(store.Remove(s.ID, now.Add(-dataRecentlyUsed), keep)) {
-				return nil
+				return freed, nil
 			}
 		}
 		if failed != nil {
-			return fmt.Errorf("couldn't make room for more: %w", failed)
+			return freed, fmt.Errorf("couldn't make room for more: %w", failed)
 		}
 	}
-	return fmt.Errorf("%s has %s free; %s needs %s more and Takt leaves %d%% free", tidyMachineName(), fmtBytes(free), cmp.Or(label, "the data folder"), fmtBytes(need), minFreePercent)
+	if need > room && need-room > freed {
+		return freed, fmt.Errorf("%s needs %s more, and %s has room for %s: Takt leaves %d%% of its disk free", cmp.Or(label, "the data folder"), fmtBytes(need), tidyMachineName(), fmtBytes(room+freed), minFreePercent)
+	}
+	return freed, fmt.Errorf("%s has %s free; %s needs %s more and Takt leaves %d%% free", tidyMachineName(), fmtBytes(free), cmp.Or(label, "the data folder"), fmtBytes(need), minFreePercent)
 }
 
 // dataPuts are the packs being read: a disk that hangs stops reading them,
@@ -166,7 +178,7 @@ func dataPut(args []string, in io.Reader) (dataset.PutResult, error) {
 	if _, err := dataLabel(args, 0); err != nil {
 		return dataset.PutResult{}, err
 	}
-	leave, err := enterDataPut()
+	leave, err := enterDataPut(false)
 	if leave == nil {
 		return dataset.PutResult{Full: err == nil}, err
 	}
@@ -175,15 +187,16 @@ func dataPut(args []string, in io.Reader) (dataset.PutResult, error) {
 }
 
 // enterDataPut takes a place for a pack. leave is nil without one, or
-// without room on the disk, which err then says.
-func enterDataPut() (leave func(), err error) {
+// without room on the disk, which err then says. reuses: the pack goes where
+// the disk has it already.
+func enterDataPut(reuses bool) (leave func(), err error) {
 	select {
 	case dataPuts <- true:
 	default:
 		return nil, nil
 	}
 	// Others fill the disk too since dataMissing looked.
-	if free, size, ok := dataDisk(); ok && free < size/100*minFreePercent+uint64(dataset.MaxPackBytes) {
+	if free, size, ok := dataDisk(); ok && !reuses && free < size/100*minFreePercent+uint64(dataset.MaxPackBytes) {
 		<-dataPuts
 		return nil, fmt.Errorf("%s has only %s free and Takt leaves %d%% free: no room for more of the data folder", tidyMachineName(), fmtBytes(free), minFreePercent)
 	}

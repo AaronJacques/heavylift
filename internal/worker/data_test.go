@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -726,9 +727,10 @@ func TestLeftoversMakeRoom(t *testing.T) {
 		return len(files)
 	}
 	room := func(files map[string]string, need uint64) error {
-		return makeDataRoom(store, dataSet(t, files), "data/images", need, now)
+		_, err := makeDataRoom(store, dataSet(t, files), "data/images", need, math.MaxUint64, now)
+		return err
 	}
-	if err := makeDataRoom(store, dataSet(t, map[string]string{"a": "new"}), "data/images", 16, time.Now()); err == nil || stored() != 2 {
+	if _, err := makeDataRoom(store, dataSet(t, map[string]string{"a": "new"}), "data/images", 16, math.MaxUint64, time.Now()); err == nil || stored() != 2 {
 		t.Errorf("its transfer may go on, but %d files are left: %v", stored(), err)
 	}
 	if err := room(map[string]string{"a": "new"}, 20); err == nil || stored() != 2 {

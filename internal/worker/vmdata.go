@@ -118,13 +118,14 @@ func vmData(ctx context.Context, start bool, args []string, in io.Reader, out io
 		}
 		return fmt.Errorf("the Linux VM (WSL 2): %w: %s", err, strings.TrimSpace(lastLines(decodeWSLOutput(append(r.other.buf, r.line...)), 3)))
 	}
+	err = nil
+	if result != nil && a.Result != nil {
+		err = json.Unmarshal(a.Result, result)
+	}
 	if a.Error != "" {
 		return errors.New(a.Error)
 	}
-	if result == nil {
-		return nil
-	}
-	return json.Unmarshal(a.Result, result)
+	return err
 }
 
 // runFed runs cmd, with in as its stdin, until it ends: a call may answer
@@ -149,11 +150,13 @@ func runFed(cmd *exec.Cmd, in io.Reader) error {
 func runDataCLI(ctx context.Context, args []string, in io.Reader, out io.Writer) int {
 	result, err := vmDataCall(ctx, args, in, out)
 	var a vmDataAnswer
-	if err == nil {
-		a.Result, err = json.Marshal(result)
+	if raw, bad := json.Marshal(result); bad == nil {
+		a.Result = raw
+	} else if err == nil {
+		err = bad
 	}
 	if err != nil {
-		a = vmDataAnswer{Error: err.Error()}
+		a.Error = err.Error()
 	}
 	if json.NewEncoder(out).Encode(a) != nil || err != nil {
 		return 1
@@ -181,7 +184,7 @@ func vmDataCall(ctx context.Context, args []string, in io.Reader, out io.Writer)
 		if err != nil {
 			return nil, errArgs
 		}
-		return nil, dataMissing(here[:3], room, in, out)
+		return dataMissing(here[:3], room, in, out)
 	case "put":
 		return dataPut(here, in)
 	case "commit": // <folder>
@@ -212,22 +215,95 @@ func vmDataMissing(ctx context.Context, args []string, in io.Reader, out io.Writ
 		extra = args[2]
 	}
 	// The distro's disk is a file on Windows' own, which may be the fuller.
+	// The file doesn't shrink: what was removed in it makes room there.
 	room := uint64(math.MaxUint64)
 	if free, size, ok := dataDisk(); ok {
 		reserve := size / 100 * minFreePercent
-		room = max(free, reserve) - reserve
+		room = max(free, reserve) - reserve + vmSpare()
 	}
 	handOverPins(ctx, true)
-	return vmData(ctx, true, []string{"missing", folderArg(label), extra, strconv.FormatUint(room, 10)}, in, out, nil)
+	var freed uint64
+	err = vmData(ctx, true, []string{"missing", folderArg(label), extra, strconv.FormatUint(room, 10)}, in, out, &freed)
+	if freed > 0 {
+		addVMSpare(int64(freed))
+	}
+	vmSetsMayHaveGone(ctx)
+	return err
 }
 
 func vmDataPut(ctx context.Context, in io.Reader) (put dataset.PutResult, err error) {
-	leave, err := enterDataPut()
+	reuses := false
+	if free, size, ok := dataDisk(); ok && free < size/100*minFreePercent+uint64(dataset.MaxPackBytes) {
+		reuses = vmSpare() > 0
+	}
+	leave, err := enterDataPut(reuses)
 	if leave == nil {
 		return dataset.PutResult{Full: err == nil}, err
 	}
 	defer leave()
-	return put, vmData(ctx, true, []string{"put"}, in, nil, &put)
+	err = vmData(ctx, true, []string{"put"}, in, nil, &put)
+	if reuses {
+		addVMSpare(-put.Bytes)
+	}
+	return put, err
+}
+
+// --- Room inside the distro's disk ------------------------------------------
+
+// vmRoom is what data sets removed in the distro left free in the file that
+// is its disk, less what came since, and when that last changed. Others may
+// fill it too, so it counts for vmSpareFor.
+type vmRoom struct {
+	Bytes int64     `json:"bytes"`
+	Free  uint64    `json:"free"` // on Windows' disk then, if less than Takt leaves
+	At    time.Time `json:"at"`
+}
+
+const (
+	vmSpareFor = 24 * time.Hour
+	// vmGrowth is how much less Windows may have free by then: the file
+	// grew after all, and the room in it isn't used.
+	vmGrowth = 1 << 30
+)
+
+var vmRoomLock sync.Mutex
+
+func vmRoomFile() string { return filepath.Join(linuxVMStateDir(), "data-room.json") }
+
+func readVMRoom() (r vmRoom) {
+	raw, err := os.ReadFile(vmRoomFile())
+	if err != nil || json.Unmarshal(raw, &r) != nil || r.Bytes < 0 || time.Since(r.At) > vmSpareFor {
+		return vmRoom{}
+	}
+	return r
+}
+
+// vmSpare is how much fits into the distro's disk without its file growing,
+// as far as Takt knows.
+func vmSpare() uint64 {
+	vmRoomLock.Lock()
+	defer vmRoomLock.Unlock()
+	r := readVMRoom()
+	if free, _, ok := dataDisk(); !ok || free+vmGrowth < r.Free {
+		return 0
+	}
+	return uint64(r.Bytes)
+}
+
+func addVMSpare(n int64) {
+	vmRoomLock.Lock()
+	defer vmRoomLock.Unlock()
+	r := readVMRoom()
+	if r.Bytes == 0 && n < 0 {
+		return
+	}
+	if n > 0 {
+		free, size, _ := dataDisk()
+		r.Free = min(free, size/100*minFreePercent) // above that it may grow
+	}
+	r.Bytes, r.At = max(r.Bytes+n, 0), time.Now()
+	raw, _ := json.Marshal(r)
+	_ = os.WriteFile(vmRoomFile(), raw, 0o644)
 }
 
 func vmDataCommit(ctx context.Context, args []string, in io.Reader, out io.Writer) (done DataCommitted, err error) {
@@ -306,8 +382,33 @@ func refreshVMSets(ctx context.Context) error {
 	})
 }
 
+// vmSetsMayHaveGone comes after anything that may have removed data sets in
+// the distro to make room. A set that is gone and still listed keeps jobs
+// waiting for it here, and wakes the machine for them.
+func vmSetsMayHaveGone(ctx context.Context) {
+	if len(vmHoldings()) == 0 {
+		return
+	}
+	// Whoever asked may have left meanwhile.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if err := refreshVMSets(ctx); err != nil && !errors.Is(err, errVMNotRunning) {
+		fmt.Fprintf(os.Stderr, "takt: could not ask the Linux VM which data folders it has: %v\n", err)
+	}
+}
+
+// inVMWithData does what may tidy the distro's disk, a job or a pass over
+// it: the distro hears first which sets jobs need, and says after what it
+// has left.
+func inVMWithData[T any](ctx context.Context, do func() T) T {
+	handOverPins(ctx, false)
+	defer vmSetsMayHaveGone(ctx)
+	return do()
+}
+
 // forgetVMSets is for a distro made anew: it has none.
 func forgetVMSets() {
+	_ = os.Remove(vmRoomFile())
 	_ = changeVMSets(func([]model.DataHolding) ([]model.DataHolding, error) { return nil, nil })
 }
 

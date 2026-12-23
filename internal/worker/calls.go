@@ -137,7 +137,8 @@ func Calls(name string) map[string]link.Command {
 			if inVM(args) {
 				return nil, vmDataMissing(ctx, args, in, out)
 			}
-			return nil, dataMissing(args, math.MaxUint64, in, out)
+			_, err := dataMissing(args, math.MaxUint64, in, out)
+			return nil, err
 		},
 		// data-put <side>: store the files in the pack on stdin, or answer
 		// that too many are on their way.
