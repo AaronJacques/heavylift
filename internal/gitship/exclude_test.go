@@ -2,6 +2,7 @@ package gitship
 
 import (
 	"bytes"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -272,6 +273,19 @@ func TestAnExcludedFilesPastUnderAnotherNameStopsTheSnapshot(t *testing.T) {
 	put("a.txt", "b")
 	git("commit", "-qam", "six")
 	stops(dir, "live.json")
+
+	// Among more files than git is asked about one by one.
+	dir, git, put = excludeRepo(t, map[string]string{"prod.json": "secret one", "a.txt": "a"})
+	for i := range 40 {
+		put(fmt.Sprintf("keys/%d/%d.pem", i%4, i), fmt.Sprint("key ", i))
+	}
+	git("add", "-A")
+	git("commit", "-qm", "keys")
+	put("keys/3/39.pem", "newer")
+	put("keys.txt", "key 39")
+	git("add", "-A")
+	git("commit", "-qm", "newer")
+	stops(dir, "keys.txt")
 
 	// What a merge made of two sides, and nobody else ever had.
 	dir, git, put = excludeRepo(t, map[string]string{"prod.json": "secret\n"})

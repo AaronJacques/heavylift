@@ -576,9 +576,11 @@ func (e Excludes) pastContent(repoRoot string, hit map[string]bool, entries []in
 	if len(only) == 0 {
 		return nil, nil
 	}
-	// Git compares each path of a commit with each of these: beyond some,
-	// their folders do.
-	for len(only) > 64 {
+	// Git compares each path of a commit with each of these. Beyond some, the
+	// folders they are in are faster to look for: in 50,000 commits one takes
+	// 0.15 s, 32 all over the project 1.8 s, 64 of them 4 s, and all there is
+	// 2.5 s.
+	for len(only) > 32 {
 		up := map[string]bool{}
 		for p := range only {
 			up[path.Dir(p)] = true
