@@ -405,7 +405,7 @@ func (s *Store) Commit(m Manifest, label string) ([]Wanted, error) {
 type Set struct {
 	ID       string
 	Label    string
-	Files    int
+	Files    int // 0 when its entry is damaged: nobody can use it, but it is there to remove
 	Bytes    int64
 	LastUsed time.Time
 }
@@ -457,12 +457,18 @@ func (s *Store) Sets() []Set {
 		}
 		if err != nil || json.Unmarshal(raw, &d) != nil || d.Files == 0 {
 			m, err := s.load(id)
-			if err != nil || s.describe(id, m, "") != nil {
+			if errors.Is(err, errEntry) {
+				d = description{Label: d.Label}
+			} else if err != nil || s.describe(id, m, "") != nil {
 				continue
+			} else {
+				d = description{Files: len(m.Files), Bytes: m.Bytes()}
 			}
-			d = description{Files: len(m.Files), Bytes: m.Bytes()}
 		}
 		info, err := os.Stat(s.used(id))
+		if errors.Is(err, fs.ErrNotExist) {
+			info, err = os.Stat(s.set(id))
+		}
 		if err != nil {
 			continue
 		}
@@ -514,21 +520,40 @@ type InUse struct {
 
 // Use holds the set id for a job, and marks it used now.
 func (s *Store) Use(id string) (*InUse, error) {
-	if _, err := s.load(id); err != nil { // before a lock file is made for it
-		return nil, err
-	}
-	unlock, err := filelock.LockShared(s.set(id) + ".lock")
-	if err != nil {
-		return nil, err
-	}
-	m, err := s.load(id)
-	if err != nil {
+	m, err := s.load(id) // before a lock file is made for it
+	if err == nil {
+		var unlock func()
+		if unlock, err = filelock.LockShared(s.set(id) + ".lock"); err != nil {
+			return nil, err
+		}
+		if m, err = s.load(id); err == nil {
+			now := s.now()
+			_ = os.Chtimes(s.used(id), now, now)
+			return &InUse{Manifest: m, Release: sync.OnceFunc(unlock), id: id, store: s}, nil
+		}
 		unlock()
-		return nil, err
 	}
-	now := s.now()
-	_ = os.Chtimes(s.used(id), now, now)
-	return &InUse{Manifest: m, Release: sync.OnceFunc(unlock), id: id, store: s}, nil
+	if errors.Is(err, errEntry) {
+		err = s.discard(id)
+	}
+	return nil, err
+}
+
+// discard takes the set id out of the store when its entry is damaged, and
+// says that it isn't here: then it is asked for again, and entered again as
+// soon as its files are found to be here.
+func (s *Store) discard(id string) error {
+	unlock, err := filelock.Lock(s.lock())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, err := s.load(id); errors.Is(err, errEntry) {
+		if err := s.retire(id); err != nil {
+			return err
+		}
+	}
+	return ErrNoSet
 }
 
 // VerifyResult is what reading a whole set found.
@@ -539,7 +564,7 @@ type VerifyResult struct {
 }
 
 // Verify reads every file of m. Damaged ones go, with the sets that name
-// them, so Missing asks for them again.
+// them, so Missing asks for them again. A damaged entry of m it puts right.
 func (s *Store) Verify(ctx context.Context, m Manifest) (VerifyResult, error) {
 	res := VerifyResult{Files: len(m.Files), Bytes: m.Bytes()}
 	unique := map[string]File{}
@@ -569,6 +594,11 @@ func (s *Store) Verify(ctx context.Context, m Manifest) (VerifyResult, error) {
 		}
 		res.Damaged = damaged.Files
 	}
+	if _, err := s.load(m.ID()); errors.Is(err, errEntry) {
+		if err := s.reenter(m); err != nil {
+			return res, err
+		}
+	}
 	// The folder containers see may be made of files of its own.
 	if _, err := os.Lstat(s.tree(m.ID())); err != nil {
 		return res, nil
@@ -592,6 +622,19 @@ func (s *Store) Verify(ctx context.Context, m Manifest) (VerifyResult, error) {
 		}
 		return os.Remove(path)
 	})
+}
+
+// reenter writes the entry of m anew, whose files were found right.
+func (s *Store) reenter(m Manifest) error {
+	unlock, err := filelock.LockShared(s.lock())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if want, err := s.Missing(m); err != nil || len(want) > 0 {
+		return err
+	}
+	return replaceFile(s.set(m.ID()), m.Encode())
 }
 
 // drop removes damaged files and the sets that name them, and returns the

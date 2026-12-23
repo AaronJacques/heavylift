@@ -193,6 +193,9 @@ func dataVerify(ctx context.Context, args []string, in io.Reader) (dataset.Verif
 func dataHoldings() []model.DataHolding {
 	var out []model.DataHolding
 	for _, s := range dataStore(cacheRoot()).Sets() {
+		if s.Files == 0 {
+			continue // damaged
+		}
 		out = append(out, model.DataHolding{ID: s.ID, Side: model.DataOnHost, Label: s.Label, Files: s.Files, Bytes: s.Bytes, LastUsed: s.LastUsed})
 	}
 	return out

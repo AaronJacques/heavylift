@@ -1155,3 +1155,61 @@ func TestDamagedSetKeepsItsOtherFiles(t *testing.T) {
 		t.Errorf("still left: %+v", left)
 	}
 }
+
+// A set whose entry is damaged is no use to a job, however often it is
+// asked for: it must be entered again, for which nothing needs sending.
+func TestDamagedEntryIsMadeAnew(t *testing.T) {
+	begin := func(t *testing.T) (*Store, string) {
+		s := Open(t.TempDir())
+		id := store(t, s, "data/images", photos)
+		b, err := os.ReadFile(s.set(id))
+		if err == nil {
+			err = os.WriteFile(s.set(id), b[:len(b)-20], 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, id
+	}
+	t.Run("when a job needs it", func(t *testing.T) {
+		s, id := begin(t)
+		all := blobs(t, s)
+		if _, err := s.Use(id); !errors.Is(err, ErrNoSet) {
+			t.Fatalf("used: %v", err)
+		}
+		if sets := s.Sets(); len(sets) != 0 {
+			t.Errorf("it says it still has %+v", sets)
+		}
+		if left, err := s.Leftovers(); err == nil || len(left) != 1 || left[0].set != id {
+			t.Errorf("nobody knows what it needs, but %+v may go: %v", left, err)
+		}
+		if want, err := s.Commit(set(t, photos), "data/images"); err != nil || len(want) != 0 || !slices.Equal(blobs(t, s), all) {
+			t.Fatalf("entered again, it wants %v: %v", want, err)
+		}
+		wantFiles(t, "the tree", treeOf(t, s, id), photos)
+	})
+	t.Run("when all is read", func(t *testing.T) {
+		s, id := begin(t)
+		verifyFinds(t, s, photos, 0)
+		wantFiles(t, "the tree", treeOf(t, s, id), photos)
+		if sets := s.Sets(); len(sets) != 1 || sets[0].Label != "data/images" {
+			t.Errorf("sets %+v", sets)
+		}
+	})
+	t.Run("when nobody asks for it", func(t *testing.T) {
+		s, id := begin(t)
+		if err := os.Remove(s.used(id)); err != nil {
+			t.Fatal(err)
+		}
+		sets := s.Sets()
+		if len(sets) != 1 || sets[0].Files != 0 || time.Since(sets[0].LastUsed) > time.Minute {
+			t.Fatalf("sets %+v", sets)
+		}
+		if _, err := s.Remove(id, time.Now().Add(time.Hour), nil); err != nil {
+			t.Fatal(err)
+		}
+		if left := leftovers(t, s); len(left) != 2 {
+			t.Errorf("its files are left over then, not %+v", left)
+		}
+	})
+}
