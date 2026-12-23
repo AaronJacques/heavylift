@@ -5,6 +5,7 @@ package worker
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -83,7 +84,11 @@ func TestStartBackgroundReapsWhatItStartsItself(t *testing.T) {
 	oldBus := backgroundBus
 	t.Cleanup(func() { backgroundBus = oldBus })
 	backgroundBus = func() string { return "" }
-	pid, err := startBackground(background{unit: "takt-runner-x"}, "/bin/true")
+	bin, err := exec.LookPath("true") // /bin on Linux, /usr/bin on macOS
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := startBackground(background{unit: "takt-runner-x"}, bin)
 	if err != nil || pid <= 0 {
 		t.Fatalf("start: pid %d, %v", pid, err)
 	}
