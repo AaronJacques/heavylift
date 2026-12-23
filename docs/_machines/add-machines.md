@@ -62,6 +62,7 @@ It takes a job only while every regular machine that could run it is away: shut 
 
 - It never gets a job that uses a GPU. Those wait for the machine that has one.
 - Takt never wakes it for work, and a fallback Mac may sleep while it runs no job.
+- A job that runs there stays there. When the laptop loses its network, the job waits for it, even if the regular machine is back, so nothing runs twice. `takt cancel ID` gives it up.
 - It doesn't get jobs no regular machine could ever run, such as macOS jobs in a fleet with no other Mac. Send those there with `--machine laptop`, or run them in your checkout with `--here`.
 - A project with an image runs in the laptop's Linux VM, which is off on a new Mac: `takt machine set laptop --linux-vm on`.
 

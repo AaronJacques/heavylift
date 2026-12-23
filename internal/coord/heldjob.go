@@ -13,19 +13,22 @@ import (
 // A machine that drops off without a word may still run its job. When no
 // other regular machine can take the job, it is held: it stays with its
 // machine and goes on once that is back, rather than run a second time on
-// a fallback machine, or there from the start.
+// a fallback machine, or there from the start. So is one on a fallback
+// machine, whoever is back meanwhile.
 
 // staysPut says whether j, running on host, stays there while Takt can't reach
 // host: not when host said it was shutting down or going to sleep, which
 // ended the run or stopped it, nor when another regular machine can take
 // it, nor once j's command ended, which nothing would do twice. A --here
-// job runs nowhere else. Its link says whether host is within reach, not
-// its record, which a drop reaches a moment later.
+// job runs nowhere else, and one on a fallback machine always stays: the
+// regular machine it stood in for is often back by then, and a laptop loses
+// its network far more often than its jobs. Its link says whether host is
+// within reach, not its record, which a drop reaches a moment later.
 func (c *Coordinator) staysPut(j model.Job, host model.Machine, now time.Time) bool {
 	if !j.CommandEndedAt.IsZero() || c.hub.Connected(host.Name) || !host.ShutDownAt.IsZero() || host.Asleep() {
 		return false
 	}
-	if j.Here {
+	if j.Here || host.Fallback {
 		return true
 	}
 	machines, err := c.store.ListMachines()

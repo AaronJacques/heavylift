@@ -87,6 +87,106 @@ func TestAnUnreachableMachineKeepsItsJob(t *testing.T) {
 	}
 }
 
+// A job on the fallback machine stays with it too, although the regular
+// machine it stood in for is back and idle: a laptop that loses its network
+// goes on running, and win-pc would run the job a second time beside it.
+func TestAFallbackMachineKeepsItsJob(t *testing.T) {
+	shortReattachWait(t)
+	c, winPC, laptop, drop, j := standInFleet(t, shippedJob())
+	drop()
+	held := "the job may still run there, so Takt doesn't start it twice"
+	waitFor(t, "the log to say the job is held", 20*time.Second, func() bool {
+		log, _ := os.ReadFile(j.LogPath)
+		return strings.Contains(string(log), held)
+	})
+	time.Sleep(5 * LinkReattachWait)
+	got, _, _ := c.store.GetJob(j.ID)
+	if got.State != model.StateRunning || got.Machine != "laptop" || got.Requeues != 0 {
+		t.Fatalf("the job left its machine: %+v", got)
+	}
+	st, err := c.Status()
+	if err != nil || len(st.Running) != 1 {
+		t.Fatalf("status: %v, %+v", err, st.Running)
+	}
+	if why := st.Running[0].WaitReason; !strings.HasPrefix(why, "laptop is offline since ") || !strings.Contains(why, held+". takt cancel "+j.ID+" gives it up") {
+		t.Fatalf("status says %q", why)
+	}
+
+	linkWorkerCalls(t, c, "laptop", false, laptop.calls("laptop"))
+	laptop.end(j.ID+"#0", worker.ExecResult{})
+	if done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second); done.Machine != "laptop" || done.Requeues != 0 {
+		t.Fatalf("got %+v", done)
+	}
+	if a, b := winPC.starts(), laptop.starts(); len(a) != 0 || len(b) != 1 {
+		t.Fatalf("win-pc started %v, laptop %v; want one start", a, b)
+	}
+}
+
+// Held on the fallback machine, a job ends when someone cancels it or its
+// time runs out, and never starts elsewhere.
+func TestAJobHeldOnTheFallbackMachineEnds(t *testing.T) {
+	shortReattachWait(t)
+	for name, end := range map[string]struct {
+		limit int
+		state model.JobState
+	}{"cancelled": {0, model.StateCancelled}, "out of time": {4, model.StateLost}} {
+		t.Run(name, func(t *testing.T) {
+			job := shippedJob()
+			job.TimeoutSec = end.limit
+			c, winPC, _, drop, j := standInFleet(t, job)
+			drop()
+			waitFor(t, "status to say the job is held", 20*time.Second, func() bool {
+				st, err := c.Status()
+				return err == nil && len(st.Running) == 1 && strings.Contains(st.Running[0].WaitReason, "Takt doesn't start it twice")
+			})
+			if end.limit == 0 {
+				if err := c.Cancel(j.ID, "a test"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			jobIn(t, c, j.ID, end.state, 20*time.Second)
+			time.Sleep(2 * LinkReattachWait)
+			if s := winPC.starts(); len(s) != 0 {
+				t.Fatalf("win-pc started %v", s)
+			}
+		})
+	}
+}
+
+// standInFleet is laptop, a fallback machine, running a job it took while
+// win-pc was off, and win-pc back since. drop breaks laptop's link.
+func standInFleet(t *testing.T, job model.Job) (c *Coordinator, winPC, laptop *fakeWorker, drop func(), j model.Job) {
+	t.Helper()
+	winPC, laptop = newFakeWorker(), newFakeWorker()
+	c, off := fakeFleet(t, t.TempDir(), "win-pc", winPC)
+	cut := linkWorkerCalls(t, c, "laptop", false, laptop.calls("laptop"))
+	if err := c.SetFallback("laptop", true, "a test"); err != nil {
+		t.Fatal(err)
+	}
+	offline := func(name string) {
+		waitFor(t, name+" to show offline", 20*time.Second, func() bool {
+			m, _, _ := c.store.GetMachine(name)
+			return !m.Online
+		})
+	}
+	off()
+	offline("win-pc")
+	c.mu.Lock()
+	m, _, _ := c.store.GetMachine("win-pc")
+	m.ShutDownAt = time.Now()
+	err := c.store.UpsertMachine(m)
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j, err = c.Submit(job); err != nil {
+		t.Fatal(err)
+	}
+	startedTimes(t, laptop, 1)
+	linkWorkerCalls(t, c, "win-pc", false, winPC.calls("win-pc"))
+	return c, winPC, laptop, func() { cut(); offline("laptop") }, j
+}
+
 // One that said its system was shutting down runs nothing any more: its job
 // goes back to the queue, and the fallback machine may take it.
 func TestAMachineThatSaidGoodbyeGivesItsJobBack(t *testing.T) {
