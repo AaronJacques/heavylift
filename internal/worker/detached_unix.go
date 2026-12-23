@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func workerExecutable() (string, error) {
@@ -61,8 +62,15 @@ func isDetachedRunnerAlive(dir, jobID string, attempt int) bool {
 	if pid <= 0 {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || err == syscall.EPERM // another user's process still runs
+	if err := syscall.Kill(pid, 0); err != nil && err != syscall.EPERM { // EPERM: another user's process still runs
+		return false
+	}
+	// A runner says every aliveEvery that it lives. One that went quiet may be
+	// gone, as after a restart of the machine, and its number someone else's.
+	if st, err := os.Stat(filepath.Join(dir, aliveFile)); err == nil && time.Since(st.ModTime()) > 5*aliveEvery {
+		return liveRunnerPID(dir, listProcs()) > 0
+	}
+	return true
 }
 
 // spawnPush starts `takt worker push-image <req>` outside the job's runner,
