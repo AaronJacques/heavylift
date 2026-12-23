@@ -127,6 +127,32 @@ func TestReadSystem(t *testing.T) {
 	}
 }
 
+// The installer reads the role back when it runs again. A marker without
+// one, as from before roles, is a machine that runs jobs.
+func TestSystemConfigKeepsItsRole(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "system.json")
+	t.Setenv(systemMarkerEnv, marker)
+	t.Cleanup(ReloadSystem)
+	sys := SystemLayout("darwin")
+	sys.Role = RoleCoordinator
+	if err := WriteSystem(sys); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := SystemInstall(); !ok || !got.CoordinatorOnly() {
+		t.Fatalf("read back %+v, %v", got, ok)
+	}
+	sys.Role = ""
+	if err := WriteSystem(sys); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(marker); err != nil || strings.Contains(string(raw), "role") {
+		t.Fatalf("a machine without a role says one (%v):\n%s", err, raw)
+	}
+	if got, ok := SystemInstall(); !ok || got.CoordinatorOnly() {
+		t.Fatalf("read back %+v, %v", got, ok)
+	}
+}
+
 // Under go test, and in the takt processes a test starts, the machine's
 // own system install is never read; a test names its own marker.
 func TestRealMarkerIgnoredInTests(t *testing.T) {

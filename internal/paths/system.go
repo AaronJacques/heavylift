@@ -31,7 +31,18 @@ type System struct {
 	// when the services run it (Linux): the package manager updates it,
 	// and Bin holds no copy.
 	Packaged string `json:"packaged,omitempty"`
+	// Role is RoleCoordinator on a machine that runs the coordinator and
+	// never a job, "" on every other.
+	Role string `json:"role,omitempty"`
 }
+
+// RoleCoordinator is the Role of a machine that is a coordinator only
+// (takt setup --coordinator-only).
+const RoleCoordinator = "coordinator"
+
+// CoordinatorOnly says whether this machine runs the coordinator and never
+// a job.
+func (s System) CoordinatorOnly() bool { return s.Role == RoleCoordinator }
 
 // ServiceDocs is the page Takt's services point to (systemd's
 // Documentation=, the launchd and Windows services' descriptions): what

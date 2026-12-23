@@ -2,8 +2,11 @@ package sysinstall
 
 import (
 	"encoding/xml"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,6 +41,51 @@ func TestDaemonPlist(t *testing.T) {
 	odd.Home = "/var/db/a&b"
 	if err := xml.Unmarshal([]byte(DaemonPlist(odd, WorkerLabel, []string{"<x>"})), new(struct{})); err != nil {
 		t.Errorf("not XML: %v", err)
+	}
+}
+
+// A coordinator-only Mac has the coordinator's daemon and no worker's, one
+// that an earlier install wrote included; every other Mac is as before.
+func TestDaemonsForACoordinatorOnlyMac(t *testing.T) {
+	worker, serve := []string{"worker", "serve"}, []string{"serve"}
+	for _, c := range []struct {
+		role        string
+		coordinator bool
+		has         map[string][]string
+		gone        []string
+	}{
+		{paths.RoleCoordinator, true, map[string][]string{CoordinatorLabel: serve}, []string{WorkerLabel}},
+		{"", true, map[string][]string{WorkerLabel: worker, CoordinatorLabel: serve}, nil},
+		{"", false, map[string][]string{WorkerLabel: worker}, nil},
+	} {
+		sys := paths.SystemLayout("darwin")
+		sys.Role = c.role
+		if has, gone := daemons(sys, c.coordinator); !reflect.DeepEqual(has, c.has) || !slices.Equal(gone, c.gone) {
+			t.Errorf("role %q, coordinator %v: %v, without %v", c.role, c.coordinator, has, gone)
+		}
+	}
+}
+
+// The role stays until someone changes it, and a join doesn't.
+func TestInstallKeepsTheRole(t *testing.T) {
+	const only = paths.RoleCoordinator
+	for _, c := range []struct {
+		now  string
+		o    Options
+		want string
+		err  error
+	}{
+		{"", Options{}, "", nil},
+		{"", Options{CoordinatorOnly: true}, only, nil},
+		{only, Options{}, only, nil},
+		{only, Options{Coordinator: true}, only, nil},
+		{only, Options{RunsJobs: true}, "", nil},
+		{only, Options{WorkerOnly: true}, "", ErrCoordinatorOnly},
+		{"", Options{WorkerOnly: true}, "", nil},
+	} {
+		if got, err := c.o.role(c.now); got != c.want || !errors.Is(err, c.err) {
+			t.Errorf("%q with %+v: %q, %v", c.now, c.o, got, err)
+		}
 	}
 }
 

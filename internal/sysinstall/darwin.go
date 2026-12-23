@@ -52,7 +52,9 @@ func LookupPerson(name string) (home string, uid, gid int, err error) {
 
 // Install installs Takt for the whole Mac (as root): the hidden account,
 // its folders, the program, Tart, the daemons, and the person's per-user
-// install moved in. The worker daemon starts once it has joined.
+// install moved in. The worker daemon starts once it has joined. A
+// coordinator-only Mac gets no worker, no Tart and no sudo rule, and its
+// power settings stay as they are.
 func Install(o Options) (paths.System, Result, error) {
 	var res Result
 	if os.Geteuid() != 0 {
@@ -61,6 +63,15 @@ func Install(o Options) (paths.System, Result, error) {
 	sys, had := paths.SystemInstall()
 	if !had {
 		sys = paths.SystemLayout("darwin")
+	}
+	var err error
+	if sys.Role, err = o.role(sys.Role); err != nil {
+		return sys, res, err
+	}
+	if sys.CoordinatorOnly() {
+		if url := WorkerOf(o.person()); url != "" {
+			return sys, res, fmt.Errorf("this Mac is a worker of %s: takt uninstall takes it out of that fleet first", url)
+		}
 	}
 	sys.Users = addUser(sys.Users, o.person())
 	cache, note, err := applyCacheOption(o.Cache, sys.Cache)
@@ -80,7 +91,7 @@ func Install(o Options) (paths.System, Result, error) {
 			return sys, res, fmt.Errorf("adding %s to group %s: %w", p, sys.Account, err)
 		}
 	}
-	coordinator := o.Coordinator || exists(DaemonPlistPath(CoordinatorLabel))
+	coordinator := o.Coordinator || sys.CoordinatorOnly() || exists(DaemonPlistPath(CoordinatorLabel))
 	if p := o.person(); p != "" {
 		m, err := migrateMac(o, &sys, uid, gid)
 		if err != nil {
@@ -130,13 +141,15 @@ func Install(o Options) (paths.System, Result, error) {
 			res.Notes = append(res.Notes, n)
 		}
 	}
-	if err := ensureMacTart(sys, uid, gid); err != nil {
+	if sys.CoordinatorOnly() {
+		// No VMs, so no Tart.
+	} else if err := ensureMacTart(sys, uid, gid); err != nil {
 		res.Notes = append(res.Notes, fmt.Sprintf("%v; this Mac runs no VMs until Tart is installed (run the installer again)", err))
 	}
 	if err := paths.WriteSystem(sys); err != nil {
 		return sys, res, err
 	}
-	if err := writeSudoers(sys); err != nil {
+	if err := writeSudoers(sudoersPath, sys); err != nil {
 		res.Notes = append(res.Notes, err.Error())
 	}
 	res.Notes = append(res.Notes, GrantPeople(sys)...)
@@ -157,11 +170,18 @@ func Install(o Options) (paths.System, Result, error) {
 	if out, err := exec.Command("fdesetup", "isactive").Output(); err == nil && strings.TrimSpace(string(out)) == "true" {
 		res.Notes = append(res.Notes, "FileVault is on: after a restart Takt starts once someone unlocks the disk at the Mac's screen (no login needed); before a planned restart, sudo fdesetup authrestart unlocks it once by itself")
 	}
-	daemons := map[string][]string{WorkerLabel: {"worker", "serve"}}
-	if coordinator {
-		daemons[CoordinatorLabel] = []string{"serve"}
+	has, gone := daemons(sys, coordinator)
+	for _, label := range gone {
+		_ = exec.Command("launchctl", "bootout", "system/"+label).Run()
+		if err := os.Remove(DaemonPlistPath(label)); err == nil {
+			res.Notes = append(res.Notes, "removed "+DaemonPlistPath(label)+": this Mac runs no jobs")
+		}
 	}
-	for label, args := range daemons {
+	if sys.CoordinatorOnly() {
+		// Its own coordinator's: a worker of another's was refused above.
+		_ = os.Remove(filepath.Join(sys.State, "worker.json"))
+	}
+	for label, args := range has {
 		if err := os.WriteFile(DaemonPlistPath(label), []byte(DaemonPlist(sys, label, args)), 0o644); err != nil {
 			return sys, res, err
 		}
@@ -231,7 +251,7 @@ func AddUser(name string) error {
 	for _, n := range GrantPeople(sys) {
 		fmt.Fprintln(os.Stderr, "takt: note: "+n)
 	}
-	return writeSudoers(sys)
+	return writeSudoers(sudoersPath, sys)
 }
 
 // GrantPeople gives each of Takt's people, by name, what group takt gives
@@ -480,9 +500,17 @@ func relinkPersonCLI(person string) string {
 	return ""
 }
 
-func writeSudoers(sys paths.System) error {
-	_ = os.MkdirAll(filepath.Dir(sudoersPath), 0o755)
-	tmp := sudoersPath + ".new"
+// writeSudoers writes the rule for --here jobs to path, or on a Mac that
+// runs none takes away the one an earlier install wrote.
+func writeSudoers(path string, sys paths.System) error {
+	if sys.CoordinatorOnly() {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	tmp := path + ".new"
 	// macOS's sudo is classic sudo, which takes requiretty.
 	if err := os.WriteFile(tmp, []byte(SudoersRule(sys.Account, sys.Users, true)), 0o440); err != nil {
 		return err
@@ -491,7 +519,7 @@ func writeSudoers(sys paths.System) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("the sudo rule for --here jobs didn't check out: %s", strings.TrimSpace(string(out)))
 	}
-	return os.Rename(tmp, sudoersPath)
+	return os.Rename(tmp, path)
 }
 
 type migration struct {
@@ -611,7 +639,8 @@ func migrateMac(o Options, sys *paths.System, uid, gid int) (migration, error) {
 
 	// 5. Tart's images and Takt's VMs: the whole ~/.tart when it holds
 	// nothing but Takt's, else the image cache and Takt's own VMs only.
-	if oldTart := filepath.Join(home, ".tart"); exists(oldTart) {
+	// A Mac that runs no jobs leaves them where they are.
+	if oldTart := filepath.Join(home, ".tart"); exists(oldTart) && !sys.CoordinatorOnly() {
 		newTart := filepath.Join(sys.Home, ".tart")
 		var parts []string
 		if onlyTakts(filepath.Join(oldTart, "vms")) {

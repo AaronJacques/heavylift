@@ -22,6 +22,19 @@ const (
 	CoordinatorLabel = "now.takt.coordinator"
 )
 
+// daemons are the LaunchDaemons sys's Mac has, by label, with what each
+// runs, and the labels of those a coordinator-only Mac must not have.
+func daemons(sys paths.System, coordinator bool) (has map[string][]string, gone []string) {
+	worker, serve := []string{"worker", "serve"}, []string{"serve"}
+	switch {
+	case sys.CoordinatorOnly():
+		return map[string][]string{CoordinatorLabel: serve}, []string{WorkerLabel}
+	case coordinator:
+		return map[string][]string{WorkerLabel: worker, CoordinatorLabel: serve}, nil
+	}
+	return map[string][]string{WorkerLabel: worker}, nil
+}
+
 // DaemonPlistPath is where the daemon labelled label is installed.
 func DaemonPlistPath(label string) string {
 	return filepath.Join("/Library/LaunchDaemons", label+".plist")
