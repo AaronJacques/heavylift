@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,7 +58,8 @@ const (
 )
 
 // Hash reads the listing's files that aren't in the index and returns their
-// data set.
+// data set, or refuses it for the private keys it found in them. The index
+// has only files of folders that were not refused.
 func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 	if opt.now == nil {
 		opt.now = time.Now
@@ -89,40 +91,68 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 		toRead = append(toRead, i)
 	}
 
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	var wg sync.WaitGroup
-	var turn, done, bytes atomic.Int64
-	for range min(hashWorkers, runtime.NumCPU(), len(toRead)) {
-		wg.Go(func() {
-			buf := make([]byte, 1<<20)
-			for ctx.Err() == nil {
-				n := int(turn.Add(1)) - 1
-				if n >= len(toRead) {
-					return
+	var done, bytes atomic.Int64
+	var mu sync.Mutex
+	var secret []string
+	read := func(ctx context.Context, which []int) error {
+		ctx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		var wg sync.WaitGroup
+		var turn atomic.Int64
+		for range min(hashWorkers, runtime.NumCPU(), len(which)) {
+			wg.Go(func() {
+				buf := make([]byte, 1<<20)
+				for ctx.Err() == nil {
+					n := int(turn.Add(1)) - 1
+					if n >= len(which) {
+						return
+					}
+					i := which[n]
+					began := opt.now()
+					p := l.entries[i].path
+					sha, st, key, err := hashFile(ctx, dir, p, buf, opt.midRead)
+					if err != nil {
+						cancel(fmt.Errorf("%s/%s %w", l.folder, p, err))
+						return
+					}
+					if key {
+						mu.Lock()
+						secret = append(secret, l.folder+"/"+p)
+						mu.Unlock()
+					}
+					files[i] = File{Path: p, Size: st.size, SHA256: sha}
+					if began.Sub(time.Unix(0, max(st.mtime, st.ctime))) >= freshFor {
+						next[i] = indexed{stamp: st, sha: sha}
+					}
+					count, total := done.Add(1), bytes.Add(st.size)
+					if opt.Progress != nil {
+						opt.Progress(int(count), total)
+					}
 				}
-				i := toRead[n]
-				began := opt.now()
-				p := l.entries[i].path
-				sha, st, err := hashFile(ctx, dir, p, buf, opt.midRead)
-				if err != nil {
-					cancel(fmt.Errorf("%s/%s %w", l.folder, p, err))
-					return
-				}
-				files[i] = File{Path: p, Size: st.size, SHA256: sha}
-				if began.Sub(time.Unix(0, max(st.mtime, st.ctime))) >= freshFor {
-					next[i] = indexed{stamp: st, sha: sha}
-				}
-				count, total := done.Add(1), bytes.Add(st.size)
-				if opt.Progress != nil {
-					opt.Progress(int(count), total)
-				}
-			}
-		})
+			})
+		}
+		wg.Wait()
+		return context.Cause(ctx)
 	}
-	wg.Wait()
-	if ctx.Err() != nil {
-		return Result{}, context.Cause(ctx)
+	// Those that may hold a key first: one is told of, with all others,
+	// before gigabytes of images are read.
+	var mayHold, others []int
+	for _, i := range toRead {
+		if mayHoldKey(l.entries[i].path) {
+			mayHold = append(mayHold, i)
+		} else {
+			others = append(others, i)
+		}
+	}
+	if err := read(ctx, mayHold); err != nil {
+		return Result{}, err
+	}
+	if len(secret) > 0 {
+		slices.Sort(secret)
+		return Result{}, secretsError(l.folder, secret)
+	}
+	if err := read(ctx, others); err != nil {
+		return Result{}, err
 	}
 	m, err := NewManifest(files)
 	if err != nil {
@@ -141,51 +171,59 @@ var (
 )
 
 // hashFile hashes one file as it is at one moment: one that changes while it
-// is read is read again.
-func hashFile(ctx context.Context, dir *os.Root, p string, buf []byte, midRead func(string)) (string, stamp, error) {
+// is read is read again. key says that a file mayHoldKey names holds one.
+func hashFile(ctx context.Context, dir *os.Root, p string, buf []byte, midRead func(string)) (sha string, st stamp, key bool, err error) {
 	for range maxReads {
-		sha, st, same, err := hashOnce(ctx, dir, filepath.FromSlash(p), buf, func() {
+		var same bool
+		sha, st, key, same, err = hashOnce(ctx, dir, filepath.FromSlash(p), buf, func() {
 			if midRead != nil {
 				midRead(p)
 			}
 		})
 		if err != nil || same {
-			return sha, st, err
+			return sha, st, key, err
 		}
 	}
-	return "", stamp{}, errChanging
+	return "", stamp{}, false, errChanging
 }
 
-func hashOnce(ctx context.Context, dir *os.Root, name string, buf []byte, midRead func()) (sha string, before stamp, same bool, err error) {
+func hashOnce(ctx context.Context, dir *os.Root, name string, buf []byte, midRead func()) (sha string, before stamp, key, same bool, err error) {
 	// The folder may have changed since it was listed: still follow no link.
 	listed, err := dir.Lstat(name)
 	if err != nil {
-		return "", before, false, fmt.Errorf("can't be read: %w", err)
+		return "", before, false, false, fmt.Errorf("can't be read: %w", err)
 	}
 	if !listed.Mode().IsRegular() {
-		return "", before, false, errSwapped
+		return "", before, false, false, errSwapped
 	}
 	f, err := dir.OpenFile(name, openFlags, 0)
 	if err != nil {
-		return "", before, false, fmt.Errorf("can't be read: %w", err)
+		return "", before, false, false, fmt.Errorf("can't be read: %w", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", before, false, fmt.Errorf("can't be read: %w", err)
+		return "", before, false, false, fmt.Errorf("can't be read: %w", err)
 	}
 	if !os.SameFile(listed, info) {
-		return "", before, false, nil
+		return "", before, false, false, nil
 	}
 	before = stampOf(info)
 	h := sha256.New()
+	var finder *keyFinder
+	if mayHoldKey(name) {
+		finder = new(keyFinder)
+	}
 	var size int64
 	for {
 		if err := ctx.Err(); err != nil {
-			return "", before, false, err
+			return "", before, false, false, err
 		}
 		n, err := f.Read(buf)
 		h.Write(buf[:n])
+		if finder != nil {
+			_, _ = finder.Write(buf[:n])
+		}
 		if size == 0 {
 			midRead()
 		}
@@ -194,13 +232,13 @@ func hashOnce(ctx context.Context, dir *os.Root, name string, buf []byte, midRea
 			break
 		}
 		if err != nil {
-			return "", before, false, fmt.Errorf("can't be read: %w", err)
+			return "", before, false, false, fmt.Errorf("can't be read: %w", err)
 		}
 	}
 	if info, err = f.Stat(); err != nil {
-		return "", before, false, fmt.Errorf("can't be read: %w", err)
+		return "", before, false, false, fmt.Errorf("can't be read: %w", err)
 	}
-	return hex.EncodeToString(h.Sum(nil)), before, stampOf(info) == before && size == before.size, nil
+	return hex.EncodeToString(h.Sum(nil)), before, finder != nil && finder.found, stampOf(info) == before && size == before.size, nil
 }
 
 // The index is a text file per data folder, with a line per file:

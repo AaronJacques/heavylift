@@ -167,6 +167,8 @@ func TestScanNamesSecretsNeverContents(t *testing.T) {
 		"id_rsa": secret, "id_rsa_work": secret, "id_ed25519": secret, "id_ecdsa.bak": secret,
 		".netrc": secret, ".npmrc": secret, ".pypirc": secret,
 		"credentials.json": secret, "credentials-old.json": secret, "my-service-account-1.json": secret, "my_service_account.json": secret,
+		"serviceAccountKey.json": secret, "my-ServiceAccount.JSON": secret, "webapp-firebase-adminsdk-x1y2z-0123456789.json": secret,
+		"google-services.json": secret, "google-services-dev.json": secret, "GoogleService-Info.plist": secret, "GoogleService-Info-Dev.plist": secret,
 		".aws/config": secret, "x/.ssh/known_hosts": secret, ".gnupg/x": secret, ".git/config": secret, "sub/.git": secret,
 		"server.pem": key, "server.key": key}
 	for name, content := range bad {
@@ -189,8 +191,9 @@ func TestScanNamesSecretsNeverContents(t *testing.T) {
 
 	root := t.TempDir()
 	write(t, root, map[string]string{"d/.env.example": "x", "d/.env.sample": "x", "d/.env.template": "x", "d/id_rsa.pub": "x",
-		"d/ca.pem": "-----BEGIN CERTIFICATE-----\n", "d/piano.key": "notes", "d/environment": "x", "d/credentials.txt": "x"})
-	if l, err := Scan(root, "d"); err != nil || l.Files() != 8 {
+		"d/ca.pem": "-----BEGIN CERTIFICATE-----\n", "d/piano.key": "notes", "d/environment": "x", "d/credentials.txt": "x",
+		"d/services.json": "{}", "d/Info.plist": "x"})
+	if l, err := Scan(root, "d"); err != nil || l.Files() != 10 {
 		t.Errorf("what holds no secret was refused: %v", err)
 	}
 

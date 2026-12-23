@@ -50,7 +50,8 @@ func skipped(name string) bool {
 
 // Scan lists the data folder at the slash-separated path folder in root. It
 // follows no link, reads no more than the start of what may be a key, and
-// refuses a folder that can't travel whole or that holds keys or passwords.
+// refuses a folder that can't travel whole or that holds keys or passwords,
+// as far as names tell: Hash looks into the JSON files.
 func Scan(root, folder string) (*Listing, error) {
 	if !ValidPath(folder) {
 		return nil, fmt.Errorf("%q is not a folder inside the project", folder)
