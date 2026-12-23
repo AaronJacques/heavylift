@@ -197,7 +197,7 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 		gitIn(t, main, "checkout", "-q", "--detach", "HEAD~1")
 		gitIn(t, main, "branch", "-qD", "main")
 		write(t, main, map[string]string{"takt.yml": "exclude:\n  prod.json\n  keys/\n"})
-		refused(t, old, state, nil, "must stay on this machine")
+		refused(t, old, state, nil, "must stay on this machine", `exclude "prod.json keys/" in`, "one a line")
 	})
 }
 
@@ -344,6 +344,17 @@ func TestAListElsewhereThatStopsNothing(t *testing.T) {
 		if j := sent(t, old, state); len(j.ExcludeBack) > 0 {
 			t.Errorf("taken back %q", j.ExcludeBack)
 		}
+	})
+	t.Run("a space in a name", func(t *testing.T) {
+		main, old, state := cloneWithAnOldBranch(t)
+		write(t, main, map[string]string{"Client Data/x": "secret\n", "takt.yml": "exclude: ['Client Data/', 'my notes/', .gitignore]\n", ".gitignore": "my notes/\n", "my notes/a": "x\n"})
+		gitIn(t, main, "add", "-A")
+		gitIn(t, main, "commit", "-q", "--amend", "-m", "list")
+		write(t, old, map[string]string{"src/Data/x.go": "x\n", "notes/a": "a\n"})
+		sent(t, old, state)
+		gitIn(t, main, "rm", "-rq", "Client Data") // an earlier commit had it
+		gitIn(t, main, "commit", "-qm", "gone")
+		sent(t, old, state)
 	})
 	t.Run("files this branch never had", func(t *testing.T) {
 		main, old, state := cloneWithAnOldBranch(t)

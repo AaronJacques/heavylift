@@ -13,8 +13,38 @@ import (
 // of a repository: a branch, a remote's branch, or a worktree, where it may
 // not be committed.
 type State struct {
-	Where []string
-	Data  []byte
+	Where   []string
+	Data    []byte
+	Commits []string // that have it, and the last one of a worktree that does
+	Dirs    []string // the worktrees that have it on disk
+}
+
+// EachFiles calls fn with the files of the clone at repoRoot in these
+// states, from what is read fastest to all they ever had, until it says true.
+func (s State) EachFiles(repoRoot string, fn func(files []string) (bool, error)) (bool, error) {
+	commits := s.Commits[:min(len(s.Commits), 100)] // they fit in a command
+	reads := []func() ([]string, error){}
+	if len(commits) > 0 {
+		reads = append(reads,
+			func() ([]string, error) { return Files(repoRoot, commits[0]) },
+			func() ([]string, error) { return PastFiles(repoRoot, commits...) })
+	}
+	for _, d := range s.Dirs {
+		reads = append(reads, func() ([]string, error) { // new and ignored ones too
+			out, err := outputGitEnv(d, OwnEnv(), "ls-files", "-z", "--cached", "--others")
+			return splitZ(out), err
+		})
+	}
+	for _, read := range reads {
+		files, err := read()
+		if err != nil {
+			return false, err
+		}
+		if yes, err := fn(files); yes || err != nil {
+			return yes, err
+		}
+	}
+	return false, nil
 }
 
 // States reads the file name at the top of every state of the clone that
@@ -43,7 +73,11 @@ func States(repoRoot, name string) (states []State, unread []string) {
 			add(sha, "the branch "+strings.TrimPrefix(strings.TrimPrefix(ref, "refs/heads/"), "refs/remotes/"))
 		}
 	}
-	dirs, gone, err := worktrees(repoRoot, add)
+	last := map[string]string{} // the last commit, by worktree
+	dirs, gone, err := worktrees(repoRoot, func(sha, dir string) {
+		add(sha, "the last commit in "+dir)
+		last[dir] = sha
+	})
 	if err != nil {
 		unread = append(unread, fmt.Sprintf("the worktrees of %s can't be listed: %v", repoRoot, err))
 	}
@@ -51,18 +85,25 @@ func States(repoRoot, name string) (states []State, unread []string) {
 		unread = append(unread, fmt.Sprintf("the worktree %s isn't there, so a %s in it that was never committed is unknown. If it is gone for good: git worktree prune", andMore(gone), name))
 	}
 
-	found := func(data, from string) {
+	found := func(data, from, commit, dir string) {
 		i := slices.IndexFunc(states, func(s State) bool { return string(s.Data) == data })
 		if i < 0 {
 			i = len(states)
 			states = append(states, State{Data: []byte(data)})
 		}
-		states[i].Where = append(states[i].Where, from)
+		st := &states[i]
+		st.Where = append(st.Where, from)
+		if strings.Trim(commit, "0") != "" && !slices.Contains(st.Commits, commit) {
+			st.Commits = append(st.Commits, commit)
+		}
+		if dir != "" {
+			st.Dirs = append(st.Dirs, dir)
+		}
 	}
 	for _, d := range dirs {
 		file := filepath.Join(d, name)
 		if data, err := os.ReadFile(file); err == nil {
-			found(string(data), d)
+			found(string(data), d, last[d], d)
 		} else if there, lerr := os.Lstat(file); lerr == nil && !there.IsDir() {
 			unread = append(unread, fmt.Sprintf("%s can't be read: %v", file, err))
 		}
@@ -70,7 +111,7 @@ func States(repoRoot, name string) (states []State, unread []string) {
 	var lost []string
 	for _, c := range atTop(repoRoot, name, commits, func(c, body string) {
 		for _, from := range where[c] {
-			found(body, from)
+			found(body, from, c, "")
 		}
 	}) {
 		lost = append(lost, where[c]...)
@@ -89,21 +130,21 @@ func andMore(list []string) string {
 }
 
 // worktrees are the checkouts of repoRoot's clone, and those that aren't
-// there, but for locked ones: they are away on purpose. add gets the last
+// there, but for locked ones: they are away on purpose. last gets the last
 // commit of each.
-func worktrees(repoRoot string, add func(sha, from string)) (dirs, gone []string, err error) {
+func worktrees(repoRoot string, last func(sha, dir string)) (dirs, gone []string, err error) {
 	out, err := outputGitEnv(repoRoot, OwnEnv(), "worktree", "list", "--porcelain")
 	if err != nil {
 		return nil, nil, err
 	}
 	for i, tree := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n\n") {
-		dir, locked := "", false
+		dir, head, locked := "", "", false
 		for _, l := range strings.Split(tree, "\n") {
 			switch key, value, _ := strings.Cut(l, " "); key {
 			case "worktree":
 				dir = filepath.Clean(filepath.FromSlash(value))
 			case "HEAD":
-				add(value, "the last commit in "+dir)
+				head = value
 			case "locked":
 				locked = true
 			}
@@ -116,6 +157,9 @@ func worktrees(repoRoot string, add func(sha, from string)) (dirs, gone []string
 			if main := mainCheckout(dir); main != "" {
 				dir = main
 			}
+		}
+		if head != "" {
+			last(head, dir)
 		}
 		if _, err := os.Stat(dir); err == nil {
 			dirs = append(dirs, dir)

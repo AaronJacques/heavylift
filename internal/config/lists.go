@@ -27,6 +27,8 @@ type Lists struct {
 type otherList struct {
 	where    string
 	patterns []string
+	state    gitship.State
+	parts    map[string][]string // of a pattern that is several in one
 }
 
 // Take snapshots the repository at root without the files its lists name.
@@ -106,6 +108,9 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, sha string) (sent []stri
 		msg += fmt.Sprintf(" and %d more", len(open)-1)
 	}
 	msg += fmt.Sprintf(" would be sent, but must stay on this machine by exclude %q in %s", first.Pattern, first.Rule.File)
+	if first.Part {
+		return nil, fmt.Errorf("%s, which matches no file there and reads like several patterns in one. Write them there one a line, and bring that exclude into %s", msg, own.file())
+	}
 	back := "!" + first.Pattern
 	switch {
 	case len(own.patterns) == 0:
@@ -159,20 +164,58 @@ func (s *Lists) elsewhere(l []level) gitship.Excludes {
 			if holds(l.patterns, o.patterns) {
 				continue
 			}
-			r := gitship.ExcludeRule{File: o.where, Prefix: l.prefix}
-			for _, p := range o.patterns {
-				r.Patterns = append(r.Patterns, p)
-				if strings.HasPrefix(p, "!") {
-					continue
-				}
-				if pieces := strings.FieldsFunc(p, separates); len(pieces) > 1 {
-					r.Patterns = append(r.Patterns, pieces...) // a list without its dashes
-				}
-			}
-			out = append(out, r)
+			out = append(out, o.rule(l.prefix))
 		}
 	}
 	return out
+}
+
+// rule is o for a repository at prefix below the one it is in.
+func (o otherList) rule(prefix string) gitship.ExcludeRule {
+	r := gitship.ExcludeRule{File: o.where, Prefix: prefix, Meant: map[string]string{}}
+	for _, p := range o.patterns {
+		r.Patterns = append(r.Patterns, p)
+		for _, part := range o.parts[p] {
+			r.Patterns = append(r.Patterns, part)
+			if !slices.Contains(o.patterns, part) {
+				r.Meant[part] = p
+			}
+		}
+	}
+	return r
+}
+
+// split finds the patterns of o that are a list without its dashes (or with
+// commas): with one of those in them, and no file there that they name.
+func (o *otherList) split(root string) error {
+	for _, p := range o.patterns {
+		parts := strings.FieldsFunc(p, separates)
+		if len(parts) < 2 || strings.HasPrefix(p, "!") {
+			continue
+		}
+		r := gitship.ExcludeRule{Patterns: []string{p}}
+		subs, err := gitship.SubmodulePaths(root) // of what is in there, only the folder is known
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(subs, func(sub string) bool { return strings.HasPrefix(strings.Trim(p, "/")+"/", sub+"/") }) {
+			continue
+		}
+		whole, err := o.state.EachFiles(root, func(files []string) (bool, error) {
+			_, used, err := gitship.Excludes{r}.Match(files)
+			return len(used) > 0, err
+		})
+		if err != nil {
+			return err
+		}
+		if !whole {
+			if o.parts == nil {
+				o.parts = map[string][]string{}
+			}
+			o.parts[p] = parts
+		}
+	}
+	return nil
 }
 
 // holds says at a glance that list keeps all that other does: a list that
@@ -201,7 +244,11 @@ func otherLists(root string) (out []otherList, unread []string) {
 			continue
 		}
 		if len(l) > 0 {
-			out = append(out, otherList{where, l})
+			o := otherList{where: where, patterns: l, state: st}
+			if err := o.split(root); err != nil {
+				unread = append(unread, fmt.Sprintf("the files of the %s can't be looked through: %v", where, err))
+			}
+			out = append(out, o)
 		}
 	}
 	return out, unread

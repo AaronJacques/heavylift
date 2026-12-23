@@ -29,6 +29,7 @@ type ExcludeRule struct {
 	File     string // the takt.yml, for messages
 	Prefix   string // where the repository sits under File's folder, "" for its own
 	Patterns []string
+	Meant    map[string]string // what a pattern is a part of, for those that aren't in the file like that
 }
 
 // Excludes are the rules for one repository: its own takt.yml's, and those
@@ -224,8 +225,9 @@ func (e Excludes) Match(paths []string) (out map[string]bool, used map[string]bo
 
 // Uncovered is a file that a list keeps on this machine and another lets go.
 type Uncovered struct {
-	Path, Pattern string
+	Path, Pattern string // Pattern as it is in the file
 	Rule          ExcludeRule
+	Part          bool // only a part of Pattern names it (ExcludeRule.Meant)
 	Back          bool // the other list says so: it takes Pattern back
 }
 
@@ -268,7 +270,13 @@ func (e Excludes) Uncovered(others Excludes, paths []string) ([]Uncovered, error
 	left := slices.Sorted(maps.Keys(named))
 	found := map[string]Uncovered{}
 	err = others.eachRule(left, func(r ExcludeRule, n *nameSet) error {
-		back := func(p string) bool { return e.TakesBack(r.Prefix, p) }
+		whole := func(p string) string {
+			if w, ok := r.Meant[p]; ok {
+				return w
+			}
+			return p
+		}
+		back := func(p string) bool { return e.TakesBack(r.Prefix, whole(p)) }
 		// look takes in the files that patterns name, by those of them that by has.
 		look := func(patterns []string, by func(p string) bool, back bool) error {
 			hit, err := n.match(patterns)
@@ -285,7 +293,7 @@ func (e Excludes) Uncovered(others Excludes, paths []string) ([]Uncovered, error
 				}
 				for _, f := range left {
 					if was, ok := found[f]; one[f] && hit[f] && (!ok || was.Back && !back) {
-						found[f] = Uncovered{Path: f, Pattern: p, Rule: r, Back: back}
+						found[f] = Uncovered{Path: f, Pattern: whole(p), Rule: r, Part: whole(p) != p, Back: back}
 					}
 				}
 			}
