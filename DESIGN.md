@@ -88,4 +88,5 @@ an agent by its ancestor process and start time.
 | `internal/power` | Wake-on-LAN and sleep |
 | `internal/protect` | Protected agent sessions (`takt protect`, `takt agent`) |
 | `internal/mcp` | The MCP server |
+| `internal/simfleet` | A simulated fleet on one computer, for tests and `script/simfleet`; in no shipped build |
 | `internal/install` | `takt setup`, services, the agent skill |

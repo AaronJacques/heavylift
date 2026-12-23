@@ -114,6 +114,22 @@ func TestFleet(t *testing.T) {
 		pc := WinPC()
 		must(t, f.Set("win-pc", func(m *Machine) { *m = pc }))
 	})
+	t.Run("Commands", func(t *testing.T) {
+		for _, c := range []struct{ args, err string }{
+			{"set win-pc temp=70", ""}, {"set win-pc temp=hot", "want a name and a number"},
+			{"cut laptop", ""}, {"hole laptop", ""}, {"restore laptop", ""}, {"wakes", ""}, {"log win-pc", ""},
+			{"wake win-pc", "win-pc is on"}, {"boot win-pc", "win-pc is on"}, {"cut nope", "no machine named"},
+			{"cut win-pc laptop", "takes one machine"}, {"explode win-pc", "no command"}, {"sleep", "script/simfleet help"},
+		} {
+			if _, err := f.do(strings.Fields(c.args)); c.err == "" && err != nil || c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) {
+				t.Errorf("%s: %v, want %q", c.args, err, c.err)
+			}
+		}
+		if m, err := readMachine(f.nodes["win-pc"].dir); err != nil || m.Probe.GPUs[0].TempC != 70 {
+			t.Errorf("set changed nothing: %v", err)
+		}
+		must(t, f.WaitOnline(context.Background(), "laptop"))
+	})
 	t.Run("WorkerCutKeepsOneRun", func(t *testing.T) {
 		r := submit(t, f, "laptop", "workercut", 25)
 		beating(t, f, "workercut")

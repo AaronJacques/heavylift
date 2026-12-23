@@ -160,8 +160,12 @@ func removeFleet(dir string) error {
 		return fmt.Errorf("%s isn't empty, and no simulated fleet made it", dir)
 	}
 	for _, bin := range fleetBins(dir) {
-		if pids, err := machineProcs(bin); err != nil || len(pids) > 0 {
-			return fmt.Errorf("the fleet in %s still runs (processes %v): end it first %w", dir, pids, errors.Join(err))
+		pids, err := machineProcs(bin)
+		if err != nil {
+			return err
+		}
+		if len(pids) > 0 {
+			return fmt.Errorf("the fleet in %s still runs (processes %v): end it first", dir, pids)
 		}
 	}
 	return os.RemoveAll(dir)
@@ -231,7 +235,7 @@ func environ(dir string) []string {
 		"DOCKER_HOST=unix:///nonexistent/docker.sock", // nor its Docker, which a runner tidies
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 	}
-	if filepath.Base(dir) == "c" {
+	if filepath.Base(filepath.Dir(dir)) != "m" { // the coordinator's computer
 		return append(env, "TAKT_STATE_DIR="+filepath.Join(dir, "state"), "TAKT_CACHE_DIR="+filepath.Join(dir, "cache"))
 	}
 	return append(env, "TAKT_WORKER_BIN="+filepath.Join(bin, "takt"), "TAKT_LINUX_NATIVE=1")
@@ -414,6 +418,14 @@ func (f *Fleet) node(machine string) (*node, error) {
 	return nil, fmt.Errorf("no machine named %q in this fleet (%s)", machine, strings.Join(f.order, ", "))
 }
 
+// machine is node for what the coordinator's computer can't do.
+func (f *Fleet) machine(name string) (*node, error) {
+	if name == "" {
+		return nil, errors.New("name a machine: the coordinator's own computer never sleeps or changes")
+	}
+	return f.node(name)
+}
+
 // status is takt status --json, as the coordinator's computer has it.
 func (f *Fleet) status() (st model.StatusSummary, err error) {
 	out, err := f.takt("", "status", "--json")
@@ -501,12 +513,20 @@ func (f *Fleet) Boot(machine string) error {
 		defer r.Close()
 		for events := bufio.NewScanner(r); events.Scan(); {
 			if err := f.doze(machine); err != nil {
-				fmt.Fprintf(os.Stderr, "simfleet: %s: %v\n", machine, err)
+				f.note("%s didn't fall asleep: %v", machine, err)
 			}
 		}
 	}()
 	n.proxy.Set(Up)
 	return nil
+}
+
+// note adds a line to the fleet's own log, for what no caller hears of.
+func (f *Fleet) note(format string, args ...any) {
+	if log, err := os.OpenFile(filepath.Join(f.cfg.Dir, "log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		defer log.Close()
+		fmt.Fprintf(log, time.Now().Format("15:04:05 ")+format+"\n", args...)
+	}
 }
 
 func computer(machine string) string {
@@ -542,9 +562,9 @@ func (f *Fleet) PowerOff(machine string) error {
 // Sleep has the coordinator put a machine to sleep, and returns once it
 // sleeps. One the coordinator can't sleep, as a laptop, just falls asleep.
 func (f *Fleet) Sleep(machine string) error {
-	n, err := f.node(machine)
-	if err != nil || machine == "" {
-		return errors.Join(err, errors.New("name a machine to put to sleep"))
+	n, err := f.machine(machine)
+	if err != nil {
+		return err
 	}
 	m, err := readMachine(n.dir)
 	if err != nil {
@@ -614,7 +634,9 @@ func (f *Fleet) woken(mac string) {
 			continue
 		}
 		if m, err := readMachine(n.dir); err == nil && !m.IgnoresWake {
-			_ = f.Wake(name)
+			if err := f.Wake(name); err != nil {
+				f.note("%s didn't wake: %v", name, err)
+			}
 		}
 	}
 }
@@ -622,9 +644,9 @@ func (f *Fleet) woken(mac string) {
 // Net changes what a machine's network does. A sleeping machine and one
 // without power have none.
 func (f *Fleet) Net(machine string, mode NetMode) error {
-	n, err := f.node(machine)
-	if err != nil || machine == "" {
-		return errors.Join(err, errors.New("name a machine whose network to change"))
+	n, err := f.machine(machine)
+	if err != nil {
+		return err
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -637,9 +659,9 @@ func (f *Fleet) Net(machine string, mode NetMode) error {
 
 // Set changes a machine; the coordinator sees it at its next probe.
 func (f *Fleet) Set(machine string, change func(*Machine)) error {
-	n, err := f.node(machine)
-	if err != nil || machine == "" {
-		return errors.Join(err, errors.New("name a machine to change"))
+	n, err := f.machine(machine)
+	if err != nil {
+		return err
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()

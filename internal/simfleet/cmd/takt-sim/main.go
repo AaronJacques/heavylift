@@ -32,5 +32,5 @@ func run(args []string) error {
 	if len(args) == 2 && args[0] == "guard" {
 		return simfleet.Guard(args[1], os.Stdin)
 	}
-	return fmt.Errorf("run it with script/simfleet")
+	return simfleet.Command(ctx, args, os.Stdout)
 }

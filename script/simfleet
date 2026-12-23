@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# A simulated fleet on this computer, to try Takt's scheduling, dashboard and
+# panels without other machines (internal/simfleet). script/simfleet help
+# lists what it does.
+set -euo pipefail
+bin="$(cd "$(dirname "$0")/.." && pwd)/bin/simfleet"
+
+if [ "${1:-}" = up ]; then
+  # Built aside and moved in place: a fleet may be running the old ones.
+  mkdir -p "$bin"
+  new=$(mktemp -d "$bin/new.XXXXXX")
+  trap 'rm -rf "$new"' EXIT
+  (cd "$bin/../.." && go build -tags taktsim -o "$new/" ./cmd/takt ./internal/simfleet/cmd/takt-sim)
+  mv -f "$new/takt" "$new/takt-sim" "$bin/"
+  rmdir "$new"
+  trap - EXIT
+elif [ ! -x "$bin/takt-sim" ]; then
+  echo "simfleet: start a fleet first: script/simfleet up" >&2
+  exit 1
+fi
+exec "$bin/takt-sim" "$@"
