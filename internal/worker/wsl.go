@@ -483,6 +483,12 @@ func wslExecArgs(user string, argv ...string) []string {
 	return append([]string{"--distribution", LinuxVMName, "--user", user, "--cd", "/", "--exec"}, argv...)
 }
 
+// wslDataArgs is wsl.exe's command line for a call about the distro's data
+// folders (vmdata.go).
+func wslDataArgs(args ...string) []string {
+	return wslExecArgs(wslUser, append([]string{"/usr/local/bin/takt", "worker", "data"}, args...)...)
+}
+
 // wslImportArgs imports Takt's distro from a root filesystem into dir, as
 // WSL 2 whatever WSL's default version is.
 func wslImportArgs(dir, rootfs string) []string {

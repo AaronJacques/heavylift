@@ -398,7 +398,82 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	if req.CanaryVersion != "" {
 		bin += "-canary" // never replaces the distro's live takt
 	}
-	return runWSLJob(ctx, bin, vr, out)
+	handOverPins(ctx, false)
+	res := runWSLJob(ctx, bin, vr, out)
+	if len(req.Data) > 0 && res.InfraError != "" {
+		_ = refreshVMSets(ctx) // its data may be what was wrong
+	}
+	return res
+}
+
+func init() { vmDataRun = wslData }
+
+// wslDataReady is when the distro was last known to be set up for data: a
+// folder comes in many packs, and looking each time takes seconds.
+var wslDataReady struct {
+	sync.Mutex
+	at time.Time
+}
+
+// wslData is vmDataRun for Takt's distro. Like a job, a call keeps it up.
+func wslData(ctx context.Context, start bool, args []string, in io.Reader, out io.Writer) error {
+	if !linuxVMOn() {
+		return errors.New("the Linux VM for containers is off on this machine")
+	}
+	defer wslInUse("data")()
+	if start {
+		if err := readyWSLForData(ctx); err != nil {
+			return err
+		}
+	} else if !fileExists(wslExe()) || !wslDistroRunning(ctx) {
+		return errVMNotRunning
+	}
+	cmd := wslCmd(ctx, wslDataArgs(args...)...)
+	cmd.Stdin, cmd.Stdout = in, out
+	said := &tailBuffer{max: 4096}
+	cmd.Stderr = said
+	// A call may answer without reading all of a pack, whose rest may be slow
+	// to come.
+	cmd.WaitDelay = 5 * time.Second
+	err := cmd.Run()
+	if err != nil {
+		wslDataReady.Lock()
+		wslDataReady.at = time.Time{}
+		wslDataReady.Unlock()
+		if s := strings.TrimSpace(lastLines(decodeWSLOutput(said.buf), 3)); s != "" {
+			err = fmt.Errorf("%w: %s", err, s)
+		}
+	}
+	return err
+}
+
+func readyWSLForData(ctx context.Context) error {
+	wslDataReady.Lock()
+	defer wslDataReady.Unlock()
+	if time.Since(wslDataReady.at) < LinuxVMIdle/3 { // the distro stops only after LinuxVMIdle
+		return nil
+	}
+	if err := ensureWSLDistro(ctx, os.Stderr, false); err != nil {
+		return err
+	}
+	wslDataReady.at = time.Now()
+	return nil
+}
+
+// wslUses tells the marks of one process's uses of the distro apart.
+var wslUses atomic.Int64
+
+// wslInUse keeps the idle check from stopping the distro until the use ends.
+func wslInUse(what string) (end func()) {
+	jobs := filepath.Join(linuxVMStateDir(), "jobs")
+	_ = os.MkdirAll(jobs, 0o755)
+	mark := filepath.Join(jobs, fmt.Sprintf("%s-%d-%d", what, os.Getpid(), wslUses.Add(1)))
+	_ = os.WriteFile(mark, []byte(strconv.Itoa(os.Getpid())), 0o644)
+	touchLinuxVMActive()
+	return func() {
+		_ = os.Remove(mark)
+		touchLinuxVMActive()
+	}
 }
 
 // runWSLJob hands vr to the takt at bin in the distro, which runs, and is
@@ -563,6 +638,7 @@ func importWSLDistro(ctx context.Context, out io.Writer) error {
 	if code != 0 {
 		return fmt.Errorf("wsl --import: %s", lastLines(o, 3))
 	}
+	forgetVMSets()
 	return nil
 }
 
@@ -659,7 +735,11 @@ var wslTidy = func(ctx context.Context) (string, error) {
 		_ = os.Remove(mark)
 		touchLinuxVMActive()
 	}()
+	handOverPins(ctx, false)
 	out, err := wslCmd(ctx, wslExecArgs(wslUser, "/usr/local/bin/takt", "worker", "tidy-disk", "--vm")...).Output()
+	if len(vmHoldings()) > 0 {
+		_ = refreshVMSets(ctx)
+	}
 	return decodeWSLOutput(out), err
 }
 

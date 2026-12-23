@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -42,6 +43,8 @@ func RunCLI(args []string) int {
 		return runVMContainer()
 	case "vm-gpu": // inside a Windows machine's WSL distro
 		return runVMGPU()
+	case "data": // inside a Windows machine's WSL distro (vmdata.go)
+		return runDataCLI(context.Background(), args[1:], os.Stdin, os.Stdout)
 	case "here-shell": // a --here job, as its person, under sudo (here_unix.go)
 		return runHereShell(args[1:])
 	case "tidy-disk": // inside a Mac's Linux VM or a Windows machine's WSL distro

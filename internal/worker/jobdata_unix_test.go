@@ -93,3 +93,40 @@ func TestMacsLinuxVMMountsTheMacsData(t *testing.T) {
 		t.Errorf("mounts %+v", got)
 	}
 }
+
+// The takt in the distro takes the job's data there, before it tidies, and
+// has it mounted.
+func TestJobInTheDistroUsesItsData(t *testing.T) {
+	req, root := dataJob(t)
+	oldDisk, oldRun, oldTidy := vmDockerDisk, runInContainerFn, vmTidyNow
+	t.Cleanup(func() { vmDockerDisk, runInContainerFn, vmTidyNow = oldDisk, oldRun, oldTidy; ownedVM = false })
+	busy := func() bool { return dataStore(root).Busy(req.Data[0].ID) && dataStore(root).Busy(req.Data[1].ID) }
+	tidied, ran := false, false
+	vmDockerDisk = func(context.Context) (uint64, uint64, bool) {
+		if tidied {
+			return 50 << 30, 100 << 30, true
+		}
+		return 5 << 30, 100 << 30, true
+	}
+	vmTidyNow = func(context.Context, io.Writer) { tidied = busy() }
+	runInContainerFn = func(_ context.Context, got ExecRequest, repoRoot string, _ io.Writer) ExecResult {
+		ran = busy() && len(got.dataTrees) == 2 && got.dataTrees[0].Path == "data/images"
+		if ran {
+			raw, err := os.ReadFile(filepath.Join(got.dataTrees[0].Tree, "a.jpg"))
+			ran = err == nil && string(raw) == "one" && strings.HasPrefix(got.WorkDir, repoRoot)
+		}
+		return ExecResult{}
+	}
+	mirror := req.RemoteGitURL
+	res := runVMJob(context.Background(), vmJobRequest{WSL: true, Request: req, Mirror: mirror}, io.Discard)
+	if res.InfraError != "" || !tidied || !ran {
+		t.Errorf("tidied with its data held: %v, ran with it: %v, %+v", tidied, ran, res)
+	}
+	if busy() {
+		t.Error("still held after the job")
+	}
+	req.Data = []model.DataSet{{Path: "data", ID: strings.Repeat("0", 64)}}
+	if res := runVMJob(context.Background(), vmJobRequest{WSL: true, Request: req, Mirror: mirror}, io.Discard); !strings.Contains(res.InfraError, "data isn't on ") {
+		t.Errorf("without it: %+v", res)
+	}
+}

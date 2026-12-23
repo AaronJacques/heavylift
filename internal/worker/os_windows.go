@@ -74,6 +74,9 @@ func probeFeatures() []string {
 	if gitship.FindGit() {
 		feats = append(feats, "git") // jobs are checked out with it (nativeWindowsRefusal)
 	}
+	if os.Getenv(ephemeralEnv) == "" {
+		feats = append(feats, model.DataFeature)
+	}
 	if windowsVMReady() {
 		// and Windows jobs in fresh VMs here, from a project's own image when
 		// its takt.yml declares one (this build's way of building it)

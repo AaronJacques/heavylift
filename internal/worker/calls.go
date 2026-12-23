@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -131,25 +132,37 @@ func Calls(name string) map[string]link.Command {
 		//
 		// data-missing <side> [folder [extra-bytes]]: what of the manifest
 		// on stdin isn't here, a line each: hash, bytes that came already.
-		"data-missing": func(_ context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+		"data-missing": func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
 			defer holdAwakeWhile()()
-			return nil, dataMissing(args, in, out)
+			if inVM(args) {
+				return nil, vmDataMissing(ctx, args, in, out)
+			}
+			return nil, dataMissing(args, math.MaxUint64, in, out)
 		},
 		// data-put <side>: store the files in the pack on stdin, or answer
 		// that too many are on their way.
-		"data-put": func(_ context.Context, args []string, in io.Reader, _ io.Writer) (any, error) {
+		"data-put": func(ctx context.Context, args []string, in io.Reader, _ io.Writer) (any, error) {
 			defer holdAwakeWhile()()
+			if inVM(args) && len(args) == 1 {
+				return vmDataPut(ctx, in)
+			}
 			return dataPut(args, in)
 		},
 		// data-commit <side> [folder]: the manifest on stdin is here whole
 		// now; if not, what is missing, as data-missing says it.
-		"data-commit": func(_ context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+		"data-commit": func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
 			defer holdAwakeWhile()()
+			if inVM(args) {
+				return vmDataCommit(ctx, args, in, out)
+			}
 			return dataCommit(args, in, out)
 		},
 		// data-verify <side>: read every file of the manifest on stdin.
 		"data-verify": func(ctx context.Context, args []string, in io.Reader, _ io.Writer) (any, error) {
 			defer holdAwakeWhile()()
+			if inVM(args) && len(args) == 1 {
+				return vmDataVerify(ctx, in)
+			}
 			return dataVerify(ctx, args, in)
 		},
 		"fetch-canary": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {

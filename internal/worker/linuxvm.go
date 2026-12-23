@@ -668,6 +668,14 @@ func runVMContainer() int {
 // host named its mirror, and copies its artifacts back after.
 func runVMJob(ctx context.Context, vr vmJobRequest, out io.Writer) ExecResult {
 	ownedVM = true
+	var data jobData
+	if vr.Mirror != "" { // a Mac has its job's data itself, and shares it
+		var err error
+		if data, err = holdData(vr.Request); err != nil {
+			return ExecResult{ExitCode: 1, InfraError: err.Error()}
+		}
+		defer data.release()
+	}
 	if why := vmJobDiskRefusal(ctx, out); why != "" {
 		return ExecResult{ExitCode: 1, InfraError: why}
 	}
@@ -691,6 +699,9 @@ func runVMJob(ctx context.Context, vr vmJobRequest, out io.Writer) ExecResult {
 		defer os.RemoveAll(root) // the VM's disk keeps no checkouts; artifacts go back first
 		repoRoot, req.objectsDir, req.withObjects = checkout, objects[0], objects[1:]
 		req.WorkDir = jobWorkDir(checkout, req.WorkSubdir)
+		if req.dataTrees, err = data.trees(out); err != nil {
+			return ExecResult{ExitCode: 1, InfraError: err.Error()}
+		}
 	}
 	res := runInContainerFn(ctx, req, repoRoot, out)
 	if vr.ArtifactsTo != "" && len(req.Artifacts) > 0 {

@@ -30,6 +30,11 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 	// Windows' own idle timer may sleep the machine (Modern Standby, which
 	// Takt can't start itself): never while it works.
 	defer keepSystemAwake()()
+	data, err := holdData(req)
+	if err != nil {
+		return ExecResult{ExitCode: 1, InfraError: err.Error()}
+	}
+	defer data.release()
 	if why := tidyBeforeJob(out); why != "" { // a checkout needs room
 		return ExecResult{ExitCode: 1, InfraError: why}
 	}
@@ -37,6 +42,11 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 	if err != nil {
 		return ExecResult{ExitCode: 1, InfraError: "git checkout: " + err.Error()}
 	}
+	removeData, bad := data.copyTo(ctx, repoRoot, out)
+	if bad != nil {
+		return *bad
+	}
+	defer removeData()
 	req.sandboxObjects = objects
 	req.Env = append(req.Env, withEnv(req, root, hostJoin)...)
 	dir := repoRoot

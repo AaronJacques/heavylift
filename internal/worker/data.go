@@ -2,6 +2,7 @@ package worker
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,10 +32,10 @@ var dataDisk = func() (free, size uint64, ok bool) {
 	return free, size, ok
 }
 
-// dataArgs checks the arguments the data calls share: the side of the
+// dataLabel checks the arguments the data calls share: the side of the
 // machine, then at most more others, the first of them the folder's path,
 // which names it for people.
-func dataArgs(args []string, more int) (label string, err error) {
+func dataLabel(args []string, more int) (label string, err error) {
 	if len(args) == 0 || len(args) > 1+more || args[0] != model.DataOnHost && args[0] != model.DataInVM {
 		return "", errArgs
 	}
@@ -43,18 +44,20 @@ func dataArgs(args []string, more int) (label string, err error) {
 			return "", errArgs
 		}
 	}
-	if args[0] == model.DataInVM {
-		return "", errors.New("this worker keeps no data folders in a VM")
-	}
 	return label, nil
 }
+
+// inVM says whether a data call is for the VM's side of this machine
+// (vmdata.go).
+func inVM(args []string) bool { return len(args) > 0 && args[0] == model.DataInVM }
 
 // dataMissing writes a line for each file of the manifest in that isn't
 // here: its hash, and how much of it came already. It refuses a data folder
 // the disk has no room for before any of it is sent; the third argument is
-// how much the job needs on top, for a copy of its own.
-func dataMissing(args []string, in io.Reader, out io.Writer) error {
-	label, err := dataArgs(args, 2)
+// how much the job needs on top, for a copy of its own. room is what may be
+// written at most, whatever this disk says.
+func dataMissing(args []string, room uint64, in io.Reader, out io.Writer) error {
+	label, err := dataLabel(args, 2)
 	if err != nil {
 		return err
 	}
@@ -76,6 +79,9 @@ func dataMissing(args []string, in io.Reader, out io.Writer) error {
 	need := extra
 	for _, w := range want {
 		need += uint64(w.Size - w.Have)
+	}
+	if need > room {
+		return fmt.Errorf("%s needs %s more, and %s has room for %s: Takt leaves %d%% of its disk free", cmp.Or(label, "the data folder"), fmtBytes(need), tidyMachineName(), fmtBytes(room), minFreePercent)
 	}
 	if err := makeDataRoom(store, m, label, need, time.Now()); err != nil {
 		return err
@@ -147,10 +153,7 @@ func makeDataRoom(store *dataset.Store, m dataset.Manifest, label string, need u
 			return fmt.Errorf("couldn't make room for more: %w", failed)
 		}
 	}
-	if label == "" {
-		label = "the data folder"
-	}
-	return fmt.Errorf("%s has %s free; %s needs %s more and Takt leaves %d%% free", tidyMachineName(), fmtBytes(free), label, fmtBytes(need), minFreePercent)
+	return fmt.Errorf("%s has %s free; %s needs %s more and Takt leaves %d%% free", tidyMachineName(), fmtBytes(free), cmp.Or(label, "the data folder"), fmtBytes(need), minFreePercent)
 }
 
 // dataPuts are the packs being read: a disk that hangs stops reading them,
@@ -160,20 +163,31 @@ var dataPuts = make(chan bool, link.MaxStalled)
 // dataPut stores the files of the pack in. With as many as it reads at once
 // on their way, it turns the pack away unread.
 func dataPut(args []string, in io.Reader) (dataset.PutResult, error) {
-	if _, err := dataArgs(args, 0); err != nil {
+	if _, err := dataLabel(args, 0); err != nil {
 		return dataset.PutResult{}, err
 	}
+	leave, err := enterDataPut()
+	if leave == nil {
+		return dataset.PutResult{Full: err == nil}, err
+	}
+	defer leave()
+	return dataStore(cacheRoot()).Put(in)
+}
+
+// enterDataPut takes a place for a pack. leave is nil without one, or
+// without room on the disk, which err then says.
+func enterDataPut() (leave func(), err error) {
 	select {
 	case dataPuts <- true:
-		defer func() { <-dataPuts }()
 	default:
-		return dataset.PutResult{Full: true}, nil
+		return nil, nil
 	}
 	// Others fill the disk too since dataMissing looked.
 	if free, size, ok := dataDisk(); ok && free < size/100*minFreePercent+uint64(dataset.MaxPackBytes) {
-		return dataset.PutResult{}, fmt.Errorf("%s has only %s free and Takt leaves %d%% free: no room for more of the data folder", tidyMachineName(), fmtBytes(free), minFreePercent)
+		<-dataPuts
+		return nil, fmt.Errorf("%s has only %s free and Takt leaves %d%% free: no room for more of the data folder", tidyMachineName(), fmtBytes(free), minFreePercent)
 	}
-	return dataStore(cacheRoot()).Put(in)
+	return func() { <-dataPuts }, nil
 }
 
 // DataCommitted answers data-commit: the set the machine has now, or how
@@ -184,7 +198,7 @@ type DataCommitted struct {
 }
 
 func dataCommit(args []string, in io.Reader, out io.Writer) (DataCommitted, error) {
-	label, err := dataArgs(args, 1)
+	label, err := dataLabel(args, 1)
 	if err != nil {
 		return DataCommitted{}, err
 	}
@@ -200,7 +214,7 @@ func dataCommit(args []string, in io.Reader, out io.Writer) (DataCommitted, erro
 		return DataCommitted{Missing: len(want)}, writeWanted(out, want)
 	}
 	id := m.ID()
-	for _, h := range DataHoldings() {
+	for _, h := range dataHoldings() {
 		if h.ID == id {
 			return DataCommitted{Holding: &h}, nil
 		}
@@ -209,7 +223,7 @@ func dataCommit(args []string, in io.Reader, out io.Writer) (DataCommitted, erro
 }
 
 func dataVerify(ctx context.Context, args []string, in io.Reader) (dataset.VerifyResult, error) {
-	if _, err := dataArgs(args, 0); err != nil {
+	if _, err := dataLabel(args, 0); err != nil {
 		return dataset.VerifyResult{}, err
 	}
 	m, err := dataset.ParseManifest(in)
@@ -219,8 +233,11 @@ func dataVerify(ctx context.Context, args []string, in io.Reader) (dataset.Verif
 	return dataStore(cacheRoot()).Verify(ctx, m)
 }
 
-// DataHoldings are the data sets this machine has whole, for the probe.
-func DataHoldings() []model.DataHolding {
+// DataHoldings are the data sets this machine has whole, on either side, for
+// the probe.
+func DataHoldings() []model.DataHolding { return append(dataHoldings(), vmHoldings()...) }
+
+func dataHoldings() []model.DataHolding {
 	var out []model.DataHolding
 	for _, s := range dataStore(cacheRoot()).Sets() {
 		if s.Files == 0 {
@@ -235,18 +252,27 @@ func DataHoldings() []model.DataHolding {
 // <side>/<id>, whatever the disk policy says. nil comes from a coordinator
 // that names none because it is older: what was said before stands.
 func pinData(owner string, data []string) {
-	root := cacheRoot()
-	if _, err := os.Stat(filepath.Join(root, "data")); data == nil || err != nil {
+	if data == nil {
 		return
 	}
-	var ids []string
-	for _, d := range data {
-		if id, ok := strings.CutPrefix(d, model.DataOnHost+"/"); ok && dataset.ValidID(id) {
-			ids = append(ids, id)
+	on := func(side string) (ids []string) {
+		for _, d := range data {
+			if id, ok := strings.CutPrefix(d, side+"/"); ok && dataset.ValidID(id) {
+				ids = append(ids, id)
+			}
 		}
+		slices.Sort(ids)
+		return slices.Compact(ids)
 	}
-	slices.Sort(ids)
-	if err := dataStore(root).SetPins(owner, slices.Compact(ids)); err != nil {
+	root := cacheRoot()
+	var err error
+	if _, none := os.Stat(filepath.Join(root, "data")); none == nil {
+		err = dataStore(root).SetPins(owner, on(model.DataOnHost))
+	}
+	if vmDataRun != nil {
+		err = errors.Join(err, pinVMData(owner, on(model.DataInVM)))
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "takt: could not note which data folders jobs need: %v\n", err)
 	}
 }
