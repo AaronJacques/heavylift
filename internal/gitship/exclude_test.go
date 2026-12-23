@@ -237,6 +237,61 @@ func TestExcludedContentUnderAnotherNameStopsTheSnapshot(t *testing.T) {
 	}
 }
 
+// A copy of an older version is one too, however many commits ago it was,
+// also in a merge that made it, and after the file moved.
+func TestAnExcludedFilesPastUnderAnotherNameStopsTheSnapshot(t *testing.T) {
+	ex := Excludes{{File: "takt.yml", Patterns: []string{"/prod.json", "*.pem"}}}
+	stops := func(dir, file string) {
+		t.Helper()
+		if _, err := TakeSnapshot(dir, ex); err == nil || !strings.Contains(err.Error(), file) {
+			t.Errorf("%s went along: %v", file, err)
+		}
+	}
+	dir, git, put := excludeRepo(t, map[string]string{"prod.json": "secret one", "a.txt": "a", "keys/a.pem": "{}\n"})
+	put("prod.json.bak", "secret one")
+	put("prod.json", "secret two")
+	stops(dir, "prod.json.bak")
+	git("add", "-A")
+	git("commit", "-qm", "two")
+	stops(dir, "prod.json.bak")
+	put("prod.json", "secret three")
+	git("commit", "-qam", "three")
+	stops(dir, "prod.json.bak")
+	git("rm", "-q", "prod.json.bak")
+	// {} was a stand-in, not a secret.
+	put("keys/a.pem", "secret key")
+	put("empty.json", "{}\n")
+	git("add", "-A")
+	git("commit", "-qm", "four")
+	if _, err := TakeSnapshot(dir, ex); err != nil {
+		t.Error(err)
+	}
+	// It moved, and commits came after.
+	git("mv", "prod.json", "live.json")
+	git("commit", "-qm", "five")
+	put("a.txt", "b")
+	git("commit", "-qam", "six")
+	stops(dir, "live.json")
+
+	// What a merge made of two sides, and nobody else ever had.
+	dir, git, put = excludeRepo(t, map[string]string{"prod.json": "secret\n"})
+	main := git("symbolic-ref", "--short", "HEAD")
+	git("checkout", "-qb", "side")
+	put("prod.json", "secret side\n")
+	git("commit", "-qam", "side")
+	git("checkout", "-q", main)
+	put("prod.json", "secret main\n")
+	git("commit", "-qam", "main")
+	git("merge", "-q", "-s", "ours", "--no-commit", "side")
+	put("prod.json", "secret merged\n")
+	git("commit", "-qam", "merge")
+	put("prod.json", "secret after\n")
+	put("old.json", "secret merged\n")
+	git("add", "-A")
+	git("commit", "-qm", "after")
+	stops(dir, "old.json")
+}
+
 func TestASecondSnapshotUnderExcludeSendsWhatChanged(t *testing.T) {
 	t.Setenv("GIT_CONFIG_PARAMETERS", "'gc.auto=0' 'maintenance.auto=false'") // nothing left running in the store
 	big := noise(2 << 20)

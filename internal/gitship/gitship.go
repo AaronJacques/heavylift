@@ -467,9 +467,14 @@ func inputGitEnv(dir string, env []string, in io.Reader, args ...string) error {
 }
 
 func outputGitEnv(dir string, env []string, args ...string) (string, error) {
+	return pipeGitEnv(dir, env, nil, args...)
+}
+
+func pipeGitEnv(dir string, env []string, in io.Reader, args ...string) (string, error) {
 	FindGit()
 	cmd := gitCmd(append(ownRepoArgs(dir), args...)...)
 	cmd.Env = env
+	cmd.Stdin = in
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -495,6 +495,13 @@ func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapsh
 			content[en.blob] = en.path
 		}
 	}
+	// And as any commit before it had them.
+	past := map[string]string{}
+	if len(head) > 0 {
+		if past, err = e.pastContent(repoRoot, hit, entries); err != nil {
+			return Snapshot{}, err
+		}
+	}
 	// The same content under a name the list doesn't have (a copy, or a
 	// file renamed since the last commit) would travel all the same.
 	var in bytes.Buffer
@@ -504,6 +511,8 @@ func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapsh
 			in.WriteString(en.path + "\x00")
 		} else if p, ok := content[en.blob]; ok {
 			return Snapshot{}, fmt.Errorf("%s has the content of %s, which exclude keeps on this machine: exclude it too, give it other content, or name %s more narrowly", en.path, p, p)
+		} else if p, ok := past[en.blob]; ok {
+			return Snapshot{}, fmt.Errorf("%s has the content that %s had in an earlier commit, and exclude keeps that file on this machine: exclude %s too, or give it other content", en.path, p, en.path)
 		}
 	}
 	if len(s.Left) == 0 {
@@ -523,6 +532,86 @@ func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapsh
 		}
 	}
 	return s, nil
+}
+
+// pastContent is what the files e names held in earlier commits and a file
+// that travels holds now: that one's blob, and the name it was under. It
+// looks where the files in hit are, and where the list says one is; the
+// whole history, for one deleted elsewhere, would take seconds.
+func (e Excludes) pastContent(repoRoot string, hit map[string]bool, entries []indexEntry) (map[string]string, error) {
+	only := map[string]bool{}
+	for p := range hit {
+		only[p] = true
+	}
+	for _, r := range e {
+		for _, p := range r.Patterns {
+			p = strings.Trim(p, "/")
+			if r.Prefix != "" {
+				var ok bool
+				if p, ok = strings.CutPrefix(p, r.Prefix+"/"); !ok {
+					continue
+				}
+			}
+			if p != "" && !strings.HasPrefix(p, "!") {
+				only[p] = true
+			}
+		}
+	}
+	if len(only) == 0 {
+		return nil, nil
+	}
+	// Git compares each path of a commit with each of these: beyond some,
+	// their folders do.
+	for len(only) > 64 {
+		up := map[string]bool{}
+		for p := range only {
+			up[path.Dir(p)] = true
+		}
+		if only = up; only["."] {
+			only = map[string]bool{".": true}
+		}
+	}
+	goes := map[string]bool{}
+	for _, en := range entries {
+		if !hit[en.path] && !emptyBlobs[en.blob] {
+			goes[en.blob] = true
+		}
+	}
+	was := map[string][]string{} // the names a blob that goes was under
+	var paths []string
+	err := history(repoRoot, []string{"HEAD"}, slices.Sorted(maps.Keys(only)), func(p, blob string) {
+		if goes[blob] && !slices.Contains(was[blob], p) {
+			was[blob] = append(was[blob], p)
+			paths = append(paths, p)
+		}
+	})
+	if err != nil || len(paths) == 0 {
+		return nil, err
+	}
+	kept, err := e.names(paths)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for blob, names := range was {
+		for _, p := range names {
+			if kept[p] {
+				out[blob] = p
+			}
+		}
+	}
+	// {} and the like are stand-ins, and no secret.
+	blobs := slices.Sorted(maps.Keys(out))
+	data, err := readBlobs(repoRoot, blobs)
+	if err != nil {
+		return nil, err
+	}
+	for i, b := range blobs {
+		if slices.Contains([]string{"", "{}", "[]", "null"}, string(bytes.TrimSpace(data[i]))) {
+			delete(out, b)
+		}
+	}
+	return out, nil
 }
 
 func splitZ(s string) []string {
