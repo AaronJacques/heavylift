@@ -308,7 +308,7 @@ func storeOfItsOwn(t *testing.T, cl *Client, c *Coordinator) {
 // Asking for a store that only a list would have, or sending it something
 // that is no snapshot, doesn't shut the project's own snapshots out.
 func TestOnlyASnapshotUnderExcludeShutsOutTheOthers(t *testing.T) {
-	_, cfg := remoteFleet(t)
+	c, cfg := remoteFleet(t)
 	cl := NewRemoteClient(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -343,6 +343,19 @@ func TestOnlyASnapshotUnderExcludeShutsOutTheOthers(t *testing.T) {
 	}
 	if err := cl.PushSnapshot(ctx, app, id, "refs/takt/snap-2", sha); err == nil || !strings.Contains(err.Error(), "exclude") {
 		t.Errorf("after one under a list: %v", err)
+	}
+	// So does one that the coordinator has already, sent as a ref alone.
+	if err := os.Remove(filepath.Join(c.stateDir, "repos", id+".exclude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.PushSnapshot(ctx, app, id, "refs/takt/snap-3", sha); err != nil {
+		t.Errorf("with the mark deleted: %v", err)
+	}
+	if err := cl.PushSnapshot(ctx, app, under, "refs/takt/snap-4", sha); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.PushSnapshot(ctx, app, id, "refs/takt/snap-5", sha); err == nil || !strings.Contains(err.Error(), "exclude") {
+		t.Errorf("after the same one under a list again: %v", err)
 	}
 }
 
