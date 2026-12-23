@@ -1125,6 +1125,16 @@ type Job struct {
 	// whatever is set or joins meanwhile (coord.staysPut).
 	Held bool `json:"held,omitempty"`
 
+	// Stopping is, on a job sent back to the queue, the run that Takt is
+	// still stopping: until its machine says so it may go on there, and the
+	// job starts nowhere else.
+	Stopping *Job `json:"stopping,omitempty"`
+
+	// StopUnheard says that Takt was stopping its run when its machine went
+	// out of reach. The job runs there again, for all Takt knows, but a
+	// failure may only be that stop.
+	StopUnheard bool `json:"stop_unheard,omitempty"`
+
 	// RunnerLost counts the times it went back to the queue because its
 	// machine restarted under it and lost its run.
 	RunnerLost int `json:"runner_lost,omitempty"`

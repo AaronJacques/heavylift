@@ -795,11 +795,9 @@ func (c *Coordinator) RemoveMachine(name string) error {
 	if !ok && !revoked {
 		return fmt.Errorf("no machine named %q", name)
 	}
-	if running, _ := c.store.ListJobsByStates(model.StateRunning); ok {
-		for _, j := range running {
-			if j.Machine == name {
-				_ = c.Cancel(j.ID, "machine removed")
-			}
+	if ok {
+		for _, j := range c.jobsOn(name) {
+			_ = c.Cancel(j.ID, "machine removed")
 		}
 	}
 	if ok {
@@ -1180,13 +1178,7 @@ func (c *Coordinator) linkDisconnected(name string) {
 var DozedAfter = 30 * time.Second
 
 func (c *Coordinator) hasRunningJobs(machine string) bool {
-	running, _ := c.store.ListJobsByStates(model.StateRunning)
-	for _, j := range running {
-		if j.Machine == machine {
-			return true
-		}
-	}
-	return false
+	return c.runningOn(machine) > 0
 }
 
 // serveCanaryBinary serves a build deploy-local staged for its canary,

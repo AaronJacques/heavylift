@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -189,14 +190,12 @@ func (c *Coordinator) beginSleep(name string, automatic bool) error {
 	if !ok || m.Coordinator || m.Asleep() || !m.Online || automatic && (m.Draining() || !m.AutoSleep) {
 		return fmt.Errorf("%s is no longer eligible for sleep", name)
 	}
-	jobs, err := c.store.ListJobsByStates(model.StateRunning)
+	live, err := c.store.ListJobsByStates(model.StateRunning, model.StateQueued)
 	if err != nil {
 		return err
 	}
-	for _, j := range jobs {
-		if j.Machine == name {
-			return fmt.Errorf("%s is running jobs", name)
-		}
+	if slices.ContainsFunc(live, func(j model.Job) bool { return onMachine(j, name) }) {
+		return fmt.Errorf("%s is running jobs", name)
 	}
 	m.AsleepSince = time.Now()
 	return c.store.UpdateMachine(m)
@@ -486,14 +485,7 @@ func (c *Coordinator) SetAutoSleepAfter(name string, after time.Duration, from s
 }
 
 func (c *Coordinator) runningOn(name string) int {
-	running, _ := c.store.ListJobsByStates(model.StateRunning)
-	n := 0
-	for _, j := range running {
-		if j.Machine == name {
-			n++
-		}
-	}
-	return n
+	return len(c.jobsOn(name))
 }
 
 // powerTick runs from each scheduling tick: it notes which machines are busy,

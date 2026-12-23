@@ -502,6 +502,7 @@ func (c *Coordinator) triggerTick() {
 // StartLoops runs the background scheduler, reattaches running jobs, and starts the machine prober.
 func (c *Coordinator) StartLoops() {
 	c.migrateCapabilities()
+	c.restoreStoppedRuns()
 	c.reattachRunningJobs("")
 	// Job VMs a restart or an attempt's end left behind go now, not at the
 	// reaper's first round.
@@ -771,6 +772,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
 	// The coordinator's own, never the request's.
 	j.SubmitHash, j.Starting, j.Held, j.RunnerLost, j.HandedBack = "", false, false, 0, false
+	j.Stopping, j.StopUnheard = nil, false
 	forgetResult(&j)
 	if j.ID == "" {
 		j.ID = newJobID()
@@ -1002,7 +1004,7 @@ func (c *Coordinator) scheduleTick() {
 		if j.AttachedTo != "" {
 			continue
 		}
-		if _, ok := c.requeueing[j.ID]; ok {
+		if _, ok := c.requeueing[j.ID]; ok || j.Stopping != nil {
 			continue // its stopped machine is still ending the last run
 		}
 		if !j.Detached {
@@ -1092,7 +1094,7 @@ func (c *Coordinator) scheduleTick() {
 				j.ClampNote = act.ClampNote
 				fmt.Fprintf(os.Stderr, "takt: job %s clamped on %s: %s\n", j.ID, act.Machine, act.ClampNote)
 			}
-			j.State, j.Starting = model.StateRunning, true
+			j.State, j.Starting, j.StopUnheard = model.StateRunning, true, false
 			if j.LinkWait != "" {
 				// Its machine is back (or another took it): no longer waiting.
 				j.LinkWait, j.Reason = "", ""
@@ -1131,7 +1133,7 @@ func (c *Coordinator) scheduleTick() {
 		}
 	}
 	c.powerTickForLocked(machines, running, wanting, history, now, wakeTargets)
-	drained := c.removeDrainedLocked(machines, running)
+	drained := c.removeDrainedLocked(machines, slices.Concat(running, queued))
 	shed := c.shedForMemoryLocked(machines, running, now)
 	c.mu.Unlock()
 
@@ -1724,6 +1726,10 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		c.finishJob(j, model.StateFailed, 124, 0, 0, 0, fmt.Sprintf("timeout after %ds", j.TimeoutSec), "timeout", m)
 		return
 	}
+	if endedByStop(j, res, attached) {
+		c.finishStop(j, c.hostOf(m), res)
+		return
+	}
 	if neverStarted(j, res) {
 		if atStart {
 			c.requeueForLink(j, m, logFile, missed)
@@ -2149,6 +2155,9 @@ func (c *Coordinator) cancelLocked(jobID, reason, wasteCause string) error {
 	if cancel, ok := c.cancels[jobID]; ok {
 		cancel()
 		delete(c.cancels, jobID)
+	}
+	if j.Stopping != nil {
+		j = lastRun(j) // cancelled is what may still run: its machine is told, now and once it is back
 	}
 	if j.Machine != "" && j.AttachedTo == "" { // an attached job runs nothing of its own
 		if m, mok, _ := c.store.GetMachine(j.Machine); mok {

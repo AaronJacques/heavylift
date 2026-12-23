@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/sched"
+	"takt.now/takt/internal/worker"
 )
 
 // Stopping a machine ("stop using", called pause before) is for a machine
@@ -126,8 +129,9 @@ var RequeueStopWait = 2 * time.Minute
 // shares a scope, container or worker log with the old one, and it is held
 // until the old run is stopped on m and its goroutine has returned, so the
 // two never write the job's log or state at once, for up to stopWait (a
-// machine going to sleep may never answer). When m's link turns out to be
-// gone, it is held for as long as it would have been on m (awaitStop).
+// machine going to sleep may never answer). When m never answers and may go
+// on with the run (mayGoOnThere), the job is that run again, held there as
+// one whose machine went out of reach before.
 func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWait time.Duration) bool {
 	c.mu.Lock()
 	j, ok, _ := c.store.GetJob(jobID)
@@ -140,6 +144,7 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 	old := j
 	backToQueue(&j)
 	j.Reason = note
+	j.Stopping = &old
 	c.requeueing[j.ID] = "going back to the queue: Takt is stopping it on " + m.Name
 	if err := c.store.SaveJob(j); err != nil {
 		delete(c.requeueing, j.ID)
@@ -156,7 +161,18 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), stopWait)
 		defer cancel()
-		reached := c.stopAttemptOn(ctx, m, old)
+		if !c.stopAttemptOn(ctx, m, old) {
+			if c.isStopping() {
+				return // the next coordinator takes it from here (restoreStoppedRuns)
+			}
+			if host, joined, _ := c.store.GetMachine(m.Name); joined && c.mayGoOnThere(old, host, time.Now()) {
+				if done != nil {
+					<-done // still there, it would take the end of the run for its own
+				}
+				c.keepRun(j, old, host)
+				return
+			}
+		}
 		if done != nil {
 			select {
 			case <-done:
@@ -169,10 +185,11 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 			_ = f.Close()
 		}
 		_ = os.Remove(attachOffsetPath(j.LogPath))
-		if !reached {
-			c.awaitStop(j, old, m)
-		}
 		c.mu.Lock()
+		if cur, ok := c.stoppingLocked(j); ok {
+			cur.Stopping = nil
+			_ = c.store.SaveJob(cur)
+		}
 		delete(c.requeueing, j.ID)
 		c.mu.Unlock()
 		c.triggerTick()
@@ -180,47 +197,109 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 	return true
 }
 
-// awaitStop holds j, back in the queue, while its last run old may go on on
-// m: the stop didn't get through, since m's link, which looks up for a while
-// after its network went, was gone. It returns once m is linked again and
-// told, or once nothing holds j there (mayGoOnThere). A worker that is linked
-// and doesn't answer is asked for RequeueStopWait, as any other.
-func (c *Coordinator) awaitStop(j, old model.Job, m model.Machine) {
-	said, asked := false, time.Time{}
-	for ; !c.isStopping(); time.Sleep(200 * time.Millisecond) {
-		cur, ok, _ := c.store.GetJob(j.ID)
-		host, joined, _ := c.store.GetMachine(m.Name)
-		if !ok || !joined || cur.State != model.StateQueued || cur.Attempt() != j.Attempt() {
-			return // cancelled, or m removed
-		}
-		if !c.mayGoOnThere(old, host, time.Now()) {
-			return
-		}
-		old.Held = true
-		if c.hub.Connected(m.Name) {
-			if asked.IsZero() {
-				asked = time.Now()
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), LidStopWait)
-			reached := c.stopAttemptOn(ctx, m, old)
-			cancel()
-			if reached || time.Since(asked) > RequeueStopWait {
-				return
-			}
+// keepRun makes j, sent back to the queue, its run on host again, which never
+// answered the stop, and follows it as any other.
+func (c *Coordinator) keepRun(j, run model.Job, host model.Machine) {
+	defer c.followRun(run)() // before the scheduling tick sees it run
+	c.mu.Lock()
+	delete(c.requeueing, j.ID)
+	cur, ok := c.stoppingLocked(j)
+	if !ok {
+		c.mu.Unlock()
+		return // cancelled meanwhile, which sent host a stop of its own
+	}
+	run, err := c.runAgainLocked(cur, true)
+	c.mu.Unlock()
+	if err != nil {
+		return // still in the queue, and still not to be started
+	}
+	line := host.Name + " didn't answer as Takt was stopping this job, so it stays there instead of going back to the queue"
+	appendJobLog(run.LogPath, line)
+	fmt.Fprintf(os.Stderr, "takt: job %s: %s\n", run.ID, line)
+	c.triggerTick()
+	c.attachAndFinish(run, host, readAttachOffset(run.LogPath), jobCapMem(run), errRestarted)
+}
+
+// restoreStoppedRuns makes the jobs that the last coordinator was still
+// stopping, as it ended, their runs again: nobody knows whether the stop
+// arrived, and their machines say so once they are back.
+func (c *Coordinator) restoreStoppedRuns() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	queued, _ := c.store.ListJobsByStates(model.StateQueued)
+	for _, j := range queued {
+		if j.Stopping == nil {
 			continue
 		}
-		asked = time.Time{}
-		if !said {
-			said = true
-			why := heldWords(j, host, time.Now())
-			appendJobLog(j.LogPath, why)
-			fmt.Fprintf(os.Stderr, "takt: job %s: %s\n", j.ID, why)
-			c.mu.Lock()
-			c.requeueing[j.ID] = why
-			c.mu.Unlock()
-			c.triggerTick()
+		run, err := c.runAgainLocked(j, false) // waitForRun says whether it is held
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "takt: job %s: %v\n", j.ID, err)
+			continue
+		}
+		appendJobLog(run.LogPath, "the coordinator restarted as it was stopping this job on "+run.Machine+"; Takt asks it what became of the run")
+	}
+}
+
+// runAgainLocked stores j, sent back to the queue, as its last run again,
+// whose stop nobody answered.
+func (c *Coordinator) runAgainLocked(j model.Job, held bool) (model.Job, error) {
+	run := lastRun(j)
+	run.Held, run.StopUnheard = run.Held || held, true
+	return run, c.store.SaveJob(run)
+}
+
+// stoppingLocked is j, sent back to the queue, as it is stored now, and
+// whether Takt is still stopping its last run.
+func (c *Coordinator) stoppingLocked(j model.Job) (model.Job, bool) {
+	cur, ok, _ := c.store.GetJob(j.ID)
+	return cur, ok && cur.State == model.StateQueued && cur.Attempt() == j.Attempt() && cur.Stopping != nil
+}
+
+// lastRun is j, whose last run Takt is still stopping, as that run again,
+// with what may have changed on the job meanwhile.
+func lastRun(j model.Job) model.Job {
+	run := *j.Stopping
+	run.LogPath, run.SubmitterPID, run.HandedBack = j.LogPath, j.SubmitterPID, j.HandedBack
+	return run
+}
+
+// endedByStop says whether j's run, followed again since attached, ended
+// with res because of a stop whose answer never arrived. A run that goes on
+// for longer than a stop takes never got it.
+func endedByStop(j model.Job, res worker.ExecResult, attached time.Time) bool {
+	return j.StopUnheard && time.Since(attached) < RunnerLostWithin && res.OOMKills == 0 && !worker.IsCapHit(res.FailReason) &&
+		(res.InfraError == worker.RunnerGone || res.InfraError == "" && res.ExitCode != 0)
+}
+
+// finishStop ends what a stop began that host never answered: j goes back to
+// the queue after all. A --here job that ran is over: whether Takt or the
+// job itself ended it, nobody knows, and it is never run twice unasked.
+func (c *Coordinator) finishStop(j model.Job, host model.Machine, res worker.ExecResult) {
+	if j.Here && !res.NoRun {
+		c.handleInfraFailure(j, host, "its run on "+host.Name+" ended as Takt was stopping it", res.PeakMemMB)
+		return
+	}
+	if j.VM == sched.VMWindows {
+		c.stopWindowsVM(host, j.ID, j.Attempt()) // the host's worker knows no run of it, only its VM
+	}
+	c.requeue(j.ID, host, "its run on "+host.Name+" ended as Takt was stopping it; back to the queue", RequeueStopWait)
+}
+
+// onMachine says whether j may be running on the machine named name: it does,
+// or Takt is still stopping its run there.
+func onMachine(j model.Job, name string) bool {
+	return j.Machine == name || j.Stopping != nil && j.Stopping.Machine == name
+}
+
+// jobsOn are the jobs that may be running on the machine named name.
+func (c *Coordinator) jobsOn(name string) (jobs []model.Job) {
+	live, _ := c.store.ListJobsByStates(model.StateRunning, model.StateQueued)
+	for _, j := range live {
+		if onMachine(j, name) {
+			jobs = append(jobs, j)
 		}
 	}
+	return jobs
 }
 
 // backToQueue makes a running job queued again as if just submitted, on a
@@ -228,6 +307,7 @@ func (c *Coordinator) awaitStop(j, old model.Job, m model.Machine) {
 func backToQueue(j *model.Job) {
 	j.State, j.Starting, j.Held = model.StateQueued, false, false
 	j.Machine, j.VM, j.PlaceNote = "", "", ""
+	j.Stopping, j.StopUnheard = nil, false
 	j.Requeues++
 	j.StartedAt = time.Time{}
 	j.Reason = ""
@@ -377,26 +457,16 @@ func (c *Coordinator) DrainMachine(name string, on, remove bool) (DrainResult, e
 		fmt.Fprintf(os.Stderr, "takt: draining %s\n", m.Name)
 	}
 	res := DrainResult{Machine: m}
-	if running, err := c.store.ListJobsByStates(model.StateRunning); err == nil {
-		for _, j := range running {
-			if j.Machine == m.Name {
-				res.Running++
-			}
-		}
-	}
+	res.Running = len(c.jobsOn(m.Name))
 	c.triggerTick()
 	return res, nil
 }
 
 // removeDrainedLocked removes from the fleet the machines drained with
-// --remove that run nothing any more, and returns their names: the caller
-// drops their links once it lets go of c.mu. Under c.mu, where jobs are
+// --remove that no job of live may be running on, and returns their names: the
+// caller drops their links once it lets go of c.mu. Under c.mu, where jobs are
 // placed, so none lands on one in between.
-func (c *Coordinator) removeDrainedLocked(machines []model.Machine, running []model.Job) []string {
-	busy := map[string]bool{}
-	for _, j := range running {
-		busy[j.Machine] = true
-	}
+func (c *Coordinator) removeDrainedLocked(machines []model.Machine, live []model.Job) []string {
 	var gone []string
 	// Removal takes membershipMu before c.mu. If a replacement or removal
 	// is in flight, retry on the next tick instead of reversing that order.
@@ -405,7 +475,7 @@ func (c *Coordinator) removeDrainedLocked(machines []model.Machine, running []mo
 	}
 	defer c.membershipMu.Unlock()
 	for _, m := range machines {
-		if !m.Draining() || !m.RemoveWhenDrained || busy[m.Name] {
+		if !m.Draining() || !m.RemoveWhenDrained || slices.ContainsFunc(live, func(j model.Job) bool { return onMachine(j, m.Name) }) {
 			continue
 		}
 		if _, err := c.tokens.revokeDurable(m.Name); err != nil {

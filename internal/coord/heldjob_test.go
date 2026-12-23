@@ -2,12 +2,13 @@ package coord
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -258,53 +259,455 @@ func TestAHeldJobStaysWhateverIsSetMeanwhile(t *testing.T) {
 	}
 }
 
-// A link looks up for a while after the laptop's network went. Jobs off in
-// that time sends the job back to the queue, but the stop never arrives: it
-// starts nowhere else until the laptop is back and stopped it.
-func TestAStopThatNeverArrivedHoldsTheJob(t *testing.T) {
-	shortReattachWait(t)
-	oldStop, oldLid := RequeueStopWait, LidStopWait
-	RequeueStopWait, LidStopWait = 5*time.Second, 300*time.Millisecond
-	t.Cleanup(func() { RequeueStopWait, LidStopWait = oldStop, oldLid })
-	c, winPC, laptop, drop, j := standInFleet(t, shippedJob())
-	laptop.mu.Lock()
-	laptop.onStop = func(ctx context.Context) error {
-		drop()
-		return errors.New("its network went")
-	}
-	laptop.mu.Unlock()
-	if res, err := c.StopUsing("laptop", true); err != nil || res.Requeued != 1 || len(res.Held) != 0 {
+// deadLink is standInFleet or heldFleet as jobs go off on the machine that
+// runs j while its network is gone and its link still looks up: the stop
+// never arrives. begin turns them off and waits until the job is held.
+type deadLink struct {
+	c           *Coordinator
+	host, other *fakeWorker
+	name        string // host's
+	j           model.Job
+	drop        func()
+}
+
+func (d deadLink) begin(t *testing.T) {
+	t.Helper()
+	d.loseStop(func(context.Context) { d.drop() })
+	if res, err := d.c.StopUsing(d.name, true); err != nil || res.Requeued != 1 || len(res.Held) != 0 {
 		t.Fatalf("jobs off: %+v %v", res, err)
 	}
+	d.held(t)
+}
+
+// loseStop has the network go as a stop is on its way: it doesn't arrive.
+func (d deadLink) loseStop(gone func(ctx context.Context)) {
+	d.host.mu.Lock()
+	defer d.host.mu.Unlock()
+	d.host.onStop = func(ctx context.Context) error {
+		gone(ctx)
+		return errors.New("its network went")
+	}
+}
+
+func (d deadLink) held(t *testing.T) {
+	t.Helper()
 	waitFor(t, "status to say the job is held", 20*time.Second, func() bool {
-		st, err := c.Status()
-		return err == nil && len(st.Queued) == 1 && strings.HasPrefix(st.Queued[0].WaitReason, "laptop is offline since ") &&
-			strings.Contains(st.Queued[0].WaitReason, "Takt doesn't start it twice")
+		st, err := d.c.Status()
+		return err == nil && len(st.Running) == 1 && len(st.Queued) == 0 && strings.HasPrefix(st.Running[0].WaitReason, d.name+" is offline since ") &&
+			strings.Contains(st.Running[0].WaitReason, "the job may still run there, so Takt doesn't start it twice. takt cancel "+d.j.ID+" gives it up")
 	})
+}
+
+// back links host again, which takes stops from now on. cut ends that link.
+func (d deadLink) back(t *testing.T) (cut context.CancelFunc) {
+	t.Helper()
+	d.host.mu.Lock()
+	d.host.onStop = nil
+	d.host.mu.Unlock()
+	return linkWorkerCalls(t, d.c, d.name, false, d.host.calls(d.name))
+}
+
+func (d deadLink) startedOnce(t *testing.T) {
+	t.Helper()
+	if a, b := d.host.starts(), d.other.starts(); len(a) != 1 || len(b) != 0 {
+		t.Fatalf("%s started %v, the other machine %v; want one start", d.name, a, b)
+	}
+}
+
+func shortWaits(t *testing.T) {
+	t.Helper()
+	shortReattachWait(t)
+	setFor(t, &RequeueStopWait, 3*time.Second)
+	setFor(t, &LidStopWait, 300*time.Millisecond)
+	setFor(t, &DozedAfter, 700*time.Millisecond)
+}
+
+// deadLaptop is a deadLink to a fallback machine, whose job the PC beside it
+// would take at once.
+func deadLaptop(t *testing.T, job model.Job) deadLink {
+	t.Helper()
+	c, winPC, laptop, drop, j := standInFleet(t, job)
+	return deadLink{c: c, host: laptop, other: winPC, name: "laptop", j: j, drop: drop}
+}
+
+// deadPC is a deadLink to a PC beside a fallback machine that would take its
+// job once the PC counts as away.
+func deadPC(t *testing.T, job model.Job) deadLink {
+	t.Helper()
+	c, winPC, laptop, drop, j := heldFleet(t, job, "laptop", true)
+	return deadLink{c: c, host: winPC, other: laptop, name: "win-pc", j: j, drop: drop}
+}
+
+// A link looks up for a while after the laptop's network went. Jobs off in
+// that time sends the job back to the queue, but the stop never arrives: the
+// job is the laptop's again, held there, and says so. Back for a moment, the
+// laptop answers nothing; back for good, the job ends as its one run did.
+func TestAStopThatNeverArrivedHoldsTheJob(t *testing.T) {
+	shortWaits(t)
+	d := deadLaptop(t, shippedJob())
+	d.begin(t)
 	time.Sleep(5 * LinkReattachWait)
-	if s := winPC.starts(); len(s) != 0 {
-		t.Fatalf("win-pc started %v while the laptop may still run it", s)
+	d.startedOnce(t)
+	if got, _, _ := d.c.store.GetJob(d.j.ID); got.State != model.StateRunning || got.Machine != "laptop" || got.Requeues != 0 || got.Stopping != nil {
+		t.Fatalf("got %+v", got)
 	}
-	// Back, it takes a while to answer: asked once, it was given up.
-	var asked atomic.Int32
-	laptop.mu.Lock()
-	laptop.onStop = func(ctx context.Context) error {
-		asked.Add(1)
-		<-ctx.Done()
-		return ctx.Err()
+	d.host.setSilent(true)
+	cut := d.back(t)
+	time.Sleep(5 * LinkReattachWait)
+	cut()
+	d.held(t)
+	time.Sleep(5 * LinkReattachWait)
+	d.startedOnce(t)
+	d.host.setSilent(false)
+	d.back(t)
+	d.host.end(d.j.ID+"#0", worker.ExecResult{})
+	if done := jobIn(t, d.c, d.j.ID, model.StateDone, 20*time.Second); done.Machine != "laptop" || done.Requeues != 0 {
+		t.Fatalf("got %+v", done)
 	}
-	laptop.mu.Unlock()
-	linkWorkerCalls(t, c, "laptop", false, laptop.calls("laptop"))
-	waitFor(t, "a third try to stop it", 20*time.Second, func() bool { return asked.Load() >= 3 })
-	if s := winPC.starts(); len(s) != 0 {
-		t.Fatalf("win-pc started %v before the laptop answered", s)
+	d.startedOnce(t)
+	log, _ := os.ReadFile(d.j.LogPath)
+	if n := strings.Count(string(log), "laptop didn't answer as Takt was stopping this job, so it stays there"); n != 1 || strings.Contains(string(log), "so this job went back to the queue") {
+		t.Fatalf("the log:\n%s", log)
 	}
-	laptop.mu.Lock()
-	laptop.onStop = nil
-	laptop.mu.Unlock()
-	startedTimes(t, winPC, 1)
-	if s := laptop.stops(); len(s) == 0 || s[0] != j.ID {
-		t.Fatalf("the laptop was told to stop %v", s)
+}
+
+// The stop did arrive, only its answer was lost: how the run ended then is
+// Takt's doing, not the job's. It runs again, after the first run, and that
+// counts as no failure and no retry.
+func TestAStopWhoseAnswerWasLostEndsInTheQueue(t *testing.T) {
+	shortWaits(t)
+	for name, stopped := range map[string]func(d deadLink){
+		"its runner is gone":     func(d deadLink) { d.host.reboot() },
+		"its command was killed": func(d deadLink) { d.host.end(d.j.ID+"#0", worker.ExecResult{ExitCode: 143}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := deadLaptop(t, shippedJob())
+			d.begin(t)
+			stopped(d)
+			time.Sleep(3 * LinkReattachWait)
+			d.startedOnce(t)
+			d.back(t)
+			startedTimes(t, d.other, 1)
+			d.other.end(d.j.ID+"#1", worker.ExecResult{})
+			done := jobIn(t, d.c, d.j.ID, model.StateDone, 20*time.Second)
+			if done.Machine != "win-pc" || done.Requeues != 1 || done.Retries != 0 || done.RunnerLost != 0 || done.StopUnheard {
+				t.Fatalf("got %+v", done)
+			}
+		})
+	}
+	t.Run("a --here job", func(t *testing.T) {
+		t.Parallel()
+		here := shippedJob()
+		here.Here, here.WorkDir, here.Submitter = true, t.TempDir(), "win-pc"
+		d := deadPC(t, here)
+		d.begin(t)
+		d.host.end(d.j.ID+"#0", worker.ExecResult{ExitCode: 143})
+		d.back(t)
+		if lost := jobIn(t, d.c, d.j.ID, model.StateLost, 20*time.Second); !strings.Contains(lost.Reason, "its run on win-pc ended as Takt was stopping it; it was not rerun") {
+			t.Fatalf("it says %q", lost.Reason)
+		}
+		d.startedOnce(t)
+	})
+}
+
+// A failure long after the machine is back is the job's own.
+func TestAFailureLongAfterALostStopIsTheJobsOwn(t *testing.T) {
+	shortWaits(t)
+	setFor(t, &RunnerLostWithin, 500*time.Millisecond)
+	d := deadLaptop(t, shippedJob())
+	d.begin(t)
+	d.back(t)
+	waitFor(t, "the laptop to be back", 20*time.Second, func() bool { return d.c.hub.Connected("laptop") })
+	time.Sleep(2500 * time.Millisecond) // waitLinked looks once a second
+	d.host.end(d.j.ID+"#0", worker.ExecResult{ExitCode: 3})
+	if failed := jobIn(t, d.c, d.j.ID, model.StateFailed, 20*time.Second); failed.ExitCode != 3 || failed.Machine != "laptop" {
+		t.Fatalf("got %+v", failed)
+	}
+	d.startedOnce(t)
+}
+
+// Nothing that asks what runs on a machine misses a job whose stop never
+// arrived there. Back in the queue without a machine, it started beside its
+// first run in each of these ways.
+func TestAStopThatNeverArrivedOutlastsWhatHappensMeanwhile(t *testing.T) {
+	shortWaits(t)
+	for name, tc := range map[string]struct {
+		start func(t *testing.T, job model.Job) deadLink
+		then  func(t *testing.T, d deadLink)
+	}{
+		// A machine with auto-sleep that drops off with nothing to do shows
+		// asleep half a minute later, and asleep it runs nothing.
+		"auto-sleep": {deadPC, func(t *testing.T, d deadLink) {
+			time.Sleep(4 * DozedAfter)
+			if m, _, _ := d.c.store.GetMachine("win-pc"); m.Asleep() {
+				t.Error("the PC shows asleep under its job")
+			}
+			d.held(t)
+			d.back(t)
+			d.host.end(d.j.ID+"#0", worker.ExecResult{})
+			jobIn(t, d.c, d.j.ID, model.StateDone, 20*time.Second)
+		}},
+		"the machine is removed": {deadPC, func(t *testing.T, d deadLink) {
+			if err := d.c.RemoveMachine("win-pc"); err != nil {
+				t.Fatal(err)
+			}
+			if got := jobIn(t, d.c, d.j.ID, model.StateCancelled, 20*time.Second); got.Reason != "machine removed" {
+				t.Fatalf("it says %q", got.Reason)
+			}
+			time.Sleep(5 * LinkReattachWait)
+		}},
+		"the machine drains, to be removed": {deadPC, func(t *testing.T, d deadLink) {
+			if res, err := d.c.DrainMachine("win-pc", true, true); err != nil || res.Running != 1 {
+				t.Fatalf("drain: %+v %v", res, err)
+			}
+			time.Sleep(5 * LinkReattachWait)
+			if _, joined, _ := d.c.store.GetMachine("win-pc"); !joined {
+				t.Fatal("removed under its job")
+			}
+			d.held(t)
+		}},
+		"its run ends well": {deadLaptop, func(t *testing.T, d deadLink) {
+			d.host.end(d.j.ID+"#0", worker.ExecResult{})
+			time.Sleep(3 * LinkReattachWait)
+			d.back(t)
+			if done := jobIn(t, d.c, d.j.ID, model.StateDone, 20*time.Second); done.Machine != "laptop" {
+				t.Fatalf("got %+v", done)
+			}
+		}},
+		"it is cancelled": {deadLaptop, func(t *testing.T, d deadLink) {
+			if err := d.c.Cancel(d.j.ID, "a test"); err != nil {
+				t.Fatal(err)
+			}
+			jobIn(t, d.c, d.j.ID, model.StateCancelled, time.Second)
+			d.back(t)
+			waitFor(t, "the laptop to be told to stop it", 20*time.Second, func() bool { return slices.Contains(d.host.stops(), d.j.ID) })
+		}},
+		"its time is up": {func(t *testing.T, job model.Job) deadLink {
+			job.TimeoutSec = 6
+			return deadLaptop(t, job)
+		}, func(t *testing.T, d deadLink) {
+			if lost := jobIn(t, d.c, d.j.ID, model.StateLost, 20*time.Second); lost.Machine != "laptop" || !strings.Contains(lost.Reason, "the job's 6s ran out meanwhile") {
+				t.Fatalf("got %+v", lost)
+			}
+			d.back(t)
+			waitFor(t, "the laptop to be told to stop it", 20*time.Second, func() bool { return slices.Contains(d.host.stops(), d.j.ID) })
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := tc.start(t, shippedJob())
+			if name == "auto-sleep" {
+				d.autoSleep(t)
+			}
+			d.begin(t)
+			tc.then(t, d)
+			d.startedOnce(t)
+		})
+	}
+	t.Run("a --here job", func(t *testing.T) {
+		t.Parallel()
+		here := shippedJob()
+		here.Here, here.WorkDir, here.Submitter = true, t.TempDir(), "win-pc"
+		d := deadPC(t, here)
+		d.begin(t)
+		d.host.end(d.j.ID+"#0", worker.ExecResult{})
+		d.back(t)
+		jobIn(t, d.c, d.j.ID, model.StateDone, 20*time.Second)
+		if _, err := d.c.StopUsing("win-pc", false); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(3 * LinkReattachWait)
+		d.startedOnce(t)
+	})
+}
+
+// autoSleep has Takt put the machine to sleep when it is idle.
+func (d deadLink) autoSleep(t *testing.T) {
+	t.Helper()
+	d.c.wakeFn = func(context.Context, string) (time.Duration, error) { return 0, errors.New("no answer") }
+	d.c.mu.Lock()
+	defer d.c.mu.Unlock()
+	m, _, _ := d.c.store.GetMachine(d.name)
+	m.AutoSleep, m.Power = true, ready()
+	if err := errors.Join(d.c.store.SetSettings(m), d.c.store.UpsertMachine(m)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The same while the stop is still on its way, for up to RequeueStopWait: the
+// job is in the queue then, and its machine is the one Takt is stopping it on.
+func TestAStopOnItsWayIsNoIdleMachine(t *testing.T) {
+	shortWaits(t)
+	begin := func(t *testing.T, d deadLink) (lose func()) {
+		t.Helper()
+		asked, over := make(chan struct{}, 9), make(chan struct{})
+		d.loseStop(func(context.Context) { asked <- struct{}{}; <-over; d.drop() })
+		if res, err := d.c.StopUsing(d.name, true); err != nil || res.Requeued != 1 {
+			t.Fatalf("jobs off: %+v %v", res, err)
+		}
+		<-asked
+		if got, _, _ := d.c.store.GetJob(d.j.ID); got.State != model.StateQueued || got.Stopping == nil || got.Stopping.Machine != d.name {
+			t.Fatalf("got %+v", got)
+		}
+		lose = sync.OnceFunc(func() { close(over) })
+		t.Cleanup(lose)
+		return lose
+	}
+	t.Run("cancelled", func(t *testing.T) {
+		t.Parallel()
+		d := deadLaptop(t, shippedJob())
+		lose := begin(t, d)
+		if err := d.c.Cancel(d.j.ID, "a test"); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := d.c.store.GetJob(d.j.ID); got.State != model.StateCancelled || got.Machine != "laptop" || got.Stopping != nil {
+			t.Fatalf("got %+v", got)
+		}
+		lose()
+		time.Sleep(3 * LinkReattachWait)
+		d.back(t)
+		waitFor(t, "the laptop to be told to stop it", 20*time.Second, func() bool { return slices.Contains(d.host.stops(), d.j.ID) })
+		if got, _, _ := d.c.store.GetJob(d.j.ID); got.State != model.StateCancelled {
+			t.Fatalf("got %+v", got)
+		}
+		d.startedOnce(t)
+	})
+	t.Run("drained, to be removed", func(t *testing.T) {
+		t.Parallel()
+		d := deadPC(t, shippedJob())
+		lose := begin(t, d)
+		if res, err := d.c.DrainMachine("win-pc", true, true); err != nil || res.Running != 1 {
+			t.Fatalf("drain: %+v %v", res, err)
+		}
+		d.c.scheduleTick()
+		if _, joined, _ := d.c.store.GetMachine("win-pc"); !joined {
+			t.Fatal("removed while Takt was still stopping its job")
+		}
+		if err := d.c.beginSleep("win-pc", false); err == nil {
+			t.Fatal("put to sleep while Takt was still stopping its job")
+		}
+		lose()
+		d.held(t)
+		d.startedOnce(t)
+	})
+	t.Run("removed", func(t *testing.T) {
+		t.Parallel()
+		d := deadPC(t, shippedJob())
+		lose := begin(t, d)
+		if err := d.c.RemoveMachine("win-pc"); err != nil {
+			t.Fatal(err)
+		}
+		lose()
+		jobIn(t, d.c, d.j.ID, model.StateCancelled, 20*time.Second)
+		time.Sleep(3 * LinkReattachWait)
+		d.startedOnce(t)
+	})
+	// What changed on the job while it was in the queue stays.
+	t.Run("handed back", func(t *testing.T) {
+		t.Parallel()
+		job := shippedJob()
+		job.Detached, job.SubmitterPID = false, os.Getpid()
+		d := deadLaptop(t, job)
+		lose := begin(t, d)
+		if err := d.c.Detach(d.j.ID); err != nil {
+			t.Fatal(err)
+		}
+		lose()
+		d.held(t)
+		if got, _, _ := d.c.store.GetJob(d.j.ID); !got.HandedBack || got.SubmitterPID != 0 {
+			t.Fatalf("got %+v", got)
+		}
+	})
+}
+
+// A coordinator that ends while a job's stop is on its way, or after it was
+// lost, leaves the next one what it needs to not start the job beside its
+// first run.
+func TestAStopThatNeverArrivedOutlastsTheCoordinator(t *testing.T) {
+	shortWaits(t)
+	for name, onItsWay := range map[string]bool{"once it was lost": false, "while it is on its way": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			winPC := newFakeWorker()
+			c, drop := fakeFleet(t, dir, "win-pc", winPC)
+			j, err := c.Submit(shippedJob())
+			if err != nil {
+				t.Fatal(err)
+			}
+			startedTimes(t, winPC, 1)
+			d := deadLink{c: c, host: winPC, other: newFakeWorker(), name: "win-pc", j: j, drop: drop}
+			if onItsWay {
+				asked := make(chan struct{}, 9)
+				d.loseStop(func(ctx context.Context) { asked <- struct{}{}; <-ctx.Done() })
+				if _, err := c.StopUsing("win-pc", true); err != nil {
+					t.Fatal(err)
+				}
+				<-asked
+			} else {
+				d.loseStop(func(context.Context) { drop() })
+				if _, err := c.StopUsing("win-pc", true); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, "the job to be held", 20*time.Second, func() bool {
+					got, _, _ := c.store.GetJob(j.ID)
+					return got.Held
+				})
+			}
+			c.Close()
+
+			next, err := New(Config{StateDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(next.Close)
+			next.probeFn = linuxProbe
+			linkWorkerCalls(t, next, "laptop", false, d.other.calls("laptop")) // a regular machine would take it at once
+			if err := next.SetFallback("laptop", true, "a test"); err != nil {
+				t.Fatal(err)
+			}
+			next.StartLoops()
+			d.c = next
+			d.held(t)
+			time.Sleep(5 * LinkReattachWait)
+			d.startedOnce(t)
+			d.back(t)
+			winPC.end(j.ID+"#0", worker.ExecResult{})
+			if done := jobIn(t, next, j.ID, model.StateDone, 20*time.Second); done.Machine != "win-pc" || done.Requeues != 0 {
+				t.Fatalf("got %+v", done)
+			}
+			d.startedOnce(t)
+		})
+	}
+}
+
+// Only the coordinator says what it is stopping: a client that sends a job
+// with a run to go back to would have it start nowhere, or cancel another's.
+// And it doesn't make the same submit another one.
+func TestASubmitNamesNoRunToStop(t *testing.T) {
+	c := submitCoordinator(t)
+	if err := c.AddMachine(model.Machine{Name: "win-pc", OS: "linux", Arch: "amd64", Cores: 8, MemTotalMB: 16384, Features: []string{"linux", "amd64"}}); err != nil {
+		t.Fatal(err)
+	}
+	j := shippedJob()
+	j.ID = "20261203-120000-abcdef01"
+	plain, err := c.Submit(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An older coordinator's hash of it, across an update, is the same.
+	if raw, _ := json.Marshal(plain); strings.Contains(string(raw), "stop") {
+		t.Fatalf("a job that nobody stops says so: %s", raw)
+	}
+	j.Stopping, j.StopUnheard = &model.Job{ID: j.ID, State: model.StateRunning, Machine: "win-pc"}, true
+	got, err := c.Submit(j)
+	if err != nil || got.SubmitHash != plain.SubmitHash {
+		t.Fatalf("the same submit is another job: %+v %v", got, err)
+	}
+	j.ID = "20261203-120000-abcdef02"
+	if got, err = c.Submit(j); err != nil || got.Stopping != nil || got.StopUnheard {
+		t.Fatalf("got %+v %v", got, err)
 	}
 }
 

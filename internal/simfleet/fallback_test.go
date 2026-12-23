@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"takt.now/takt/internal/coord"
 	"takt.now/takt/internal/model"
 )
 
@@ -66,6 +67,44 @@ func held(t *testing.T, f *Fleet, machine string) {
 		return len(st.Running) == 1 && strings.HasPrefix(st.Running[0].WaitReason, machine+" is offline since ") &&
 			strings.Contains(st.Running[0].WaitReason, "Takt doesn't start it twice")
 	})
+}
+
+// jobsOffOnADeadLink turns machine's jobs off just after its network went,
+// while its link still looks up, and waits until its job is held there.
+func jobsOffOnADeadLink(t *testing.T, f *Fleet, machine string) {
+	t.Helper()
+	must(t, f.Net(machine, Hole))
+	if out := set(t, f, machine, "--jobs", "off"); !strings.Contains(out, "went back to the queue") {
+		t.Fatalf("the link was gone already, so this shows nothing: %s", out)
+	}
+	held(t, f, machine)
+}
+
+// A PC with auto-sleep drops off right as its jobs go off. With nothing to
+// do it would show asleep half a minute later, and the laptop would start
+// the job that still runs there.
+func TestAPCThatSleepsByItselfKeepsAJobTaktCouldNotStop(t *testing.T) {
+	t.Parallel()
+	f := fallbackFleet(t)
+	set(t, f, "win-pc", "--auto-sleep", "on")
+	r := submit(t, f, "", "dozing", 100)
+	beating(t, f, "dozing")
+	if j := jobOf(t, f, "dozing"); j.Machine != "win-pc" {
+		t.Fatalf("it runs on %s: %s", j.Machine, j.PlaceNote)
+	}
+	jobsOffOnADeadLink(t, f, "win-pc")
+	time.Sleep(coord.DozedAfter + 5*time.Second)
+	m, err := f.Machine("win-pc")
+	must(t, err)
+	if c := count(t, f, "dozing"); c.Starts != 1 || m.Asleep() {
+		t.Fatalf("%d starts, and the PC is asleep: %v", c.Starts, m.Asleep())
+	}
+	held(t, f, "win-pc")
+	must(t, f.Net("win-pc", Up))
+	ranOnce(t, f, r, "dozing", 100)
+	if j := jobOf(t, f, "dozing"); j.Machine != "win-pc" || j.Requeues != 0 {
+		t.Fatalf("it ended on %s after %d requeues", j.Machine, j.Requeues)
+	}
 }
 
 // The PC is away: the laptop takes its jobs, never those that use a GPU, and
@@ -208,30 +247,17 @@ func TestJobOnTheFallbackMachineRunsOnce(t *testing.T) {
 		}
 		set(t, f, "laptop", "--jobs", "on")
 	})
-	// The link still looks up as jobs go off: the job is back in the queue,
-	// and starts on the PC only once the laptop has stopped its run.
+	// The link still looks up as jobs go off, and the stop never arrives:
+	// the job is the laptop's again, and ends there.
 	t.Run("WithJobsTurnedOffOnADeadLink", func(t *testing.T) {
 		r := standIn(t, "deadlink", 60)
-		first := count(t, f, "deadlink").PIDs[0]
-		must(t, f.Net("laptop", Hole))
-		if out := set(t, f, "laptop", "--jobs", "off"); !strings.Contains(out, "went back to the queue") {
-			t.Fatalf("the link was gone already, so this shows nothing: %s", out)
-		}
-		eventually(t, patience, "word that the queued job is held", func() bool {
-			st, err := f.status()
-			must(t, err)
-			return len(st.Queued) == 1 && strings.Contains(st.Queued[0].WaitReason, "Takt doesn't start it twice")
-		})
-		if c := count(t, f, "deadlink"); c.Starts != 1 {
-			t.Fatalf("%d starts while the laptop may still run it", c.Starts)
-		}
+		jobsOffOnADeadLink(t, f, "laptop")
+		time.Sleep(pastTheWaits)
+		held(t, f, "laptop")
 		must(t, f.Net("laptop", Up))
-		eventually(t, patience, "second start", func() bool { return count(t, f, "deadlink").Starts == 2 })
-		if alive(first) {
-			t.Fatal("it runs on both machines")
-		}
-		if code := r.end(t); code != 0 {
-			t.Fatalf("exit %d\n%s", code, &r.out)
+		ranOnce(t, f, r, "deadlink", 60)
+		if j := jobOf(t, f, "deadlink"); j.Machine != "laptop" || j.Requeues != 0 {
+			t.Fatalf("it ended on %s after %d requeues", j.Machine, j.Requeues)
 		}
 		set(t, f, "laptop", "--jobs", "on")
 	})
