@@ -62,7 +62,7 @@ func LoadYAML(path string) (*Config, error) {
 		return cfg, nil
 	}
 	if root.Kind != yaml.MappingNode {
-		return nil, p.errf(root, "", "expected keys (image, prepare, secrets, windows, with, local, move, hook, jobs) at the top")
+		return nil, p.errf(root, "", "expected keys (image, prepare, secrets, windows, with, exclude, local, move, hook, jobs) at the top")
 	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		k, v := root.Content[i], root.Content[i+1]
@@ -100,6 +100,13 @@ func LoadYAML(path string) (*Config, error) {
 			if cfg.Windows, err = p.windows(v); err != nil {
 				return nil, err
 			}
+		case "exclude":
+			if cfg.Exclude != nil {
+				return nil, p.errf(k, "exclude", "is given twice, and only one would count; make it one list")
+			}
+			if cfg.Exclude, err = p.exclude(v); err != nil {
+				return nil, err
+			}
 		case "with":
 			if cfg.With, err = p.dirs(v, "with"); err != nil {
 				return nil, err
@@ -120,8 +127,11 @@ func LoadYAML(path string) (*Config, error) {
 				return nil, p.errf(v, "hook", "expected rewrite or deny, got %q", cfg.Hook)
 			}
 		default:
-			p.unknown(k.Value)
+			p.unknown(k, k.Value)
 		}
+	}
+	if p.meantExclude != nil {
+		return nil, p.meantExclude
 	}
 	if len(p.unknownKeys) > 0 {
 		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: ignoring %s (not a key Takt reads)", p.file, strings.Join(p.unknownKeys, ", ")))
@@ -130,9 +140,10 @@ func LoadYAML(path string) (*Config, error) {
 }
 
 type ymlParser struct {
-	file        string
-	dir         string
-	unknownKeys []string
+	file         string
+	dir          string
+	unknownKeys  []string
+	meantExclude error // an unknown key that was meant to keep files here
 }
 
 func (p *ymlParser) errf(n *yaml.Node, key, format string, args ...any) error {
@@ -146,7 +157,12 @@ func (p *ymlParser) errf(n *yaml.Node, key, format string, args ...any) error {
 	return fmt.Errorf("%s: %s", where, fmt.Sprintf(format, args...))
 }
 
-func (p *ymlParser) unknown(key string) { p.unknownKeys = append(p.unknownKeys, key) }
+func (p *ymlParser) unknown(n *yaml.Node, key string) {
+	p.unknownKeys = append(p.unknownKeys, key)
+	if p.meantExclude == nil && meantExclude.MatchString(key) {
+		p.meantExclude = p.errf(n, key, "is not a key Takt reads, so the files it names would be sent; write it as exclude: at the top of takt.yml")
+	}
+}
 
 func isNull(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && n.Tag == "!!null"
@@ -326,7 +342,7 @@ func (p *ymlParser) windows(n *yaml.Node) (WindowsConfig, error) {
 			}
 			w.Env = env
 		default:
-			p.unknown(key)
+			p.unknown(k, key)
 		}
 	}
 	return w, nil
@@ -420,7 +436,7 @@ func (p *ymlParser) job(name string, n *yaml.Node) (Job, error) {
 		case "with":
 			j.With, err = p.dirs(v, key)
 		default:
-			p.unknown(key)
+			p.unknown(k, key)
 		}
 		if err != nil {
 			return j, err

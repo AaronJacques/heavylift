@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -140,6 +141,25 @@ func TestSubmitNotesInToolResult(t *testing.T) {
 	}
 	if !strings.Contains(text, "has no image") || !strings.Contains(text, ".devcontainer/devcontainer.json") {
 		t.Errorf("ShipProject's note: %q", text)
+	}
+}
+
+// An agent reads what takt.yml's exclude keeps here, and that one of its
+// patterns matches no file: stderr, where takt run says it, is lost here.
+func TestExcludeNotesInToolResult(t *testing.T) {
+	cs, _ := agentSession(t)
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	for name, body := range map[string]string{"Dockerfile": "FROM scratch\n", "prod.json": "secret\n", "takt.yml": "exclude: [prod.json, prdo.json]\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text, _ := callText(t, cs, "run", map[string]any{"command": "true", "work_dir": dir})
+	if !strings.Contains(text, "1 file stays on this machine") || !strings.Contains(text, `exclude "prdo.json"`) || !strings.Contains(text, "matches no file") {
+		t.Errorf("the tool result: %q", text)
 	}
 }
 

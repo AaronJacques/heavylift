@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"takt.now/takt/internal/config"
 	"takt.now/takt/internal/gitship"
 	"takt.now/takt/internal/paths"
 )
@@ -52,11 +53,6 @@ func runWindowsRunCLI(args []string) int {
 		return 2
 	}
 	repoRoot := strings.TrimSpace(string(root))
-	sha, err := gitship.SnapshotCommit(repoRoot)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "takt worker windows-run:", err)
-		return 1
-	}
 	tmp, err := os.MkdirTemp("", "takt-windows-run-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "takt worker windows-run:", err)
@@ -64,9 +60,11 @@ func runWindowsRunCLI(args []string) int {
 	}
 	defer os.RemoveAll(tmp)
 	req.JobID = "windows-run-" + time.Now().Format("20060102-150405")
-	req.RepoID = "windows-run"
-	req.SnapshotRef = "refs/takt/windows-run"
 	req.RemoteGitURL = filepath.Join(tmp, "repo.git")
+	if err := shipWindowsRun(repoRoot, &req); err != nil {
+		fmt.Fprintln(os.Stderr, "takt worker windows-run:", err)
+		return 1
+	}
 	req.WorkDir = cwd
 	if rel, err := filepath.Rel(repoRoot, cwd); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
 		req.WorkSubdir = rel
@@ -75,15 +73,6 @@ func runWindowsRunCLI(args []string) int {
 		for i, p := range req.Artifacts {
 			req.Artifacts[i] = path.Join(filepath.ToSlash(rel), filepath.ToSlash(p))
 		}
-	}
-	if branch, baseSHA := gitship.DefaultBranch(repoRoot); branch != "" && !gitship.Shallow(repoRoot) {
-		if gitship.PushSnapshot(repoRoot, req.RemoteGitURL, req.SnapshotRef+"-base", baseSHA) == nil {
-			req.BaseRef, req.BaseBranch = req.SnapshotRef+"-base", branch
-		}
-	}
-	if err := gitship.PushSnapshot(repoRoot, req.RemoteGitURL, req.SnapshotRef, sha); err != nil {
-		fmt.Fprintln(os.Stderr, "takt worker windows-run:", err)
-		return 1
 	}
 	start := time.Now()
 	res := RunExec(context.Background(), req, os.Stdout)
@@ -100,6 +89,30 @@ func runWindowsRunCLI(args []string) int {
 		_ = os.RemoveAll(checkout)
 	}
 	return res.ExitCode
+}
+
+// shipWindowsRun puts a snapshot of repoRoot, without the files takt.yml's
+// exclude names, into the bare repository req's VM is given.
+func shipWindowsRun(repoRoot string, req *ExecRequest) error {
+	ex, err := config.Excludes(repoRoot)
+	if err != nil {
+		return err
+	}
+	snap, err := gitship.TakeSnapshot(repoRoot, ex)
+	if err != nil {
+		return err
+	}
+	for _, p := range ex.Unused(snap.Used) {
+		fmt.Fprintf(os.Stderr, "takt worker windows-run: warning: exclude %s matches no file, so nothing is left out for it: check its spelling\n", p)
+	}
+	req.RepoID = ex.StoreID("windows-run")
+	req.SnapshotRef = "refs/takt/windows-run"
+	if branch, baseSHA := gitship.DefaultBranch(repoRoot); branch != "" && !gitship.Shallow(repoRoot) && len(ex) == 0 {
+		if gitship.PushSnapshot(repoRoot, req.RemoteGitURL, req.SnapshotRef+"-base", baseSHA) == nil {
+			req.BaseRef, req.BaseBranch = req.SnapshotRef+"-base", branch
+		}
+	}
+	return gitship.PushSnapshot(repoRoot, req.RemoteGitURL, req.SnapshotRef, snap.SHA)
 }
 
 // joinQuotedWords writes argv as takt run's client does: single-quoted

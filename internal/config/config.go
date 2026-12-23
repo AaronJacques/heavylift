@@ -17,6 +17,7 @@ type Config struct {
 	Secrets      map[string]SecretSource // resolved by the submitter, sealed to the worker
 	Jobs         map[string]Job          // named jobs, run with `takt run <name>`
 	Windows      WindowsConfig           // what the project's Windows jobs need
+	Exclude      []string                // versioned files that never leave this machine, .gitignore patterns
 	With         []string                // other local repositories every job builds against, absolute
 	Move         []string                // project commands that always start a job unless exempted by local
 	Local        []string                // commands the agents' hook lets run in the session (takt hook pre-tool)

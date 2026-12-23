@@ -983,6 +983,7 @@ type Job struct {
 	GitCommit   string   `json:"git_commit,omitempty"`
 	RepoID      string   `json:"repo_id,omitempty"`
 	SnapshotRef string   `json:"snapshot_ref,omitempty"`
+	Excluded    int      `json:"excluded,omitempty"`    // files takt.yml's exclude kept on the submitting machine
 	BaseRef     string   `json:"base_ref,omitempty"`    // the default branch's commit, shipped beside the snapshot
 	BaseBranch  string   `json:"base_branch,omitempty"` // its name, e.g. main: checkouts get origin/<it>
 	// WithDirs are the other local repositories the job builds against, as

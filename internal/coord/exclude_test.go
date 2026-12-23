@@ -1,0 +1,265 @@
+package coord
+
+import (
+	"bytes"
+	"context"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"takt.now/takt/internal/gitship"
+	"takt.now/takt/internal/model"
+)
+
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func write(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, body := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// holding says where below dir each needle is: every file as it is, and
+// every object of every git repository there, reachable or not, packed or
+// not, borrowed ones included.
+func holding(t *testing.T, dir string, needles []string) (found map[string]string, objects int) {
+	t.Helper()
+	found = map[string]string{}
+	look := func(where string, b []byte) {
+		for _, n := range needles {
+			if bytes.Contains(b, []byte(n)) {
+				found[n] = where
+			}
+		}
+	}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if st, err := os.Stat(filepath.Join(p, "objects")); err == nil && st.IsDir() {
+				out, err := exec.Command("git", "-c", "safe.directory=*", "--git-dir", p, "cat-file", "--batch-all-objects", "--batch", "--unordered").Output()
+				if err != nil {
+					t.Fatalf("read every object of %s: %v", p, err)
+				}
+				objects += bytes.Count(out, []byte(" blob "))
+				look("an object in "+p, out)
+			}
+			return nil
+		}
+		if d.Type().IsRegular() {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			look(p, b)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found, objects
+}
+
+// The promise of exclude: once a job is shipped, neither the coordinator
+// nor the worker holds the content of a file it names: not today's, not an
+// uncommitted edit's, not an old commit's, not a deleted file's, and not
+// that of a submodule or a --with repository.
+func TestExcludedContentReachesNoOtherMachine(t *testing.T) {
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'gc.auto=0' 'maintenance.auto=false'")
+	cache := t.TempDir()
+	t.Setenv("TAKT_CACHE_DIR", cache)
+	c, cfg := remoteFleet(t)
+	linkWorker(t, c, "w1", false)
+	cl := NewRemoteClient(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	base := t.TempDir()
+	app, lib, tools := filepath.Join(base, "webapp"), filepath.Join(base, "libsrc"), filepath.Join(base, "tools")
+	like := strings.Repeat("\"key\": \"a value both files share\"\n", 400) // so git packs prod.json and dev.json as deltas of one another
+	for _, d := range []string{app, lib, tools} {
+		_ = os.MkdirAll(d, 0o755)
+		gitIn(t, d, "init", "-q", "-b", "main")
+	}
+	write(t, lib, map[string]string{"lib.c": "int x;\n", "keys/dev.pem": "MARK-lib-old\n"})
+	gitIn(t, lib, "add", "-A")
+	gitIn(t, lib, "commit", "-qm", "one")
+	write(t, lib, map[string]string{"keys/dev.pem": "MARK-lib-new\n"})
+	gitIn(t, lib, "commit", "-qam", "two")
+
+	write(t, tools, map[string]string{"tool.sh": "true\n", "token.txt": "MARK-tools\n", "takt.yml": "exclude: token.txt\n"})
+	gitIn(t, tools, "add", "-A")
+	gitIn(t, tools, "commit", "-qm", "one")
+
+	write(t, app, map[string]string{"prod.json": like + "MARK-old\n", "dev.json": like + "dev\n", "gone.p12": "MARK-gone\n", "Dockerfile": "FROM scratch\nCOPY . .\n"})
+	gitIn(t, app, "add", "-A")
+	gitIn(t, app, "commit", "-qm", "one")
+	gitIn(t, app, "rm", "-q", "gone.p12")
+	write(t, app, map[string]string{"prod.json": like + "MARK-new\n"})
+	gitIn(t, app, "submodule", "-q", "add", lib, "vendor/lib")
+	write(t, app, map[string]string{"takt.yml": "exclude: [prod.json, '*.p12', vendor/lib/keys/]\nwith: ../tools\n"})
+	gitIn(t, app, "add", "-A")
+	gitIn(t, app, "commit", "-qm", "two")
+	gitIn(t, app, "update-ref", "refs/remotes/origin/main", "HEAD") // the default branch, which ships with a job otherwise
+	gitIn(t, app, "gc", "-q", "--aggressive", "--prune=now")
+	write(t, app, map[string]string{"prod.json": like + "MARK-uncommitted\n", "config/PROD.json": "MARK-untracked\n"})
+
+	marks := []string{"MARK-old", "MARK-new", "MARK-gone", "MARK-uncommitted", "MARK-untracked", "MARK-lib-old", "MARK-lib-new", "MARK-tools"}
+	ship := func(id string) model.Job {
+		t.Helper()
+		nctx, notes := WithNotes(ctx)
+		j := model.Job{ID: id, Command: "true", WorkDir: app}
+		if _, err := ShipProject(nctx, cl, nil, &j); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("notes: %q", notes.Lines())
+		if err := c.shipBundle(ctx, model.Machine{Name: "w1"}, j); err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range append([]model.WithRepo{{RepoID: j.RepoID, SnapshotRef: j.SnapshotRef}}, j.With...) {
+			job := id + string(rune('a'+i))
+			if _, _, err := gitship.WorkerClone("", r.RepoID, "", r.SnapshotRef, job); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := gitship.WorkerCheckout("", r.RepoID, "", r.SnapshotRef, job+"-native"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return j
+	}
+	check := func() {
+		t.Helper()
+		for _, dir := range []string{c.stateDir, cache} {
+			found, objects := holding(t, dir, marks)
+			for mark, where := range found {
+				t.Errorf("%s: %s", mark, where)
+			}
+			if objects == 0 {
+				t.Errorf("no object found below %s: the search looks in the wrong place", dir)
+			}
+		}
+	}
+	j := ship("j1")
+	check()
+	if j.Excluded != 4 || j.BaseRef != "" {
+		t.Errorf("%d files excluded, base %q; want 4 and none", j.Excluded, j.BaseRef)
+	}
+	if found, _ := holding(t, cache, []string{"dev\n"}); len(found) == 0 {
+		t.Error("the files exclude doesn't name are missing too")
+	}
+	// Again after an edit: what is new goes on top of the last snapshot.
+	write(t, app, map[string]string{"dev.json": like + "dev two\n"})
+	ship("j2")
+	check()
+
+	// The same search finds every one of them where they do belong.
+	if found, _ := holding(t, base, marks); len(found) != len(marks) {
+		t.Errorf("the search finds only %v in the source", found)
+	}
+}
+
+// A list Takt can't read or apply sends nothing, of any of the job's
+// repositories: the coordinator has no store afterwards.
+func TestNothingIsSentWhenExcludeCannotBeApplied(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"no list":         {"takt.yml": "exclude:\n"},
+		"not a list":      {"takt.yml": "exclude: {prod.json: true}\n"},
+		"broken yaml":     {"takt.yml": "exclude: [prod.json\n"},
+		"empty entry":     {"takt.yml": "exclude: ['']\n"},
+		"outside":         {"takt.yml": "exclude: ../prod.json\n"},
+		"backslash":       {"takt.yml": "exclude: 'config\\prod.json'\n"},
+		"below the top":   {"sub/takt.yml": "exclude: prod.json\n"},
+		"in a folder":     {"apps/takt.yml": "exclude: prod.json\n"},
+		"misspelled":      {"takt.yml": "excludes: prod.json\n"},
+		"under a job":     {"takt.yml": "jobs:\n  test:\n    run: x\n    exclude: prod.json\n"},
+		"in takt.toml":    {"takt.toml": "exclude = [\"prod.json\"]\n"},
+		"a copy":          {"takt.yml": "exclude: prod.json\n", "copy.json": "secret\n"},
+		"in the --with":   {"takt.yml": "with: ../tools\n", "../tools/takt.yml": "exclude: [\n"},
+		"the --with's":    {"takt.yml": "with: ../tools\n", "../tools/takt.toml": "exclude = [\"x\"]\n"},
+		"needs the image": {"takt.yml": "exclude: Dockerfile\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			app, tools, state := filepath.Join(base, "app"), filepath.Join(base, "tools"), filepath.Join(base, "state")
+			for _, d := range []string{app, tools} {
+				_ = os.MkdirAll(d, 0o755)
+				gitIn(t, d, "init", "-q")
+			}
+			write(t, app, map[string]string{"prod.json": "secret\n", "Dockerfile": "FROM scratch\n", "sub/x": "x\n"})
+			write(t, app, files)
+			j := model.Job{ID: "j", Command: "true", WorkDir: filepath.Join(app, "sub")}
+			_, err := ShipProject(context.Background(), NewClient(state), nil, &j)
+			if err == nil {
+				t.Fatal("it shipped")
+			}
+			t.Log(err)
+			if stores, _ := filepath.Glob(filepath.Join(state, "repos", "*")); len(stores) > 0 {
+				t.Fatalf("sent %v", stores)
+			}
+		})
+	}
+}
+
+// What is left out is said as the job is sent, and so is a pattern that
+// names nothing, most likely a typo: in the notes, which takt run (the
+// agents' hook too) prints and the MCP server puts in its tool result.
+func TestExcludeSaysWhatStaysAndWhatMatchesNothing(t *testing.T) {
+	base := t.TempDir()
+	app, lib := filepath.Join(base, "webapp"), filepath.Join(base, "libsrc")
+	for _, d := range []string{app, lib} {
+		_ = os.MkdirAll(d, 0o755)
+		gitIn(t, d, "init", "-q")
+	}
+	write(t, lib, map[string]string{"keys/dev.pem": "a\n"})
+	gitIn(t, lib, "add", "-A")
+	gitIn(t, lib, "commit", "-qm", "one")
+	write(t, app, map[string]string{"prod.json": "b\n", "Dockerfile": "FROM scratch\n"})
+	gitIn(t, app, "submodule", "-q", "add", lib, "vendor/lib")
+	gitIn(t, app, "add", "-A")
+	gitIn(t, app, "commit", "-qm", "one")
+	ship := func(list string) (model.Job, string) {
+		t.Helper()
+		write(t, app, map[string]string{"takt.yml": "exclude: " + list + "\n"})
+		ctx, notes := WithNotes(context.Background())
+		j := model.Job{ID: "j", Command: "true", WorkDir: app}
+		if _, err := ShipProject(ctx, NewClient(t.TempDir()), nil, &j); err != nil {
+			t.Fatal(err)
+		}
+		return j, strings.Join(notes.Lines(), "\n")
+	}
+	// vendor/lib/keys/ names files of the submodule only: no typo.
+	j, said := ship("[prod.json, vendor/lib/keys/, '!dev.json']")
+	if j.Excluded != 2 || !strings.Contains(said, "2 files stay on this machine") || strings.Contains(said, "warning") {
+		t.Errorf("%d files: %s", j.Excluded, said)
+	}
+	j, said = ship("[prod.json, prdo.json]")
+	if j.Excluded != 1 || !strings.Contains(said, "1 file stays on this machine") || !strings.Contains(said, `warning: exclude "prdo.json" in `+filepath.Join("webapp", "takt.yml")+" matches no file") {
+		t.Errorf("%d files: %s", j.Excluded, said)
+	}
+	// A list that matches nothing today still sends no history.
+	j, said = ship("prdo.json")
+	if j.Excluded != 0 || !strings.Contains(said, "warning") || j.RepoID == gitship.RepoID(app) {
+		t.Errorf("%d files, store %s: %s", j.Excluded, j.RepoID, said)
+	}
+}

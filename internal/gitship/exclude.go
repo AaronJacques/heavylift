@@ -108,6 +108,21 @@ func (e Excludes) Match(paths []string) (out map[string]bool, used map[string]bo
 // PatternKey names pattern p of r's list, the same from any repository.
 func (r ExcludeRule) PatternKey(p string) string { return r.File + "\x00" + p }
 
+// Unused names the patterns of the repository's own list that match no
+// file, by Match's used: most likely misspelled. A list above it may name
+// files elsewhere.
+func (e Excludes) Unused(used map[string]bool) []string {
+	var out []string
+	for _, r := range e {
+		for _, p := range r.Patterns {
+			if r.Prefix == "" && !strings.HasPrefix(p, "!") && !used[r.PatternKey(p)] {
+				out = append(out, fmt.Sprintf("%q in %s", p, filepath.Join(filepath.Base(filepath.Dir(r.File)), filepath.Base(r.File))))
+			}
+		}
+	}
+	return out
+}
+
 // StoreID is the store of repoID's snapshots under e: another list is
 // another store, so none holds what a later list keeps out.
 func (e Excludes) StoreID(repoID string) string {
@@ -239,4 +254,22 @@ func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapsh
 
 func splitZ(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == 0 })
+}
+
+// Superproject is the repository repoRoot is a submodule of, "" for none.
+func Superproject(repoRoot string) (string, error) {
+	out, err := outputGitEnv(repoRoot, OwnEnv(), "rev-parse", "--show-superproject-working-tree")
+	return strings.TrimSpace(out), err
+}
+
+// FilesBelow lists the files with one of names in the folders below
+// repoRoot's top that a snapshot takes in: versioned ones, and new ones git
+// doesn't ignore.
+func FilesBelow(repoRoot string, names ...string) ([]string, error) {
+	args := []string{"ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"}
+	for _, n := range names {
+		args = append(args, ":(glob,icase)*/**/"+n)
+	}
+	out, err := outputGitEnv(repoRoot, OwnEnv(), args...)
+	return splitZ(out), err
 }

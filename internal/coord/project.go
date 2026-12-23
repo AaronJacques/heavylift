@@ -3,6 +3,7 @@ package coord
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -111,25 +112,40 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 		}
 	}
 
-	shallow := gitship.Shallow(repoRoot)
-	if shallow {
-		note(ctx, "%s is a shallow clone, so the job gets its working tree without the git history (git fetch --unshallow there ships the history too)", filepath.Base(repoRoot))
+	if cfg != nil && len(cfg.Exclude) > 0 && !sameDir(cfgRoot, repoRoot) {
+		return nil, fmt.Errorf("%s: exclude belongs in the takt.yml at the repository's top, %s, where it holds for every folder", filepath.Join(cfgRoot, "takt.yml"), repoRoot)
 	}
 	ships, err := takeSnapshots(repoRoot, cfg, j)
 	if err != nil {
 		return nil, err
+	}
+	own := ships.list[0]
+	if spec != nil {
+		for _, p := range append([]string{spec.Source, spec.Dockerfile}, spec.Compose...) {
+			if ships.keptBack(p) {
+				return nil, fmt.Errorf("the job's image comes from %s, which exclude in takt.yml keeps on this machine", p)
+			}
+		}
+	}
+	for _, line := range ships.notes() {
+		note(ctx, "%s", line)
+	}
+	shallow := gitship.Shallow(repoRoot)
+	if shallow && !own.filtered {
+		note(ctx, "%s is a shallow clone, so the job gets its working tree without the git history (git fetch --unshallow there ships the history too)", filepath.Base(repoRoot))
 	}
 	for _, s := range ships.list {
 		if err := cl.PushSnapshot(ctx, s.root, s.repoID, s.ref, s.sha); err != nil {
 			return nil, fmt.Errorf("ship %s: %w", s.what, err)
 		}
 	}
-	own := ships.list[0]
+	j.Excluded = len(ships.kept)
 	j.RepoID, j.SnapshotRef, j.GitCommit = own.repoID, own.ref, own.sha
 	// The default branch goes along, so checkouts have origin/main for tools
 	// that compare against it (undercover, changed-files lint).
-	// A shallow clone's default branch has no history to ship either.
-	if branch, baseSHA := gitship.DefaultBranch(repoRoot); branch != "" && !shallow {
+	// A shallow clone's default branch has no history to ship either, and
+	// under exclude no history goes at all.
+	if branch, baseSHA := gitship.DefaultBranch(repoRoot); branch != "" && !shallow && !own.filtered {
 		if err := cl.PushSnapshot(ctx, repoRoot, own.repoID, own.ref+"-base", baseSHA); err == nil {
 			j.BaseRef, j.BaseBranch = own.ref+"-base", branch
 		}
@@ -190,28 +206,98 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 type shipment struct {
 	root, repoID, ref, sha string
 	what                   string // for messages
+	inside                 bool   // it is in the job's own checkout: the checkout itself, or a submodule
+	filtered               bool   // exclude applies to it: no history, and a store of its own
 }
 
 // shipments are a job's snapshots, its own repository's first.
-type shipments struct{ list []shipment }
+type shipments struct {
+	list  []shipment
+	kept  []string           // the files exclude keeps here: from the top of the job's own checkout, or absolute for a repository beside it
+	rules []gitship.Excludes // of each repository
+	used  map[string]bool    // the patterns that name a file, of any of them (PatternKey)
+}
 
-// take snapshots the repository at root, to be sent as ref.
-func (s *shipments) take(root, ref, what string) (shipment, error) {
-	sha, err := gitship.SnapshotCommit(root)
+// take snapshots the repository at root, to be sent as ref, without the
+// files exclude names. place is where it is in the job's own checkout: "."
+// for that itself, "" for a repository beside it.
+func (s *shipments) take(root, ref, what, place string) (shipment, error) {
+	ex, err := config.Excludes(root)
 	if err != nil {
 		return shipment{}, err
 	}
-	sh := shipment{root: root, repoID: gitship.RepoID(root), ref: ref, sha: sha, what: what}
+	snap, err := gitship.TakeSnapshot(root, ex)
+	if err != nil {
+		return shipment{}, err
+	}
+	s.rules = append(s.rules, ex)
+	maps.Copy(s.used, snap.Used)
+	for _, f := range snap.Left {
+		if place == "" {
+			f = filepath.Join(root, filepath.FromSlash(f))
+		} else {
+			f = path.Join(place, f)
+		}
+		s.kept = append(s.kept, f)
+	}
+	sh := shipment{root: root, repoID: ex.StoreID(gitship.RepoID(root)), ref: ref, sha: snap.SHA, what: what, inside: place != "", filtered: len(ex) > 0}
 	s.list = append(s.list, sh)
 	return sh, nil
+}
+
+// keptBack says whether exclude kept the file at p, from the top of the
+// job's own checkout, on this machine; in any case, as exclude reads it.
+func (s *shipments) keptBack(p string) bool {
+	return p != "" && slices.ContainsFunc(s.kept, func(f string) bool { return strings.EqualFold(f, path.Clean(filepath.ToSlash(p))) })
+}
+
+// unused are the exclude patterns that match no file.
+func (s *shipments) unused() []string {
+	var out []string
+	for _, ex := range s.rules {
+		for _, p := range ex.Unused(s.used) {
+			if !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// notes are what the submitter should know of exclude before anything is sent.
+func (s *shipments) notes() []string {
+	var out []string
+	for _, p := range s.unused() {
+		out = append(out, fmt.Sprintf("warning: exclude %s matches no file, so nothing is left out for it: check its spelling", p))
+	}
+	switch filtered := slices.ContainsFunc(s.list, func(sh shipment) bool { return sh.filtered }); {
+	case s.list[0].filtered:
+		out = append(out, filesStay(len(s.kept))+" on this machine (exclude in takt.yml), and so does the git history: no origin/main, git log or git describe in the job")
+	case filtered:
+		out = append(out, filesStay(len(s.kept))+" on this machine (exclude in takt.yml)")
+	}
+	return out
+}
+
+func filesStay(n int) string {
+	if n == 1 {
+		return "1 file stays"
+	}
+	return fmt.Sprintf("%d files stay", n)
+}
+
+func sameDir(a, b string) bool {
+	x, err1 := os.Stat(a)
+	y, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(x, y)
 }
 
 // takeSnapshots snapshots everything j ships and sends none of it: when
 // one of them fails, nothing has left this machine. It records the
 // repositories beside and inside the job's own on j.
 func takeSnapshots(repoRoot string, cfg *config.Config, j *model.Job) (*shipments, error) {
-	s := &shipments{}
-	own, err := s.take(repoRoot, fmt.Sprintf("refs/takt/snap-%d", time.Now().UnixNano()), "git snapshot")
+	s := &shipments{used: map[string]bool{}}
+	own, err := s.take(repoRoot, fmt.Sprintf("refs/takt/snap-%d", time.Now().UnixNano()), "git snapshot", ".")
 	if err != nil {
 		return nil, fmt.Errorf("snapshot %s: %w", filepath.Base(repoRoot), err)
 	}
@@ -267,7 +353,7 @@ func (s *shipments) takeWith(repoRoot, snapRef string, dirs []string, j *model.J
 		// repository (or of another --with) shares its RepoID, so its
 		// mirror, and under one ref the last snapshot pushed would be
 		// every checkout's.
-		sh, err := s.take(root, fmt.Sprintf("%s-with-%d", snapRef, i+1), "--with "+root)
+		sh, err := s.take(root, fmt.Sprintf("%s-with-%d", snapRef, i+1), "--with "+root, "")
 		if err != nil {
 			return fmt.Errorf("snapshot --with %s: %w", root, err)
 		}
@@ -319,7 +405,7 @@ func (s *shipments) takeSubmodules(repoRoot, snapRef string, j *model.Job) error
 	}
 	for i, p := range paths {
 		dir := filepath.Join(repoRoot, filepath.FromSlash(p))
-		sh, err := s.take(dir, fmt.Sprintf("%s-sub-%d", snapRef, i+1), "submodule "+p)
+		sh, err := s.take(dir, fmt.Sprintf("%s-sub-%d", snapRef, i+1), "submodule "+p, p)
 		if err != nil {
 			return fmt.Errorf("snapshot submodule %s: %w", p, err)
 		}
