@@ -168,3 +168,29 @@ func TestAHeldJobWakesItsMachine(t *testing.T) {
 		t.Fatalf("woke %q", n)
 	}
 }
+
+// A power cut that outlasts the wait for the link ends the run without a
+// word. The job is held, for all Takt knows it still runs, and starts again
+// on the same machine, the only one there is, once that one is back.
+func TestAJobOutlivesALongPowerCutOnTheOnlyMachine(t *testing.T) {
+	shortReattachWait(t)
+	winPC := newFakeWorker()
+	c, drop := fakeFleet(t, t.TempDir(), "win-pc", winPC)
+	j, err := c.Submit(shippedJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedTimes(t, winPC, 1)
+	winPC.reboot()
+	drop()
+	waitFor(t, "status to say the job is held", 20*time.Second, func() bool {
+		st, err := c.Status()
+		return err == nil && len(st.Running) == 1 && strings.Contains(st.Running[0].WaitReason, "Takt doesn't start it twice")
+	})
+	time.Sleep(3 * LinkReattachWait)
+	linkWorkerCalls(t, c, "win-pc", false, winPC.calls("win-pc"))
+	startedTimes(t, winPC, 2)
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateRunning || got.RunnerLost != 1 || got.Retries != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
