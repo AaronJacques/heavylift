@@ -82,6 +82,128 @@ func TestAnOpenGPUCheckWakesAndKeepsAWindowsMachineAwake(t *testing.T) {
 	}
 }
 
+// With one GPU machine in the fleet, a job doesn't stay behind when the
+// check failed for something that passes: it wakes the machine for the next
+// try, once an hour at most, and lets it sleep in between. A failure that
+// someone must fix first neither wakes it nor keeps it awake.
+func TestAWaitingJobWakesAWindowsMachineForEachGPUCheck(t *testing.T) {
+	const step, day = 30 * time.Second, 24 * time.Hour
+	for _, tc := range []struct {
+		name          string
+		asleep, fix   bool // asleep when the job comes; the failure needs a person
+		pinned        bool
+		passes        time.Duration // when the cause is gone, 0 for never
+		fewest, wakes int
+	}{
+		{name: "awake at first", fewest: 18, wakes: 24},
+		{name: "asleep at first", asleep: true, fewest: 18, wakes: 24},
+		{name: "a job for that machine alone", pinned: true, fewest: 18, wakes: 24},
+		{name: "passes after five hours", passes: 5 * time.Hour, fewest: 4, wakes: 6},
+		{name: "needs a person", fix: true},
+		{name: "asleep, needs a person", asleep: true, fix: true, fewest: 1, wakes: 1},
+	} {
+		c, slept, woke := powerCoord(t)
+		begin := time.Now()
+		job := cudaContainerJob()
+		m := sleepyWindowsGPU("checking")
+		if tc.pinned {
+			m.Features = append(m.Features, "on:win-pc")
+			job.Needs.Features = append(job.Needs.Features, "on:win-pc")
+		}
+		m.LastProbeAt = begin
+		if tc.asleep {
+			m.Online, m.AsleepSince = false, begin
+		}
+		var failedAt, checkedFrom, lastWake time.Time // of the worker's last check, of the one that runs, and Takt's last wake
+		if !tc.asleep {
+			checkedFrom = begin
+		}
+		wakes, started, up := 0, time.Duration(0), time.Duration(0)
+		for at := time.Duration(0); at < day; at += step {
+			now := begin.Add(at)
+			if m.Online { // its worker, which checks for a minute
+				up += step
+				if checkedFrom.IsZero() && !tc.fix && now.Sub(failedAt) >= model.ContainerGPURetry {
+					checkedFrom = now
+				}
+				note := model.ReadyItem{What: model.ContainerGPUWhat, Detail: "checking"}
+				switch {
+				case checkedFrom.IsZero() || now.Sub(checkedFrom) >= time.Minute:
+					if !checkedFrom.IsZero() {
+						failedAt, checkedFrom = now, time.Time{}
+						if tc.passes > 0 && at >= tc.passes {
+							m.Docker.GPUCaps = []string{"cuda"}
+						}
+					}
+					note.Detail = model.ContainerGPUFailed + "exit status 1"
+					if !tc.fix {
+						note.RetryInSec = int((model.ContainerGPURetry - now.Sub(failedAt)) / time.Second)
+					}
+				}
+				m.Readiness, m.LastProbeAt = []model.ReadyItem{note}, now
+			}
+			acts := sched.Plan(sched.Snapshot{Now: now, Machines: []model.Machine{m}, Queued: []model.Job{job}})
+			if len(acts) == 1 && acts[0].Kind == sched.ActionStart {
+				started = at
+				break
+			}
+			c.mu.Lock()
+			c.powerTickLocked([]model.Machine{m}, nil, []model.Job{job}, nil, now)
+			woken, toSleep := c.wokeAt["win-pc"].Equal(now), m.Online && at > 0 && c.lastBusy["win-pc"].Equal(now)
+			c.mu.Unlock()
+			switch {
+			case woken:
+				if got(woke) != "win-pc" {
+					t.Fatalf("%s: not woken", tc.name)
+				}
+				if wakes++; !lastWake.IsZero() && now.Sub(lastWake) < model.ContainerGPURetry {
+					t.Errorf("%s: woken again after %s", tc.name, now.Sub(lastWake))
+				}
+				lastWake = now
+				m.Online, m.AsleepSince = true, time.Time{}
+				if failedAt.IsZero() {
+					checkedFrom = now
+				}
+				c.mu.Lock()
+				c.noteConnectedLocked("win-pc", true, now)
+				c.mu.Unlock()
+			case toSleep:
+				if got(slept) != "win-pc" {
+					t.Fatalf("%s: not put to sleep", tc.name)
+				}
+				m.Online, m.AsleepSince = false, now
+			}
+		}
+		if wakes < tc.fewest || wakes > tc.wakes {
+			t.Errorf("%s: woken %d times, want %d to %d", tc.name, wakes, tc.fewest, tc.wakes)
+		}
+		if (tc.passes > 0) != (started > 0) || started > tc.passes+2*time.Hour {
+			t.Errorf("%s: started after %s", tc.name, started)
+		}
+		if up > day/4 {
+			t.Errorf("%s: awake for %s of a day", tc.name, up)
+		}
+	}
+}
+
+// A job whose machine checks again by itself waits for that, not for a
+// person: an agent's takt run doesn't give up on it.
+func TestAGPUCheckThatRunsAgainNeedsNoPerson(t *testing.T) {
+	now := time.Now()
+	m := sleepyWindowsGPU(model.ContainerGPUFailed + "exit status 1; Takt checks again in 50 min, or when takt doctor runs")
+	m.Readiness[0].RetryInSec, m.LastProbeAt = 3000, now
+	words := func() waitWords {
+		return waitWordsFor(cudaContainerJob(), []model.MachineStatus{{Machine: m}}, map[string]sched.Usage{}, "", nil, false, now)
+	}
+	if w := words(); w.person || w.short != "Waits for win-pc to check its containers' GPU" || !strings.HasSuffix(w.why, "gives containers no GPU yet: exit status 1; Takt checks again in 50 min, or when takt doctor runs") {
+		t.Errorf("awake: %+v", w)
+	}
+	m.Online, m.AsleepSince = false, now
+	if w := words(); w.person || w.short != "Waits for win-pc to wake" || !strings.HasSuffix(w.why, "asleep, and its Linux VM (WSL 2) gives containers no GPU yet: exit status 1") {
+		t.Errorf("asleep: %+v", w)
+	}
+}
+
 // A machine that is awake and proved it, or one that is away but could run
 // the job, comes before one whose containers' GPU is open.
 func TestAnOpenGPUCheckHoldsNoJobAnotherMachineRuns(t *testing.T) {
@@ -137,7 +259,7 @@ func TestAJobWhoseWSLGPUIsGoneWaitsInTheQueue(t *testing.T) {
 		return sched.Plan(sched.Snapshot{Now: now, Machines: ms, Queued: []model.Job{back}}),
 			waitWordsFor(back, []model.MachineStatus{{Machine: ms[0]}}, map[string]sched.Usage{}, "", nil, false, now)
 	}
-	if acts, w := place(); len(acts) != 0 || w.why != "needs cuda; waits for win-pc: its Linux VM (WSL 2) gives containers no GPU: "+why {
+	if acts, w := place(); len(acts) != 0 || w.person || w.why != "needs cuda; waits for win-pc: its Linux VM (WSL 2) gives containers no GPU yet: "+why {
 		t.Errorf("%+v, waits: %q", acts, w.why)
 	}
 	// Its next probes say the same, then that a check passed.

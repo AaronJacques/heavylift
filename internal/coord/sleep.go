@@ -79,7 +79,8 @@ func (c *Coordinator) noteWakeFailed(name string) {
 // keepsAwakeLocked says why an idle machine m must not sleep yet, or "":
 // it dialed in and no scheduling pass has run with its fresh probe; a
 // queued job can run only there (pinned to it); or Takt woke it for a job
-// that is still queued.
+// that is still queued. A job whose GPU its worker has said containers there
+// don't reach is no such job.
 func (c *Coordinator) keepsAwakeLocked(m model.Machine, unplaced []model.Job, history map[string]model.HistoryStats, now time.Time) string {
 	if at, ok := c.connectedAt[m.Name]; ok && !c.sawFresh[m.Name] {
 		if m.Online && !m.LastProbeAt.Before(at) {
@@ -89,8 +90,12 @@ func (c *Coordinator) keepsAwakeLocked(m model.Machine, unplaced []model.Job, hi
 	}
 	queued := map[string]bool{}
 	for _, j := range unplaced {
+		n := sched.EffectiveNeeds(j, history)
+		if sched.GPUSaidNo(m, j, n, now) {
+			continue
+		}
 		queued[j.ID] = true
-		for _, f := range sched.EffectiveNeeds(j, history).Features {
+		for _, f := range n.Features {
 			if strings.HasPrefix(f, "on:") && m.HasFeature(f) {
 				return "job " + j.ID + " can run only there"
 			}
@@ -98,7 +103,7 @@ func (c *Coordinator) keepsAwakeLocked(m model.Machine, unplaced []model.Job, hi
 	}
 	for id, at := range c.wokeFor[m.Name] {
 		if !queued[id] || now.Sub(at) >= wokenForHold {
-			delete(c.wokeFor[m.Name], id) // started, placed elsewhere, gone, or held long enough
+			delete(c.wokeFor[m.Name], id) // started, placed elsewhere, gone, answered, or held long enough
 			continue
 		}
 		return "Takt woke it for job " + id
@@ -494,7 +499,7 @@ func (c *Coordinator) powerTickForLocked(machines []model.Machine, running, unpl
 			if m.CommandPower && targets[j.ID] != m.Name {
 				continue
 			}
-			if targets[j.ID] == m.Name || sched.MachineFitsStatic(sched.OnceGPUChecked(awake), j, sched.EffectiveNeeds(j, history), now) {
+			if targets[j.ID] == m.Name || sched.MachineFitsStatic(sched.OnceGPUChecked(awake, now), j, sched.EffectiveNeeds(j, history), now) {
 				name := m.Name
 				if c.wokeAt == nil {
 					c.wokeAt = map[string]time.Time{}
@@ -550,7 +555,7 @@ func (c *Coordinator) powerTickForLocked(machines []model.Machine, running, unpl
 		}
 		wanted := false
 		for _, j := range unplaced {
-			if sched.MachineFitsStatic(sched.OnceGPUChecked(m), j, sched.EffectiveNeeds(j, history), now) {
+			if sched.MachineFitsStatic(sched.OnceGPUChecked(m, now), j, sched.EffectiveNeeds(j, history), now) {
 				wanted = true
 				break
 			}

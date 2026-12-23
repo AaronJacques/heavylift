@@ -165,6 +165,29 @@ func TestPlanLinuxVMGPU(t *testing.T) {
 	}
 }
 
+// The coordinator hears when a check that failed runs again, unless someone
+// must change something on the machine first.
+func TestAFailedGPUCheckSaysWhenItRunsAgain(t *testing.T) {
+	now := time.Now()
+	st := linuxVMGPU{Error: "exit status 1", At: now, Key: "k", Version: model.BuildVersion}
+	for _, tc := range []struct {
+		fix   string
+		after time.Duration
+		want  int
+	}{
+		{"", 10 * time.Minute, 3000},
+		{"", time.Hour - time.Millisecond, 1},
+		{"", 2 * time.Hour, 1}, // due: it starts now
+		{wslGPUDriverFix, 10 * time.Minute, 0},
+		{wslGPUDriverFix, 2 * time.Hour, 0},
+	} {
+		st.Fix = tc.fix
+		if p := planLinuxVMGPU(st, "k", false, false, false, now.Add(tc.after)); p.Note == nil || p.Note.RetryInSec != tc.want {
+			t.Errorf("fix %q, %s after: %+v, want %d", tc.fix, tc.after, p.Note, tc.want)
+		}
+	}
+}
+
 // What the worker remembers is the last check: a pass clears the error, a
 // failure withdraws what a pass before it offered.
 func TestRecordLinuxVMGPU(t *testing.T) {

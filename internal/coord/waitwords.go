@@ -180,7 +180,7 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 		}
 		// A Windows machine that is away, and whose containers' GPU is open or
 		// failed its check: name it, and what the check said.
-		if on, why, open := sched.AwayGPUWait(all, j, n); on != "" {
+		if on, why, open := sched.AwayGPUWait(all, j, n, now); on != "" {
 			short := "Waits for " + on
 			if open {
 				short += " to wake"

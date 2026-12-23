@@ -2,6 +2,7 @@ package coord
 
 import (
 	"slices"
+	"time"
 
 	"takt.now/takt/internal/model"
 )
@@ -17,7 +18,8 @@ func (c *Coordinator) requeueWithoutGPU(j model.Job, name, why string) {
 	if m, ok, _ := c.store.GetMachine(name); ok && m.Docker != nil {
 		m.Docker.GPUCaps = nil
 		m.Readiness = append(slices.DeleteFunc(m.Readiness, func(r model.ReadyItem) bool { return r.What == model.ContainerGPUWhat }),
-			model.ReadyItem{What: model.ContainerGPUWhat, Detail: model.ContainerGPUFailed + why})
+			model.ReadyItem{What: model.ContainerGPUWhat, Detail: model.ContainerGPUFailed + why,
+				RetryInSec: int(model.ContainerGPURetry / time.Second)})
 		_ = c.store.UpdateMachine(m)
 	}
 	c.mu.Unlock()

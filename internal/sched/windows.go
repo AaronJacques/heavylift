@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"takt.now/takt/internal/model"
 )
@@ -218,7 +219,7 @@ func InWindowsVM(m model.Machine, j model.Job) bool {
 const wslGivesContainers = "its Linux VM (WSL 2) gives containers "
 
 // WSLNoGPUYet starts the refusal of a Windows machine that hasn't finished
-// checking whether containers reach its GPU.
+// checking whether containers reach its GPU, or checks again by itself.
 const WSLNoGPUYet = wslGivesContainers + "no GPU yet: "
 
 // WSLGPURefusal is why container job j, sized n, can't use the GPU it asks
@@ -252,10 +253,11 @@ func WSLGPURefusal(m model.Machine, j model.Job, n model.Needs) Refusal {
 		if r.What != model.ContainerGPUWhat {
 			continue
 		}
-		if why, failed := strings.CutPrefix(r.Detail, model.ContainerGPUFailed); failed {
+		why, failed := strings.CutPrefix(r.Detail, model.ContainerGPUFailed)
+		if failed && r.RetryInSec == 0 {
 			return Refusal{State: vm + "no GPU: " + why}
 		}
-		return Refusal{State: WSLNoGPUYet + r.Detail, Busy: true}
+		return Refusal{State: WSLNoGPUYet + why, Busy: true}
 	}
 	return Refusal{State: vm + "no GPU: its worker is older than the coordinator and can't check it; it takes the job once it updates"}
 }
@@ -264,17 +266,38 @@ func WSLGPURefusal(m model.Machine, j model.Job, n model.Needs) Refusal {
 // containers reach its GPU: for whether a machine is worth waking, or
 // keeping awake, for a job. It is m itself unless that is still open: the
 // check is due or running, or the worker is from before it. A check that
-// failed is an answer.
-func OnceGPUChecked(m model.Machine) model.Machine {
-	if !NativeWindows(m) || m.Docker == nil || !m.HasFeature("cuda") || m.Docker.HasGPUCap("cuda") {
+// failed is an answer until its next try is due, if it has one: so a job
+// that waits wakes a sleeping machine for each try, and not in between.
+func OnceGPUChecked(m model.Machine, now time.Time) model.Machine {
+	if !gpuUnproven(m) || gpuSaidNo(m, now) {
 		return m
 	}
+	return withContainerCuda(m)
+}
+
+// gpuUnproven says whether m is a Windows machine with a card that no
+// container in its Linux VM has proven to use.
+func gpuUnproven(m model.Machine) bool {
+	return NativeWindows(m) && m.Docker != nil && m.HasFeature("cuda") && !m.Docker.HasGPUCap("cuda")
+}
+
+// gpuSaidNo says whether m's worker has answered that containers don't
+// reach its GPU, and has nothing to add now.
+func gpuSaidNo(m model.Machine, now time.Time) bool {
 	for _, r := range m.Readiness {
-		if r.What == model.ContainerGPUWhat && strings.HasPrefix(r.Detail, model.ContainerGPUFailed) {
-			return m
+		if r.What == model.ContainerGPUWhat {
+			return strings.HasPrefix(r.Detail, model.ContainerGPUFailed) &&
+				(r.RetryInSec == 0 || now.Before(m.LastProbeAt.Add(time.Duration(r.RetryInSec)*time.Second)))
 		}
 	}
-	return withContainerCuda(m)
+	return false
+}
+
+// GPUSaidNo says whether container job j, sized n, waits for a GPU that m's
+// worker has said containers there don't reach: until its next try is due,
+// m needn't stay awake for the job.
+func GPUSaidNo(m model.Machine, j model.Job, n model.Needs, now time.Time) bool {
+	return gpuUnproven(m) && m.HasFeature("linux-vm") && gpuSaidNo(m, now) && WSLGPURefusal(m, j, n) != Refusal{}
 }
 
 func withContainerCuda(m model.Machine) model.Machine {
@@ -288,9 +311,9 @@ func withContainerCuda(m model.Machine) model.Machine {
 // waits for when every machine that could run it is away and what keeps it
 // from that one is its containers' GPU, not proven yet or failed its
 // check; and why: "asleep, and its Linux VM (WSL 2) gives containers no GPU
-// yet: ...". open says there is no answer yet, so it is worth waking. on is
-// "" without such a machine.
-func AwayGPUWait(machines []model.Machine, j model.Job, n model.Needs) (on, why string, open bool) {
+// yet: ...". open says Takt wakes it for that by itself, now or once its next
+// try is due. on is "" without such a machine.
+func AwayGPUWait(machines []model.Machine, j model.Job, n model.Needs, now time.Time) (on, why string, open bool) {
 	for _, m := range machines {
 		if m.Online && !m.Asleep() || StoppedFor(m, j) || !FeaturesFit(m, j, n) {
 			continue
@@ -301,7 +324,8 @@ func AwayGPUWait(machines []model.Machine, j model.Job, n model.Needs) (on, why 
 		if !NativeWindows(m) || m.Docker == nil || !RunsKind(withContainerCuda(m), j, n) || on != "" && open {
 			continue
 		}
-		worth := RunsKind(OnceGPUChecked(m), j, n)
+		refusal := WSLGPURefusal(m, j, n)
+		worth := refusal.Busy || RunsKind(OnceGPUChecked(m, now), j, n)
 		if on != "" && !worth {
 			continue
 		}
@@ -310,7 +334,7 @@ func AwayGPUWait(machines []model.Machine, j model.Job, n model.Needs) (on, why 
 			away = "asleep"
 		}
 		// Without when it checks again, or updates: not while it is away.
-		state, _, _ := strings.Cut(WSLGPURefusal(m, j, n).State, "; ")
+		state, _, _ := strings.Cut(refusal.State, "; ")
 		on, why, open = m.Name, away+", and "+state, worth
 	}
 	return on, why, open

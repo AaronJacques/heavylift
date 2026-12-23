@@ -2,6 +2,7 @@ package worker
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -133,7 +134,7 @@ func wslGPURun(root, libPath string) gpuRun {
 // linuxVMGPURetry is how long after a check that failed the worker tries
 // again by itself. Each one keeps the distro up for LinuxVMIdle after it,
 // so it must be well over that for the distro to stop in between.
-const linuxVMGPURetry = time.Hour
+const linuxVMGPURetry = model.ContainerGPURetry
 
 // wslGPUCheckMinFreeMB is the free GPU memory a check waits for.
 const wslGPUCheckMinFreeMB = 1024
@@ -234,7 +235,12 @@ func planLinuxVMGPU(st linuxVMGPU, key string, running, fresh, full bool, now ti
 	switch {
 	case st.Error != "":
 		n := note(model.ContainerGPUFailed + why + "; " + again)
-		n.Fix = st.Fix
+		if n.Fix = st.Fix; n.Fix == "" { // nothing someone must do first: it may pass by itself
+			n.RetryInSec = 1
+			if !start {
+				n.RetryInSec = max(1, int(math.Ceil(next.Sub(now).Seconds())))
+			}
+		}
 		return linuxVMGPUPlan{Note: n, Start: start}
 	case st.Full && !start:
 		return linuxVMGPUPlan{Note: note("waits for free GPU memory: the check found none; " + again)}

@@ -516,6 +516,10 @@ type ReadyItem struct {
 	Percent  int    `json:"percent,omitempty"` // download progress, 0-100
 	Blocking bool   `json:"blocking,omitempty"`
 	Info     bool   `json:"info,omitempty"` // nothing waits for it: the machine takes every job, and the note says what works less well until someone runs Fix
+	// RetryInSec is set on a ContainerGPUFailed whose cause may pass by
+	// itself: how long after this probe the worker checks again, at least 1.
+	// Without it, someone has to change something on the machine first.
+	RetryInSec int `json:"retry_in_sec,omitempty"`
 }
 
 // SetupFailed starts the Detail of a blocking readiness item whose setup
@@ -531,6 +535,11 @@ const ContainerGPUWhat = "Container GPU"
 // ContainerGPUFailed starts that item's Detail once the check failed;
 // without it the check runs or waits.
 const ContainerGPUFailed = "containers can't use it: "
+
+// ContainerGPURetry is how long after a check that failed the worker checks
+// again by itself, and so how often a waiting job may wake a sleeping
+// machine for it.
+const ContainerGPURetry = time.Hour
 
 // GitReadyWhat names the readiness item of a Linux or macOS machine without
 // git. (A Windows machine says it by not advertising the "git" feature.)

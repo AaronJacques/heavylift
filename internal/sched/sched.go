@@ -694,7 +694,7 @@ func Plan(snap Snapshot) []Action {
 				open := snap
 				open.Machines = slices.Clone(snap.Machines)
 				for i, m := range open.Machines {
-					open.Machines[i] = OnceGPUChecked(m)
+					open.Machines[i] = OnceGPUChecked(m, now)
 				}
 				w = wakeFor(open, j, n, waking, now)
 			}
