@@ -168,3 +168,28 @@ func TestAJobBiggerThanItsMachineStillWakesIt(t *testing.T) {
 		t.Fatalf("woke %s for a job big has the size for", n)
 	}
 }
+
+// A job that learned to be bigger than every machine runs with less on the
+// one that is awake, with no fallback machine in the fleet either: waking
+// a smaller one for it did nothing but wake it, for each such job again.
+func TestNoSleeperIsWokenForAJobAnAwakeMachineClamps(t *testing.T) {
+	c, _, woke := powerCoord(t)
+	for _, m := range []model.Machine{
+		{Name: "big", OS: "linux", Online: true, Cores: 16, MemTotalMB: 65536, MemAvailMB: 60000, Features: []string{"linux"}},
+		{Name: "nas", OS: "linux", Cores: 4, MemTotalMB: 4096, Features: []string{"linux"}, Power: ready(), AutoSleep: true, AsleepSince: time.Now().Add(-time.Hour)},
+	} {
+		if err := c.store.UpsertMachine(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full := queueJob(t, c, model.Job{ID: "full", Needs: model.Needs{Cores: 16, MemMB: 40000}})
+	full.State, full.Machine, full.StartedAt = model.StateRunning, "big", time.Now()
+	if err := c.store.SaveJob(full); err != nil {
+		t.Fatal(err)
+	}
+	queueJob(t, c, model.Job{ID: "j", Needs: model.Needs{Cores: 2, MemMB: 80 << 10}})
+	c.scheduleTick()
+	if n := got(woke); n != "" {
+		t.Fatalf("woke %s for a job big takes", n)
+	}
+}

@@ -223,3 +223,50 @@ func TestAFallbackMachineIsNoMachineToWake(t *testing.T) {
 		t.Fatalf("%+v", acts)
 	}
 }
+
+// A job bigger than every machine runs with less, where a machine is awake
+// for it. No sleeping one is woken then, and else only the biggest.
+func TestAJobBiggerThanEveryMachineWakesOnlyTheBiggest(t *testing.T) {
+	now := time.Now()
+	server := func(name string, memMB int, asleep bool) model.Machine {
+		m := model.Machine{Name: name, OS: "linux", Online: true, Cores: 8, MemTotalMB: memMB, MemAvailMB: memMB, Features: []string{"linux"},
+			AutoSleep: true, Power: &power.Info{Wakeable: true, CanSuspend: true}}
+		if asleep {
+			m.Online, m.AsleepSince = false, now.Add(-time.Hour)
+		}
+		return m
+	}
+	off := func(m model.Machine) model.Machine { m.WakeFailures = model.MaxWakeTries; return m }
+	fallback := server("laptop", 24576, false)
+	fallback.Fallback = true
+	const huge = 80 << 10
+	for name, c := range map[string]struct {
+		machines []model.Machine
+		memMB    int
+		wakes    string
+	}{
+		"a bigger one is awake":          {[]model.Machine{server("big", 65536, false), server("nas", 4096, true)}, huge, ""},
+		"a smaller one is awake":         {[]model.Machine{server("nas", 4096, false), server("big", 65536, true)}, huge, ""},
+		"all asleep":                     {[]model.Machine{server("nas", 4096, true), server("big", 65536, true), server("mid", 32768, true)}, huge, "big"},
+		"two alike":                      {[]model.Machine{server("two", 65536, true), server("one", 65536, true)}, huge, "one"},
+		"the biggest won't wake":         {[]model.Machine{server("nas", 4096, true), off(server("big", 65536, true))}, huge, "nas"},
+		"only a fallback one awake":      {[]model.Machine{fallback, server("nas", 4096, true)}, huge, "nas"},
+		"too small a one is awake":       {[]model.Machine{server("tiny", 512, false), server("nas", 4096, true)}, huge, "nas"},
+		"it fits, though one is awake":   {[]model.Machine{server("nas", 4096, false), server("big", 65536, true)}, 32 << 10, "big"},
+		"it fits both that are asleep":   {[]model.Machine{server("nas", 4096, true), server("big", 65536, true)}, 2048, "nas big"},
+		"it fits only one that's asleep": {[]model.Machine{server("nas", 4096, true), server("big", 65536, true)}, 32 << 10, "big"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := model.Job{ID: "j", State: model.StateQueued, CreatedAt: now, SnapshotRef: "s", WorkDir: "/w", Needs: model.Needs{Cores: 2, MemMB: c.memMB}}
+			var woken []string
+			for _, m := range c.machines {
+				if WakesForWork(m) && FitsOnceAwake(c.machines, awakeAs(m), j, j.Needs, now) {
+					woken = append(woken, m.Name)
+				}
+			}
+			if got := strings.Join(woken, " "); got != c.wakes {
+				t.Fatalf("woke %q, want %q", got, c.wakes)
+			}
+		})
+	}
+}

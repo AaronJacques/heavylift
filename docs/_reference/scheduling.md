@@ -145,7 +145,7 @@ Building a project's image on a machine that hasn't it takes minutes (a Mac's Li
 
 ## Wake-on-demand
 
-Sleeping machines are capacity too. When a job has no feasible awake machine, or the best one would have to overcommit, and an asleep machine with auto-sleep on would take it outright, the coordinator wakes that machine with Wake-on-LAN and holds the job for it. Jobs held for the same machine count against it, so one wake isn't promised to more work than fits. If the machine isn't back within 3 minutes, the job overcommits after all.
+Sleeping machines are capacity too. When a job has no feasible awake machine, or the best one would have to overcommit, and an asleep machine with auto-sleep on would take it outright, the coordinator wakes that machine with Wake-on-LAN and holds the job for it. Jobs held for the same machine count against it, so one wake isn't promised to more work than fits. If the machine isn't back within 3 minutes, the job overcommits after all. A job bigger than every machine runs with less on one that is awake. Only when none is does Takt wake one for it, the biggest.
 
 An auto-sleep machine sleeps after 10 minutes with no jobs (or the time set for it with `takt machine set MACHINE --auto-sleep-after`), when nothing queued could run on it. See [Sleep and wake machines](/sleep-and-wake/).
 

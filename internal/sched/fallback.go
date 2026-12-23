@@ -1,6 +1,7 @@
 package sched
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -99,23 +100,39 @@ func ableFor(machines []model.Machine, j model.Job, n model.Needs, now time.Time
 	return nil
 }
 
-// leastOf is n at the smallest size a clamped job runs with.
+// leastOf is n at the smallest size a clamped job runs with (ClampNeeds).
 func leastOf(n model.Needs) model.Needs {
-	n.MemMB, n.Cores = 0, 1
+	n.MemMB, n.Cores = min(n.MemMB, MinLearnedMemMB), 1
 	return n
 }
 
-// FitsOnceAwake says whether m, shown as it will be awake, runs j, sized n:
-// it is big enough, or no machine is and j runs there with less. Without
-// the second, nothing ever woke the only machine for a job that had learned
-// to be bigger than it.
+// FitsOnceAwake says whether Takt wakes m, shown as it will be awake, for j,
+// sized n: m is big enough. When no machine is, j runs with less on one that
+// is awake, and only without such a one is a machine woken for it, the
+// biggest: nothing else would ever start a job that had learned to be bigger
+// than the only machine there is.
 func FitsOnceAwake(machines []model.Machine, m model.Machine, j model.Job, n model.Needs, now time.Time) bool {
 	if MachineFitsStatic(m, j, n, now) {
 		return true
 	}
-	return MachineFitsStatic(m, j, leastOf(n), now) && !slices.ContainsFunc(machines, func(o model.Machine) bool {
-		return !o.Fallback && couldRun(o, j, n, now)
+	least := leastOf(n)
+	return MachineFitsStatic(m, j, least, now) && !slices.ContainsFunc(machines, func(o model.Machine) bool {
+		switch {
+		case o.Fallback || o.Name == m.Name:
+			return false
+		case couldRun(o, j, n, now) || MachineFitsStatic(o, j, least, now):
+			return true
+		}
+		return !o.CommandPower && WakesForWork(o) && couldRun(o, j, least, now) && givesMore(o, m, j)
 	})
+}
+
+// givesMore says whether a gives clamped job j more memory than b, or as
+// much and more cores; of two alike it is the first by name.
+func givesMore(a, b model.Machine, j model.Job) bool {
+	am, _ := MemMaxMB(a, j)
+	bm, _ := MemMaxMB(b, j)
+	return cmp.Or(cmp.Compare(am, bm), cmp.Compare(bookableCores(a), bookableCores(b)), cmp.Compare(b.Name, a.Name)) > 0
 }
 
 // couldRun says whether m runs j once it is awake and idle, whatever keeps
