@@ -103,3 +103,16 @@ func TestExcludeInTheWrongPlace(t *testing.T) {
 		})
 	}
 }
+
+// Quoted, an entry keeps the spaces around it: a file's name can end in one.
+func TestExcludeKeepsQuotedSpaces(t *testing.T) {
+	dir := realDir(t)
+	excludeRepo(t, dir, map[string]string{"takt.yml": "exclude: ['prod.json ', a ]\n"})
+	ex, err := Excludes(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hit, _, err := ex.Match([]string{"prod.json "}); err != nil || !hit["prod.json "] || ex[0].Patterns[1] != "a" {
+		t.Errorf("%q: %v %v", ex[0].Patterns, hit, err)
+	}
+}

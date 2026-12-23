@@ -2,6 +2,7 @@ package gitship
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,47 @@ func TestExcludePatternsReadLikeGitignore(t *testing.T) {
 	got, used, err := Excludes{{File: "takt.yml", Prefix: "vendor/lib", Patterns: []string{"vendor/lib/keys/", "vendor/lib/none"}}}.Match([]string{"keys/a", "lib.c"})
 	if err != nil || !got["keys/a"] || got["lib.c"] || len(used) != 1 {
 		t.Errorf("submodule: %v %v %v", got, used, err)
+	}
+}
+
+// An entry that is a file's name matches that file, whatever is in the name,
+// in any case and in either Unicode form.
+func TestExcludeMatchesAPlainName(t *testing.T) {
+	const nfc, nfd = "schl\u00fcssel.json", "schlu\u0308ssel.json"
+	for _, c := range []struct{ pattern, path string }{
+		{nfc, "SCHL\u00dcSSEL.json"},
+		{nfc, nfd},
+		{nfd, nfc},
+		{nfd, "a/SCHLU\u0308SSEL.JSON"},
+		{"\u0130.pem", "I\u0307.pem"},
+		{"app/[env]/keys.json", "app/[env]/keys.json"},
+		{"/app/[Env]/", "app/[env]/x/keys.json"},
+		{"[id].pem", "keys/[ID].pem"},
+		{"what?.json", "what?.json"},
+		{"a*b.json", "a*b.json"},
+		{"#keys", "a/#keys"},
+		{"prod.json ", "prod.json "},
+		{"prod.json  ", "prod.json  "},
+		{"prod.json ", "prod.json"},
+		{" prod.json", " prod.json"},
+		{" prod.json", "prod.json"},
+		{"my keys.json", "my keys.json"},
+		{"?prod.json", "!prod.json"},
+	} {
+		got, used, err := Excludes{{File: "takt.yml", Patterns: []string{c.pattern}}}.Match([]string{c.path, "other"})
+		if err != nil || !got[c.path] || got["other"] || len(used) != 1 {
+			t.Errorf("%q leaves %q in: %v %v", c.pattern, c.path, got, err)
+		}
+	}
+	// It still reads as a pattern, and ! takes back a plain name too.
+	got, _, err := Excludes{{File: "takt.yml", Patterns: []string{"app/[ab]/k", "app/[x]/", "!app/[x]/"}}}.Match([]string{"app/a/k", "app/[x]/k"})
+	if err != nil || !got["app/a/k"] || got["app/[x]/k"] {
+		t.Errorf("%v %v", got, err)
+	}
+	// Names that differ in case only, one of them a folder's: both are looked at.
+	got, _, err = Excludes{{File: "takt.yml", Patterns: []string{"prod.json"}}}.Match([]string{"Config", "config/prod.json", "Prod.json", "prod.json", "prod.json/a"})
+	if want := map[string]bool{"config/prod.json": true, "Prod.json": true, "prod.json": true, "prod.json/a": true}; err != nil || !maps.Equal(got, want) {
+		t.Errorf("%v %v, want %v", got, err, want)
 	}
 }
 

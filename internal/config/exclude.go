@@ -25,6 +25,13 @@ func (p *ymlParser) exclude(n *yaml.Node) ([]string, error) {
 	if len(l) == 0 {
 		return nil, p.errf(n, key, "names no file; list what stays on this machine, or remove the key")
 	}
+	if n.Kind == yaml.SequenceNode {
+		for i, item := range n.Content {
+			l[i] = quoted(item, l[i])
+		}
+	} else {
+		l[0] = quoted(n, l[0])
+	}
 	for _, s := range l {
 		name := strings.TrimSpace(strings.TrimPrefix(s, "!"))
 		parts := strings.Split(name, "/")
@@ -38,6 +45,15 @@ func (p *ymlParser) exclude(n *yaml.Node) ([]string, error) {
 		}
 	}
 	return l, nil
+}
+
+// quoted is entry s of n with the spaces around it, if they were written in
+// quotes: a file's name can end in one.
+func quoted(n *yaml.Node, s string) string {
+	if n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
+		return n.Value
+	}
+	return s
 }
 
 // meantExclude matches a key Takt doesn't read that was meant to be

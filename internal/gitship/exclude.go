@@ -13,6 +13,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // takt.yml's exclude: names versioned files that never leave the machine a
@@ -31,80 +35,277 @@ type ExcludeRule struct {
 // of each repository it is a submodule of. A file one of them names stays.
 type Excludes []ExcludeRule
 
-func (r ExcludeRule) match(repo string, patterns []string) (map[string]bool, error) {
-	list := filepath.Join(filepath.Dir(repo), "patterns")
+// fold is a name as the lists compare it: whatever the machine's file system
+// says, Prod.json is prod.json, SCHLÜSSEL is schlüssel, and an ü is one
+// however it was typed (one character, or a u and two dots).
+func fold(s string) string {
+	return norm.NFC.String(strings.Map(func(r rune) rune {
+		r = unicode.ToLower(r)
+		if r < utf8.RuneSelf {
+			return r
+		}
+		first := r
+		for o := unicode.SimpleFold(r); o != r; o = unicode.SimpleFold(o) {
+			first = min(first, o)
+		}
+		return unicode.ToLower(first)
+	}, norm.NFD.String(s)))
+}
+
+// ignoreLines are pattern p as lines of a .gitignore: as it reads there, and
+// as the plain name it may be too, so app/[env]/keys.json names that file.
+func ignoreLines(p string) []string {
+	p = fold(p)
+	not := ""
+	if strings.HasPrefix(p, "!") {
+		not, p = "!", p[1:]
+	}
+	short := strings.TrimSpace(p)
+	first := short
+	if strings.HasPrefix(short, "#") || strings.HasPrefix(short, "!") {
+		first = `\` + short // a name, neither a comment nor another !
+	}
+	var out []string
+	for _, l := range []string{first, plainName(short), plainName(p)} {
+		if !slices.Contains(out, not+l) {
+			out = append(out, not+l)
+		}
+	}
+	return out
+}
+
+// plainName is name in a .gitignore with nothing in it special.
+func plainName(name string) string {
+	var b strings.Builder
+	text := strings.TrimRight(name, " ")
+	for i, r := range text {
+		if strings.ContainsRune(`\*?[`, r) || i == 0 && (r == '#' || r == '!') {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String() + strings.Repeat(`\ `, len(name)-len(text))
+}
+
+// nameSet holds paths, in an empty repository, for git to hold lists
+// against: no .gitignore or setting of the project has a say.
+type nameSet struct {
+	dir     string
+	indexes []string            // files of dir's repository
+	paths   map[string][]string // the paths as they were given, by their folded name
+}
+
+// names puts paths, which sit under prefix in the repository a list is of,
+// into a nameSet in dir.
+func names(dir, prefix string, paths []string) (*nameSet, error) {
+	n := &nameSet{dir: dir, paths: map[string][]string{}}
+	if err := os.MkdirAll(filepath.Join(dir, "repo"), 0o755); err != nil {
+		return nil, err
+	}
+	if err := runGitEnv(filepath.Join(dir, "repo"), n.env(""), "init", "-q", "--template="); err != nil {
+		return nil, err
+	}
+	for _, p := range paths {
+		f := fold(path.Join(prefix, p))
+		n.paths[f] = append(n.paths[f], p)
+	}
+	// No index holds both config and config/prod.json (a file that became a
+	// folder, or Config beside config/): what is below another of the names
+	// goes into the next one.
+	var in []*bytes.Buffer
+	for f := range n.paths {
+		level := 0
+		for d := path.Dir(f); d != "." && d != "/"; d = path.Dir(d) {
+			if _, ok := n.paths[d]; ok {
+				level++
+			}
+		}
+		for len(in) <= level {
+			in = append(in, &bytes.Buffer{})
+		}
+		fmt.Fprintf(in[level], "100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 0\t%s\x00", f)
+	}
+	for i, b := range in {
+		index := filepath.Join(dir, fmt.Sprintf("index%d", i))
+		if err := inputGitEnv(filepath.Join(dir, "repo"), n.env(index), b, "-c", "core.ignorecase=false", "update-index", "-z", "--index-info"); err != nil {
+			return nil, err
+		}
+		n.indexes = append(n.indexes, index)
+	}
+	return n, nil
+}
+
+func (n *nameSet) env(index string) []string {
+	env := append(OwnEnv(), "GIT_DEFAULT_HASH=sha1") // of the blob in names
+	if index != "" {
+		env = append(env, "GIT_INDEX_FILE="+index)
+	}
+	return env
+}
+
+// match says which of n's paths patterns, read as one .gitignore, name.
+func (n *nameSet) match(patterns []string) (map[string]bool, error) {
+	list := filepath.Join(n.dir, "patterns")
 	var b strings.Builder
 	for _, p := range patterns {
-		if strings.HasPrefix(p, "#") {
-			p = `\` + p // a name, not a comment
+		for _, l := range ignoreLines(p) {
+			b.WriteString(l + "\n")
 		}
-		b.WriteString(p + "\n")
 	}
 	if err := os.WriteFile(list, []byte(b.String()), 0o600); err != nil {
 		return nil, err
 	}
-	// Whatever the machine's file system says, Prod.json is prod.json here.
-	out, err := outputGitEnv(repo, OwnEnv(), "-c", "core.ignorecase=true", "ls-files", "-z", "--cached", "--ignored", "--exclude-from="+list)
-	if err != nil {
-		return nil, err
-	}
 	hit := map[string]bool{}
-	for _, p := range splitZ(out) {
-		if r.Prefix != "" {
-			p = strings.TrimPrefix(p, r.Prefix+"/")
+	for _, index := range n.indexes {
+		out, err := outputGitEnv(filepath.Join(n.dir, "repo"), n.env(index), "-c", "core.ignorecase=true", "ls-files", "-z", "--cached", "--ignored", "--exclude-from="+list)
+		if err != nil {
+			return nil, err
 		}
-		hit[p] = true
+		for _, f := range splitZ(out) {
+			for _, p := range n.paths[f] {
+				hit[p] = true
+			}
+		}
 	}
 	return hit, nil
 }
 
-// Match says which of paths (slash-separated, from the repository's top)
-// e keeps out, and which patterns (PatternKey) match any. Git decides, in
-// an empty repository, so no .gitignore or setting has a say.
-func (e Excludes) Match(paths []string) (out map[string]bool, used map[string]bool, err error) {
-	out, used = map[string]bool{}, map[string]bool{}
-	if len(e) == 0 {
-		return out, used, nil
+// eachRule calls fn with the names of paths as each rule of e sees them.
+func (e Excludes) eachRule(paths []string, fn func(r ExcludeRule, n *nameSet) error) error {
+	if len(e) == 0 || len(paths) == 0 {
+		return nil
 	}
 	tmp, err := os.MkdirTemp("", "takt-exclude-*")
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	defer os.RemoveAll(tmp)
-	env := append(OwnEnv(), "GIT_DEFAULT_HASH=sha1") // of the blob below
-	for i, r := range e {
-		repo := filepath.Join(tmp, fmt.Sprint(i), "repo")
-		if err := os.MkdirAll(repo, 0o755); err != nil {
-			return nil, nil, err
+	sets := map[string]*nameSet{}
+	for _, r := range e {
+		if sets[r.Prefix] == nil {
+			if sets[r.Prefix], err = names(filepath.Join(tmp, fmt.Sprint(len(sets))), r.Prefix, paths); err != nil {
+				return err
+			}
 		}
-		if err := runGitEnv(repo, env, "init", "-q", "--template="); err != nil {
-			return nil, nil, err
+		if err := fn(r, sets[r.Prefix]); err != nil {
+			return err
 		}
-		var in bytes.Buffer
-		for _, p := range paths {
-			fmt.Fprintf(&in, "100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 0\t%s\x00", path.Join(r.Prefix, p))
-		}
-		if err := inputGitEnv(repo, env, &in, "-c", "core.ignorecase=false", "update-index", "-z", "--index-info"); err != nil {
-			return nil, nil, err
-		}
-		hit, err := r.match(repo, r.Patterns)
+	}
+	return nil
+}
+
+// Match says which of paths (slash-separated, from the repository's top)
+// e keeps out, and which patterns (PatternKey) match any; one that starts
+// with ! when what it names is there. Git decides.
+func (e Excludes) Match(paths []string) (out map[string]bool, used map[string]bool, err error) {
+	out, used = map[string]bool{}, map[string]bool{}
+	err = e.eachRule(paths, func(r ExcludeRule, n *nameSet) error {
+		hit, err := n.match(r.Patterns)
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
-		for p := range hit {
-			out[p] = true
-		}
+		maps.Copy(out, hit)
 		for _, p := range r.Patterns {
-			one, err := r.match(repo, []string{p})
+			one, err := n.match([]string{strings.TrimPrefix(p, "!")})
 			if err != nil {
-				return nil, nil, err
+				return err
 			}
 			if len(one) > 0 {
 				used[r.PatternKey(p)] = true
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	return out, used, nil
+}
+
+// Uncovered is a file that a list keeps on this machine and another lets go.
+type Uncovered struct {
+	Path, Pattern string
+	Rule          ExcludeRule
+}
+
+// Uncovered are the files of paths that a list in others keeps here and e
+// doesn't, unless e says of them that they may go (a pattern with !).
+func (e Excludes) Uncovered(others Excludes, paths []string) ([]Uncovered, error) {
+	// All that any of them could name, in one go: most often nothing.
+	var all, may Excludes
+	byPrefix := map[string]int{}
+	for _, r := range others {
+		i, ok := byPrefix[r.Prefix]
+		if !ok {
+			i = len(all)
+			byPrefix[r.Prefix] = i
+			all = append(all, ExcludeRule{Prefix: r.Prefix})
+		}
+		for _, p := range r.Patterns {
+			if !strings.HasPrefix(p, "!") && !slices.Contains(all[i].Patterns, p) {
+				all[i].Patterns = append(all[i].Patterns, p)
+			}
+		}
+	}
+	for _, r := range e {
+		a := ExcludeRule{Prefix: r.Prefix}
+		for _, p := range r.Patterns {
+			if name, ok := strings.CutPrefix(p, "!"); ok {
+				a.Patterns = append(a.Patterns, name)
+			}
+		}
+		if len(a.Patterns) > 0 {
+			may = append(may, a)
+		}
+	}
+	named, err := all.names(paths)
+	if err != nil || len(named) == 0 {
+		return nil, err
+	}
+	left := slices.Sorted(maps.Keys(named))
+	for _, covered := range []Excludes{e, may} {
+		hit, err := covered.names(left)
+		if err != nil {
+			return nil, err
+		}
+		left = slices.DeleteFunc(left, func(p string) bool { return hit[p] })
+	}
+	var out []Uncovered
+	seen := map[string]bool{}
+	err = others.eachRule(left, func(r ExcludeRule, n *nameSet) error {
+		hit, err := n.match(r.Patterns)
+		if err != nil || len(hit) == 0 {
+			return err
+		}
+		for _, p := range r.Patterns {
+			if strings.HasPrefix(p, "!") {
+				continue
+			}
+			one, err := n.match([]string{p})
+			if err != nil {
+				return err
+			}
+			for _, f := range left {
+				if one[f] && hit[f] && !seen[f] {
+					seen[f] = true
+					out = append(out, Uncovered{Path: f, Pattern: p, Rule: r})
+				}
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// names are those of paths that e keeps out: Match without the patterns.
+func (e Excludes) names(paths []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	err := e.eachRule(paths, func(r ExcludeRule, n *nameSet) error {
+		hit, err := n.match(r.Patterns)
+		maps.Copy(out, hit)
+		return err
+	})
+	return out, err
 }
 
 // PatternKey names pattern p of r's list, the same from any repository.
