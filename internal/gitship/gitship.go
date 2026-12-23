@@ -164,7 +164,7 @@ func TakeSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
 	}
 	var s Snapshot
 	if len(ex) > 0 {
-		if s, err = ex.drop(repoRoot, env, headFiles); err != nil {
+		if s, err = ex.drop(repoRoot, env, head, headFiles); err != nil {
 			return Snapshot{}, fmt.Errorf("exclude: %w", err)
 		}
 	}
@@ -174,10 +174,10 @@ func TakeSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
 	}
 	tree := strings.TrimSpace(treeOut)
 
-	alone := len(ex) > 0 || head != "" && Shallow(repoRoot)
+	s.Alone = len(ex) > 0 || Shallow(repoRoot)
 	// If tree matches HEAD's tree, reuse HEAD directly.
-	if head != "" && !alone {
-		headTreeOut, err := gitCmd("-C", repoRoot, "rev-parse", "HEAD^{tree}").Output()
+	if head != "" && !s.Alone {
+		headTreeOut, err := gitCmd("-C", repoRoot, "rev-parse", head+"^{tree}").Output()
 		if err == nil && strings.TrimSpace(string(headTreeOut)) == tree {
 			s.SHA = head
 			return s, nil
@@ -201,7 +201,7 @@ func TakeSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
 		}
 	}
 	commitEnv = append(commitEnv, "GIT_AUTHOR_DATE="+date, "GIT_COMMITTER_DATE="+date)
-	if head != "" && !alone {
+	if head != "" && !s.Alone {
 		args = append(args, "-p", head)
 	}
 	commitOut, err := outputGitEnv(repoRoot, commitEnv, args...)

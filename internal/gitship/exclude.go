@@ -469,6 +469,14 @@ type Snapshot struct {
 	Left []string
 	Used map[string]bool // the patterns that matched a file (PatternKey)
 	Back []string        // the files in it that a list elsewhere keeps and its own takes back (config.Lists.Take)
+	// Alone says it has no parent, so no history goes along: under rules, and
+	// in a shallow clone.
+	Alone bool
+	// Base is the default branch's commit, BaseBranch its name, "" for none:
+	// what may be sent beside the snapshot. Whoever sends it sends this one.
+	// The branch itself can move on while the snapshot is on its way, to a
+	// commit that no list was held against.
+	Base, BaseBranch string
 }
 
 type indexEntry struct{ mode, blob, path string }
@@ -499,8 +507,8 @@ var emptyBlobs = map[string]bool{
 }
 
 // drop takes the files e names out of the index in env, which holds
-// repoRoot's working tree. head are the last commit's files.
-func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapshot, error) {
+// repoRoot's working tree. head are the files of sha, the last commit.
+func (e Excludes) drop(repoRoot string, env []string, sha string, head []indexEntry) (Snapshot, error) {
 	entries, err := indexEntries(repoRoot, env)
 	if err != nil {
 		return Snapshot{}, err
@@ -542,7 +550,7 @@ func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapsh
 	// And as any commit before it had them.
 	past := map[string]string{}
 	if len(head) > 0 {
-		if past, err = e.pastContent(repoRoot, hit, entries); err != nil {
+		if past, err = e.pastContent(repoRoot, sha, hit, entries); err != nil {
 			return Snapshot{}, err
 		}
 	}
@@ -578,11 +586,11 @@ func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapsh
 	return s, nil
 }
 
-// pastContent is what the files e names held in earlier commits and a file
+// pastContent is what the files e names held in sha or before and a file
 // that travels holds now: that one's blob, and the name it was under. It
 // looks where the files in hit are, and where the list says one is; the
 // whole history, for one deleted elsewhere, would take seconds.
-func (e Excludes) pastContent(repoRoot string, hit map[string]bool, entries []indexEntry) (map[string]string, error) {
+func (e Excludes) pastContent(repoRoot, sha string, hit map[string]bool, entries []indexEntry) (map[string]string, error) {
 	only := map[string]bool{}
 	for p := range hit {
 		only[p] = true
@@ -625,7 +633,7 @@ func (e Excludes) pastContent(repoRoot string, hit map[string]bool, entries []in
 	}
 	was := map[string][]string{} // the names a blob that goes was under
 	var paths []string
-	err := history(repoRoot, []string{"HEAD"}, slices.Sorted(maps.Keys(only)), func(p, blob string) {
+	err := history(repoRoot, []string{sha}, slices.Sorted(maps.Keys(only)), func(p, blob string) {
 		if goes[blob] && !slices.Contains(was[blob], p) {
 			was[blob] = append(was[blob], p)
 			paths = append(paths, p)

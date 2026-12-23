@@ -34,7 +34,8 @@ type otherList struct {
 
 // Take snapshots the repository at root without the files its lists name.
 // It refuses when a list of another state of the clone names a file that
-// would be sent, in the history that goes along too.
+// would be sent, in the history that goes along too: the snapshot's, and
+// that of its Base.
 func (s *Lists) Take(root string) (gitship.Excludes, gitship.Snapshot, error) {
 	l, err := levels(root)
 	if err != nil {
@@ -45,7 +46,12 @@ func (s *Lists) Take(root string) (gitship.Excludes, gitship.Snapshot, error) {
 	if err != nil {
 		return nil, gitship.Snapshot{}, err
 	}
-	if snap.Back, err = s.covered(l, ex, snap.SHA); err != nil {
+	// Before the lists are read: what a fetch brings in between is a newer
+	// list then, and never a newer commit.
+	if !snap.Alone {
+		snap.BaseBranch, snap.Base = gitship.DefaultBranch(root)
+	}
+	if snap.Back, err = s.covered(l, ex, snap); err != nil {
 		return nil, gitship.Snapshot{}, err
 	}
 	if s.Used == nil {
@@ -58,16 +64,16 @@ func (s *Lists) Take(root string) (gitship.Excludes, gitship.Snapshot, error) {
 	return ex, snap, nil
 }
 
-// covered refuses commit sha when a list elsewhere keeps one of its files
+// covered refuses snap when a list elsewhere keeps one of its files
 // here, and names those that l's own lists take back from there.
-func (s *Lists) covered(l []level, ex gitship.Excludes, sha string) (sent []string, err error) {
+func (s *Lists) covered(l []level, ex gitship.Excludes, snap gitship.Snapshot) (sent []string, err error) {
 	others := s.elsewhere(l)
 	for _, l := range l {
 		if err := s.onlyBack(l); err != nil {
 			return nil, err
 		}
 	}
-	root := l[0].root
+	root, sha := l[0].root, snap.SHA
 	if len(others) == 0 && len(s.others[root]) == 0 {
 		return nil, nil
 	}
@@ -91,13 +97,13 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, sha string) (sent []stri
 		sent = append(sent, more...)
 		slices.Sort(sent)
 		sent = slices.Compact(sent)
-		if len(others) == 0 || len(ex) > 0 || gitship.Shallow(root) {
+		if len(others) == 0 || snap.Alone {
 			return sent, nil
 		}
 		// Without a list the history goes along.
 		revs := []string{sha}
-		if branch, base := gitship.DefaultBranch(root); branch != "" {
-			revs = append(revs, base)
+		if snap.Base != "" {
+			revs = append(revs, snap.Base)
 		}
 		if files, err = gitship.PastFiles(root, revs...); err != nil {
 			return nil, err

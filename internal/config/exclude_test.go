@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -240,4 +241,43 @@ func TestExcludesFromASubmoduleGitCannotPlace(t *testing.T) {
 			t.Errorf("%+v %v", ex, err)
 		}
 	})
+}
+
+// Base is the default branch as it was before the lists were read: what a
+// git fetch brings while they are is a list too many, never a commit too many.
+func TestTakeReadsTheDefaultBranchBeforeTheLists(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script stands in for git")
+	}
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := realDir(t)
+	excludeRepo(t, dir, map[string]string{"a.txt": "a\n"})
+	excludeGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+	was, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	excludeGit(t, dir, "commit", "-q", "--allow-empty", "-m", "two")
+	excludeGit(t, dir, "branch", "-q", "fetched")
+	excludeGit(t, dir, "reset", "-q", "--hard", "HEAD~1")
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *for-each-ref*) \"" + real + "\" \"$@\"; exec \"" + real + "\" -C \"" + dir + "\" update-ref refs/remotes/origin/main fetched;; esac\nexec \"" + real + "\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var lists Lists
+	_, snap, err := lists.Take(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.TrimSpace(string(was)); snap.Base != want || snap.BaseBranch != "main" {
+		t.Errorf("%s of %q would be sent, want %s", snap.Base, snap.BaseBranch, want)
+	}
+	if _, now := gitship.DefaultBranch(dir); now == strings.TrimSpace(string(was)) {
+		t.Error("origin/main never moved, so this tested nothing")
+	}
 }

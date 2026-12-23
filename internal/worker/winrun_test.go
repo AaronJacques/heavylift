@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"takt.now/takt/internal/gitship"
@@ -63,5 +65,59 @@ func TestWindowsRunLeavesExcludedFilesOut(t *testing.T) {
 		if err := shipWindowsRun(dir, &ExecRequest{RemoteGitURL: filepath.Join(t.TempDir(), "repo.git")}); err == nil {
 			t.Errorf("%q names nothing and was taken", yml)
 		}
+	}
+}
+
+// The VM gets the default branch as it was when the lists were held against
+// it: a git fetch right after that brings nothing nobody looked at.
+func TestWindowsRunSendsTheDefaultBranchThatWasChecked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script stands in for git")
+	}
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command(real, append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	put := func(dir, name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	put(dir, "a.txt", "a\n")
+	git("add", "-A")
+	git("commit", "-qm", "one")
+	checked := git("rev-parse", "HEAD")
+	git("update-ref", "refs/remotes/origin/main", checked)
+	put(dir, "prod.json", "MARK\n")
+	put(dir, "takt.yml", "exclude: prod.json\n")
+	git("add", "-A")
+	git("commit", "-qm", "list")
+	fetched := git("rev-parse", "HEAD")
+	git("reset", "-q", "--hard", checked)
+	// Git, and right after Takt listed the branches, the fetch.
+	bin := t.TempDir()
+	put(bin, "git", "#!/bin/sh\ncase \"$*\" in *for-each-ref*) \""+real+"\" \"$@\"; exec \""+real+"\" -C \""+dir+"\" update-ref refs/remotes/origin/main "+fetched+";; esac\nexec \""+real+"\" \"$@\"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	req := ExecRequest{RemoteGitURL: filepath.Join(t.TempDir(), "repo.git")}
+	if err := shipWindowsRun(dir, &req); err != nil {
+		t.Fatal(err)
+	}
+	if now := git("rev-parse", "refs/remotes/origin/main"); now != fetched {
+		t.Fatalf("origin/main is %s: no fetch came between", now)
+	}
+	all, err := exec.Command(real, "--git-dir", req.RemoteGitURL, "cat-file", "--batch-all-objects", "--batch").Output()
+	if err != nil || bytes.Contains(all, []byte("MARK")) || req.BaseBranch != "main" {
+		t.Errorf("%v, base %q, the VM is given:\n%s", err, req.BaseBranch, all)
 	}
 }

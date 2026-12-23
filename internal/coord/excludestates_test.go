@@ -2,6 +2,7 @@ package coord
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -424,4 +425,39 @@ func TestAListElsewhereThatStopsNothing(t *testing.T) {
 		gitIn(t, main, "commit", "-q", "--amend", "-am", "broken")
 		sent(t, old, state)
 	})
+}
+
+// The default branch goes along as it was when the lists were held against
+// it, not as a git fetch leaves it while the snapshot is on its way.
+func TestTheDefaultBranchGoesAsItWasChecked(t *testing.T) {
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'gc.auto=0' 'maintenance.auto=false'")
+	c, cfg := remoteFleet(t)
+	app := gitRepo(t, map[string]string{"a.txt": "a\n", "Dockerfile": "FROM scratch\n"})
+	checked := gitIn(t, app, "rev-parse", "HEAD")
+	gitIn(t, app, "update-ref", "refs/remotes/origin/main", checked)
+	gitIn(t, app, "checkout", "-qb", "next")
+	write(t, app, map[string]string{"takt.yml": "exclude: prod.json\n", "prod.json": "MARK\n"})
+	gitIn(t, app, "add", "-A")
+	gitIn(t, app, "commit", "-qm", "list")
+	fetched := gitIn(t, app, "rev-parse", "HEAD")
+	gitIn(t, app, "checkout", "-q", "-")
+	gitIn(t, app, "branch", "-qD", "next")
+
+	orig := writeBundle
+	writeBundle = func(repoRoot, ref, sha string, known []string, w io.Writer) error {
+		gitIn(t, app, "update-ref", "refs/remotes/origin/main", fetched)
+		return orig(repoRoot, ref, sha, known, w)
+	}
+	t.Cleanup(func() { writeBundle = orig })
+	j := model.Job{ID: "j", Command: "true", WorkDir: app}
+	if _, err := ShipProject(context.Background(), NewRemoteClient(cfg), nil, &j); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(c.stateDir, "repos", j.RepoID+".git")
+	if got := gitIn(t, store, "rev-parse", j.BaseRef); j.BaseBranch != "main" || got != checked {
+		t.Errorf("%s of %s was sent, want %s", got, j.BaseBranch, checked)
+	}
+	if found, n := holding(t, c.stateDir, []string{"MARK"}); len(found) > 0 || n == 0 {
+		t.Errorf("found %v in %d objects", found, n)
+	}
 }

@@ -125,8 +125,7 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 	for _, line := range ships.notes() {
 		note(ctx, "%s", line)
 	}
-	shallow := gitship.Shallow(repoRoot)
-	if shallow && !own.filtered {
+	if own.alone && !own.filtered {
 		note(ctx, "%s is a shallow clone, so the job gets its working tree without the git history (git fetch --unshallow there ships the history too)", filepath.Base(repoRoot))
 	}
 	for _, s := range ships.list {
@@ -140,9 +139,9 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 	// that compare against it (undercover, changed-files lint).
 	// A shallow clone's default branch has no history to ship either, and
 	// under exclude no history goes at all.
-	if branch, baseSHA := gitship.DefaultBranch(repoRoot); branch != "" && !shallow && !own.filtered {
-		if err := cl.PushSnapshot(ctx, repoRoot, own.repoID, own.ref+"-base", baseSHA); err == nil {
-			j.BaseRef, j.BaseBranch = own.ref+"-base", branch
+	if own.base != "" {
+		if err := cl.PushSnapshot(ctx, repoRoot, own.repoID, own.ref+"-base", own.base); err == nil {
+			j.BaseRef, j.BaseBranch = own.ref+"-base", own.baseBranch
 		}
 	}
 	if rel, relErr := filepath.Rel(repoRoot, j.WorkDir); relErr == nil && rel != "." && !strings.HasPrefix(rel, "..") {
@@ -215,6 +214,8 @@ type shipment struct {
 	what                   string // for messages
 	inside                 bool   // it is in the job's own checkout: the checkout itself, or a submodule
 	filtered               bool   // exclude applies to it: no history, and a store of its own
+	alone                  bool   // it has no history: filtered, or from a shallow clone
+	base, baseBranch       string // the default branch as the lists were held against it, "" for none
 }
 
 // shipments are a job's snapshots, its own repository's first.
@@ -247,7 +248,7 @@ func (s *shipments) take(root, ref, what, place string) (shipment, error) {
 		return out
 	}
 	s.kept, s.back = append(s.kept, named(snap.Left)...), append(s.back, named(snap.Back)...)
-	sh := shipment{root: root, repoID: ex.StoreID(gitship.RepoID(root)), ref: ref, sha: snap.SHA, what: what, inside: place != "", filtered: len(ex) > 0}
+	sh := shipment{root: root, repoID: ex.StoreID(gitship.RepoID(root)), ref: ref, sha: snap.SHA, what: what, inside: place != "", filtered: len(ex) > 0, alone: snap.Alone, base: snap.Base, baseBranch: snap.BaseBranch}
 	s.list = append(s.list, sh)
 	return sh, nil
 }

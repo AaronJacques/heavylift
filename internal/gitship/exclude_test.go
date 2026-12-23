@@ -400,3 +400,41 @@ func TestExcludeWhereAFileBecameAFolder(t *testing.T) {
 		t.Fatalf("%v %v", s, err)
 	}
 }
+
+// A snapshot is of one commit from start to end, also when HEAD moves on
+// while git reads the files (a commit made in the IDE, a pull).
+func TestASnapshotWhileHEADMoves(t *testing.T) {
+	// moving is a project whose HEAD goes to a commit without a past, with
+	// the files as they are on disk, as soon as git reads a.txt.
+	moving := func(t *testing.T, files map[string]string) (dir string, git func(...string) string) {
+		dir, git, put := excludeRepo(t, map[string]string{"a.txt": "one\n", "prod.json": "old secret\n"})
+		put("prod.json", "new secret\n")
+		git("commit", "-qam", "two")
+		first := git("rev-parse", "HEAD")
+		for name, body := range files {
+			put(name, body)
+		}
+		git("add", "-A")
+		to := git("commit-tree", git("write-tree"), "-m", "elsewhere")
+		git("reset", "-q", first)
+		put(".git/info/attributes", "a.txt filter=move\n")
+		git("config", "filter.move.clean", "git update-ref HEAD "+to+" && cat")
+		return dir, git
+	}
+	t.Run("the working tree goes, not the old commit's", func(t *testing.T) {
+		dir, git := moving(t, map[string]string{"a.txt": "two\n"})
+		s, err := TakeSnapshot(dir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := git("show", s.SHA+":a.txt"); got != "two" {
+			t.Errorf("a.txt is %q in the snapshot", got)
+		}
+	})
+	t.Run("old versions of an excluded file are still known", func(t *testing.T) {
+		dir, _ := moving(t, map[string]string{"copy.json": "old secret\n"})
+		if _, err := TakeSnapshot(dir, Excludes{{File: "takt.yml", Patterns: []string{"prod.json"}}}); err == nil || !strings.Contains(err.Error(), "copy.json") {
+			t.Errorf("the copy was taken: %v", err)
+		}
+	})
+}

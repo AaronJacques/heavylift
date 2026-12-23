@@ -110,9 +110,9 @@ func shipWindowsRun(repoRoot string, req *ExecRequest) error {
 	}
 	req.RepoID = ex.StoreID("windows-run")
 	req.SnapshotRef = "refs/takt/windows-run"
-	if branch, baseSHA := gitship.DefaultBranch(repoRoot); branch != "" && !gitship.Shallow(repoRoot) && len(ex) == 0 {
-		if gitship.PushSnapshot(repoRoot, req.RemoteGitURL, req.SnapshotRef+"-base", baseSHA) == nil {
-			req.BaseRef, req.BaseBranch = req.SnapshotRef+"-base", branch
+	if snap.Base != "" {
+		if gitship.PushSnapshot(repoRoot, req.RemoteGitURL, req.SnapshotRef+"-base", snap.Base) == nil {
+			req.BaseRef, req.BaseBranch = req.SnapshotRef+"-base", snap.BaseBranch
 		}
 	}
 	return gitship.PushSnapshot(repoRoot, req.RemoteGitURL, req.SnapshotRef, snap.SHA)
