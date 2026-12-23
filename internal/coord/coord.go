@@ -2579,6 +2579,8 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			// Submit: whether commands on it may send jobs to other
 			// machines. Never from a machine that has it off.
 			Submit *bool `json:"submit"`
+			// Fallback: it takes jobs only while the others are away.
+			Fallback *bool `json:"fallback"`
 			// MCP names the agent session that asks, for the log line.
 			MCP string `json:"mcp"`
 		}
@@ -2610,6 +2612,9 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		}
 		if in.Submit != nil && err == nil {
 			err = c.SetSubmit(r.PathValue("name"), *in.Submit, from)
+		}
+		if in.Fallback != nil && err == nil {
+			err = c.SetFallback(r.PathValue("name"), *in.Fallback, from)
 		}
 		if in.AutoSleepAfterSec != nil && err == nil {
 			err = c.SetAutoSleepAfter(r.PathValue("name"), time.Duration(*in.AutoSleepAfterSec)*time.Second, from)

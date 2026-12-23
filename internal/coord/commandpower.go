@@ -62,6 +62,9 @@ func (c *Coordinator) setPowerCommands(name string, p powerCommands) error {
 	if !ok || m.Coordinator || m.EphemeralJob != "" {
 		return fmt.Errorf("choose a joined worker for power commands")
 	}
+	if m.Fallback && p.Wake != "" {
+		return fmt.Errorf("%s is a fallback machine, which takes jobs only once the others are away: turn that off first (takt machine set %s --fallback off)", name, name)
+	}
 	if c.powerBusy[name] {
 		return errors.New("a power command is running")
 	}

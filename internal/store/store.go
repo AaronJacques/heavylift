@@ -145,6 +145,7 @@ func (s *Store) writeMachine(m model.Machine, rename, existing bool) error {
 		   WHEN ?3 THEN excluded.data
 		   ELSE json_patch(excluded.data,json_object(
              'submit_off', machines.data -> 'submit_off',
+             'fallback', machines.data -> 'fallback',
              'command_power', machines.data -> 'command_power',
              '_wake', machines.data -> '_wake',
              '_sleep', machines.data -> '_sleep',
@@ -206,18 +207,29 @@ func (s *Store) RenameMachine(from, to string) error {
 	cur.DrainingSince, cur.RemoveWhenDrained = old.DrainingSince, old.RemoveWhenDrained
 	cur.WindowsVMs, cur.MacOSVMs, cur.LinuxVM = old.WindowsVMs, old.MacOSVMs, old.LinuxVM
 	cur.MacNative = old.MacNative
-	cur.SubmitOff = old.SubmitOff
+	cur.SubmitOff, cur.Fallback = old.SubmitOff, old.Fallback
 	return s.writeMachine(cur, true, false)
 }
 
 // SetSubmitOff changes just the permission, without writing back stale
 // telemetry or recreating a machine that has since left.
 func (s *Store) SetSubmitOff(name string, off bool) error {
-	query := `UPDATE machines SET data=json_remove(data,'$.submit_off') WHERE name=?`
-	if off {
-		query = `UPDATE machines SET data=json_set(data,'$.submit_off',json('true')) WHERE name=?`
+	return s.setMachineFlag(name, "submit_off", off)
+}
+
+// SetFallback changes just the fallback role, as SetSubmitOff does the
+// permission.
+func (s *Store) SetFallback(name string, on bool) error {
+	return s.setMachineFlag(name, "fallback", on)
+}
+
+// setMachineFlag sets or removes one of a machine's true-or-absent keys.
+func (s *Store) setMachineFlag(name, key string, on bool) error {
+	query := `UPDATE machines SET data=json_remove(data,?1) WHERE name=?2`
+	if on {
+		query = `UPDATE machines SET data=json_set(data,?1,json('true')) WHERE name=?2`
 	}
-	result, err := s.db.Exec(query, name)
+	result, err := s.db.Exec(query, "$."+key, name)
 	if err != nil {
 		return err
 	}

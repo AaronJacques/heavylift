@@ -779,6 +779,9 @@ func runMachines(stateDir string) {
 		if m.AutoSleep && m.AutoSleepAfterSec != 0 {
 			desk += "  sleeps after " + model.IdleWords(m.SleepsAfter()) + " idle"
 		}
+		if m.Fallback {
+			desk += "  fallback"
+		}
 		if !m.MaySubmit() {
 			desk += "  not trusted"
 		}
@@ -1579,7 +1582,7 @@ func runMachineSet(stateDir string, args []string) {
 		{"--linux-vm", "linux_vm", "the Linux VM for containers", *linuxVM},
 	}
 	submit := o.submit
-	vals := map[string]string{"--auto-sleep": *auto, "--jobs": *jobs, "--interactive": *interactive, "--trusted": *submit}
+	vals := map[string]string{"--auto-sleep": *auto, "--jobs": *jobs, "--interactive": *interactive, "--trusted": *submit, "--fallback": *o.fallback}
 	for _, c := range caps {
 		vals[c.flag] = c.v
 	}
@@ -1601,7 +1604,7 @@ func runMachineSet(stateDir string, args []string) {
 	if !set && !values.any() && powerFlags == 0 {
 		fatal(usageErr("machine set", "say what to turn on or off"))
 	}
-	if name == "" && (values.any() || *auto != "" || *interactive != "" || *windows != "" || *macos != "" || *linuxVM != "" || *submit != "") {
+	if name == "" && (values.any() || *auto != "" || *interactive != "" || *windows != "" || *macos != "" || *linuxVM != "" || *submit != "" || *o.fallback != "") {
 		fatal(usageErr("machine set", "name the machine: takt machine set MACHINE ..."))
 	}
 	client := coord.NewClient(stateDir)
@@ -1690,6 +1693,17 @@ func runMachineSet(stateDir string, args []string) {
 			fmt.Printf("takt: %s is no longer trusted: commands there can't send jobs to other machines, cancel others' jobs, sleep and wake other machines, change their settings, or add and remove machines. New jobs automatically stay on %s with the requested isolation. Commands can still read status and wait on their own jobs.\n", name, name)
 		}
 	}
+	if *o.fallback != "" {
+		if err := client.SetFallback(context.Background(), name, *o.fallback == "on"); err != nil {
+			fatal(machineErr(name, err))
+		}
+		if *o.fallback == "on" {
+			fmt.Printf("takt: %s is a fallback machine: it takes jobs only while no other machine that could run them can be reached or woken, and never GPU jobs.\n", name)
+		} else {
+			fmt.Printf("takt: %s takes jobs like every other machine again.\n", name)
+		}
+	}
+	// Last: a machine that starts taking jobs has its role by then.
 	if *jobs != "" {
 		runStopUsing(stateDir, name, *jobs == "off")
 	}

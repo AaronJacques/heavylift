@@ -453,6 +453,7 @@ Examples:
   takt machine set build-box --windows on --auto-sleep on
   takt machine set build-box --auto-sleep-after 30m
   takt machine set guest-laptop --trusted off
+  takt machine set laptop --fallback on
   takt machine set burst-1 --wake-command 'gcloud compute instances start burst-1 --zone europe-west4-a' --sleep-command 'gcloud compute instances stop burst-1 --zone europe-west4-a'
 
 Usage:
@@ -469,6 +470,10 @@ Overflow workers:
 How Takt uses it:
   --jobs on|off       Run jobs there, or nothing (its running jobs go back
                       to the queue)
+  --fallback on|off   Use it only while no other machine that could run a
+                      job can be reached or woken: for a laptop you work on.
+                      It never gets GPU jobs, and Takt never wakes it for
+                      work. Off by default
   --auto-sleep on|off
                       Sleep it when idle (after 10 minutes unless
                       --auto-sleep-after says otherwise), and wake it when

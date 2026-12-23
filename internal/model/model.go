@@ -192,7 +192,11 @@ type Machine struct {
 	// sleep and wake other machines. Jobs stay on this machine automatically.
 	// Commands still read the fleet's status and wait on their own jobs. Off by
 	// default (see MaySubmit), and set only on the coordinator's machine.
-	SubmitOff    bool           `json:"submit_off,omitempty"`
+	SubmitOff bool `json:"submit_off,omitempty"`
+	// Fallback: it takes jobs only while no regular machine that could run
+	// them can be reached or woken, never GPU jobs, and Takt never wakes it
+	// for work (sched.FallbackFor). For a laptop someone works on.
+	Fallback     bool           `json:"fallback,omitempty"`
 	Laptop       bool           `json:"laptop,omitempty"`   // it has a battery: Interactive mode is on unless someone turned it off
 	Headless     bool           `json:"headless,omitempty"` // nobody sits at it (a cloud VM, a server with no display and nobody logged in at it): no desktop advice
 	VMDisks      []VMDisk       `json:"vm_disks,omitempty"` // the disks of the VMs Takt runs jobs in here, as last read
