@@ -29,6 +29,10 @@ Codex runs a hook only once you trust it. Open `/hooks` in Codex and trust `takt
 
 `takt status` and the dashboard show what it lacks and the command that fixes it. On Linux it's usually Docker: install it with buildx, as in [Linux notes](/installing/#linux-notes). A machine without git (Fedora and Arch cloud images have none, a new Mac has only Apple's placeholder) takes no job that ships code until git is installed; it picks it up within a minute, without a restart.
 
+## A Windows PC says "Container GPU"
+
+Its Linux containers can't use its NVIDIA card yet, and the note says why. Usually an update of the NVIDIA driver on Windows, or of WSL (`wsl --update`), fixes it. Then run `takt doctor` on that PC, which checks again at once. Its other jobs run meanwhile. See [CUDA in containers on Windows](/windows-and-macos/#cuda-in-containers-on-windows).
+
 ## A machine won't wake
 
 Wake-on-LAN must be on in its firmware and its network settings. A whole-machine install turns on the network settings itself; the firmware's are yours, and the dashed Auto-sleep button on the dashboard says what is still off. Packets don't cross routers, so an awake machine of the fleet must be on the same network. Cloud VMs can't be woken. See [Sleep and wake machines](/sleep-and-wake/).

@@ -6,6 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"takt.now/takt/internal/model"
 )
 
 // fakeWSLGPU is a tree with the files WSL shows a distro for an NVIDIA
@@ -106,6 +109,165 @@ func TestWSLGPUWhy(t *testing.T) {
 	} {
 		if wslGPUFull(out) != full {
 			t.Errorf("%q: full %v", out, !full)
+		}
+	}
+}
+
+// A Windows machine checks once whether containers reach its GPU, keeps a
+// pass until the driver or WSL changes, and tries a failure again after an
+// hour, or at once when something may have changed it.
+func TestPlanLinuxVMGPU(t *testing.T) {
+	now := time.Date(2026, 12, 4, 21, 0, 0, 0, time.UTC)
+	const key = "driver 566.36, WSL 2.6.1.0"
+	passed := linuxVMGPU{Caps: []string{"cuda"}, At: now.Add(-1000 * time.Hour), Key: key, Version: "0.0.9"}
+	failed := linuxVMGPU{Error: "line one\nline two", Fix: "update Windows", At: now.Add(-10 * time.Minute), Key: key, Version: model.BuildVersion}
+	inUse := linuxVMGPU{Full: true, At: now.Add(-10 * time.Minute), Key: key, Version: model.BuildVersion}
+	older := failed
+	older.Version = "0.0.9"
+	const checking, containersCant = "checking", model.ContainerGPUFailed
+	for _, tc := range []struct {
+		name                 string
+		st                   linuxVMGPU
+		key                  string
+		running, fresh, full bool
+		after                time.Duration
+		start                bool
+		note, fix            string // how the note starts; "" for none, and cuda offered
+	}{
+		{name: "never checked", key: key, start: true, note: checking},
+		{name: "running", key: key, running: true, fresh: true, note: checking},
+		{name: "passed", st: passed, key: key},
+		{name: "passed, asked to check again", st: passed, key: key, fresh: true},
+		{name: "passed, card full", st: passed, key: key, full: true},
+		{name: "passed, new driver", st: passed, key: "driver 572.16, WSL 2.6.1.0", start: true, note: checking},
+		{name: "passed, new WSL", st: passed, key: "driver 566.36, WSL 2.7.0.0", start: true, note: checking},
+		{name: "new driver, running", st: passed, key: "driver 572.16, WSL 2.6.1.0", running: true, note: checking},
+		{name: "failed", st: failed, key: key, note: containersCant + "line one / line two; Takt checks again in 50 min, or when takt doctor runs", fix: "update Windows"},
+		{name: "failed an hour ago", st: failed, key: key, after: 50 * time.Minute, start: true, note: containersCant + "line one / line two; Takt checks again now", fix: "update Windows"},
+		{name: "failed, asked to check again", st: failed, key: key, fresh: true, start: true, note: containersCant, fix: "update Windows"},
+		{name: "failed with another build", st: older, key: key, start: true, note: containersCant, fix: "update Windows"},
+		{name: "failed, new driver", st: failed, key: "driver 572.16, WSL 2.6.1.0", start: true, note: containersCant, fix: "update Windows"},
+		{name: "failed, checking again", st: failed, key: key, running: true, note: "checking again"},
+		{name: "never checked, card full", key: key, full: true, note: "waits for 1 GB of free GPU memory"},
+		{name: "failed, card full", st: failed, key: key, full: true, fresh: true, note: "waits for 1 GB of free GPU memory"},
+		{name: "found the card in use", st: inUse, key: key, note: "waits for free GPU memory: the check found none; Takt checks again in 50 min"},
+		{name: "found the card in use, an hour ago", st: inUse, key: key, after: time.Hour, start: true, note: checking},
+	} {
+		p := planLinuxVMGPU(tc.st, tc.key, tc.running, tc.fresh, tc.full, now.Add(tc.after))
+		if p.Start != tc.start || (tc.note == "") != (p.Note == nil) || (tc.note == "") != slices.Equal(p.Caps, []string{"cuda"}) {
+			t.Errorf("%s: %+v %+v", tc.name, p, p.Note)
+			continue
+		}
+		if p.Note != nil && (!strings.HasPrefix(p.Note.Detail, tc.note) || p.Note.Fix != tc.fix) {
+			t.Errorf("%s: note %+v, want %q (fix %q)", tc.name, p.Note, tc.note, tc.fix)
+		}
+	}
+}
+
+// What the worker remembers is the last check: a pass clears the error, a
+// failure withdraws what a pass before it offered.
+func TestRecordLinuxVMGPU(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	now := time.Now()
+	recordLinuxVMGPU(wslGPUCheck{Error: "blocked\n", Fix: "update Windows"}, "k1", now)
+	if st := loadLinuxVMGPU(); st.Error != "blocked" || st.Fix != "update Windows" || st.Caps != nil || st.Key != "k1" || st.Version != model.BuildVersion || !st.At.Equal(now) {
+		t.Fatalf("failed: %+v", st)
+	}
+	recordLinuxVMGPU(wslGPUCheck{Caps: []string{"cuda"}, Card: "NVIDIA GeForce RTX 4070"}, "k2", now)
+	if st := loadLinuxVMGPU(); st.Error != "" || st.Fix != "" || !slices.Equal(st.Caps, []string{"cuda"}) || st.Card == "" || st.Key != "k2" {
+		t.Fatalf("passed: %+v", st)
+	}
+	recordLinuxVMGPU(wslGPUCheck{Full: true}, "k2", now)
+	if st := loadLinuxVMGPU(); st.Caps != nil || st.Error != "" || !st.Full {
+		t.Fatalf("card in use: %+v", st)
+	}
+}
+
+// A job whose container found the GPU gone takes the machine's offer back,
+// until a check passes again. Other failures say nothing about the GPU.
+func TestALostGPUStopsTheOffer(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	now := time.Now()
+	recordLinuxVMGPU(wslGPUCheck{Caps: []string{"cuda"}}, "k", now)
+	for _, other := range []string{"", "timeout", "Linux VM (WSL 2): exit status 1"} {
+		noteLostWSLGPU(other, now)
+	}
+	if st := loadLinuxVMGPU(); !slices.Equal(st.Caps, []string{"cuda"}) {
+		t.Fatalf("withdrawn for no reason: %+v", st)
+	}
+	noteLostWSLGPU(wslGPULost+wslNoCUDA+" (libcuda.so.1 is missing)", now)
+	st := loadLinuxVMGPU()
+	if st.Caps != nil || st.Error != wslNoCUDA+" (libcuda.so.1 is missing)" || st.Fix != wslGPUDriverFix || st.Key != "k" {
+		t.Fatalf("%+v", st)
+	}
+	if p := planLinuxVMGPU(st, "k", false, false, false, now); p.Caps != nil || p.Start || p.Note == nil {
+		t.Fatalf("still offered: %+v", p)
+	}
+}
+
+// The note holds no other job, on its machine or its containers, and what
+// the machine offers never reaches the probe's cached Docker engine.
+func TestContainerGPUNoteDoesNotBlock(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	now := time.Now()
+	gpus := []hostGPU{{GPU: model.GPU{Vendor: "nvidia", MemMB: 12288, MemUsedMB: 900}, SMI: true, DriverVersion: "566.36"}}
+	cached := &model.DockerEngine{Platform: "linux/amd64"}
+	machine := func() model.Machine {
+		return model.Machine{Name: "win-pc", OS: "windows", Online: true, Features: []string{"windows", "linux-vm"}, Docker: cached}
+	}
+	m := machine()
+	key, start := offerContainerGPU(&m, gpus, "2.6.1.0", false, false, now)
+	if !start || key == "" || len(m.Readiness) != 1 || m.Docker.GPUCaps != nil {
+		t.Fatalf("never checked: %q %v %+v", key, start, m)
+	}
+	recordLinuxVMGPU(wslGPUCheck{Error: "exit status 1"}, key, now)
+	m2 := machine()
+	offerContainerGPU(&m2, gpus, "2.6.1.0", false, false, now)
+	for _, r := range append(m.Readiness, m2.Readiness...) {
+		if r.Blocking || r.What != model.ContainerGPUWhat || strings.Contains(r.Detail, "\u2014") {
+			t.Errorf("%+v", r)
+		}
+	}
+	if m.MachineState() != model.StateReady || m2.MachineState() != model.StateReady {
+		t.Errorf("the check holds the machine: %s, %s", m.MachineState(), m2.MachineState())
+	}
+	recordLinuxVMGPU(wslGPUCheck{Caps: []string{"cuda"}}, key, now)
+	m = machine()
+	if _, start := offerContainerGPU(&m, gpus, "2.6.1.0", false, false, now); start || !m.Docker.HasGPUCap("cuda") || len(m.Readiness) != 0 {
+		t.Errorf("passed: %v %+v", start, m)
+	}
+	if cached.GPUCaps != nil {
+		t.Error("changed the static probe's engine")
+	}
+	// No NVIDIA card that answers, or no Linux VM: nothing to check or say.
+	noVM := machine()
+	noVM.Docker, noVM.Features = nil, []string{"windows"}
+	noCard := machine()
+	amd := []hostGPU{{GPU: model.GPU{Vendor: "amd", MemMB: 8192}}, {GPU: model.GPU{Vendor: "nvidia", MemMB: 8192}}}
+	if _, start := offerContainerGPU(&noVM, gpus, "2.6.1.0", false, true, now); start || noVM.Readiness != nil {
+		t.Errorf("without a Linux VM: %+v", noVM)
+	}
+	if _, start := offerContainerGPU(&noCard, amd, "2.6.1.0", false, true, now); start || noCard.Readiness != nil {
+		t.Errorf("without an NVIDIA card: %+v", noCard)
+	}
+}
+
+// The check needs a little memory: with every card nearly full it waits.
+func TestWSLGPUCheckWaitsForMemory(t *testing.T) {
+	card := func(total, used int) hostGPU {
+		return hostGPU{GPU: model.GPU{Vendor: "nvidia", MemMB: total, MemUsedMB: used}, SMI: true, DriverVersion: "566.36"}
+	}
+	for _, tc := range []struct {
+		gpus []hostGPU
+		full bool
+	}{
+		{[]hostGPU{card(12288, 11800)}, true},
+		{[]hostGPU{card(12288, 11000)}, false},
+		{[]hostGPU{card(12288, 11800), card(8192, 0)}, false},
+		{[]hostGPU{card(0, 0)}, false}, // its memory isn't known
+	} {
+		if got := wslGPUCardsFull(tc.gpus); got != tc.full {
+			t.Errorf("%+v: %v", tc.gpus, got)
 		}
 	}
 }

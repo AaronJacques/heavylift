@@ -804,6 +804,8 @@ func runContainerInWSL(context.Context, ExecRequest, io.Writer) ExecResult {
 
 func probeLinuxVMHost(bool) *model.HostCheck { return nil }
 
+func probeContainerGPU(*model.Machine, []hostGPU, bool) {}
+
 // vmInstallScript installs the takt build at src, the one the Mac staged in
 // the cache it shares with the Linux VM (stageVMBuild), in the VM as bin,
 // recording version in versionFile.

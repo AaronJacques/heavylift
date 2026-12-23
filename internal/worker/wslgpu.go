@@ -1,8 +1,14 @@
 package worker
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
+
+	"takt.now/takt/internal/model"
 )
 
 // Containers in Takt's WSL 2 distro use the machine's NVIDIA card through
@@ -122,4 +128,142 @@ func wslGPURun(root, libPath string) gpuRun {
 	}
 	r.Env = map[string]string{"LD_LIBRARY_PATH": lib}
 	return r
+}
+
+// linuxVMGPURetry is how long after a check that failed the worker tries
+// again by itself. Each one keeps the distro up for LinuxVMIdle after it,
+// so it must be well over that for the distro to stop in between.
+const linuxVMGPURetry = time.Hour
+
+// wslGPUCheckMinFreeMB is the free GPU memory a check waits for.
+const wslGPUCheckMinFreeMB = 1024
+
+// linuxVMGPU is what a Windows worker remembers of its last check whether
+// containers reach the GPU, in linux-vm/gpu.json.
+type linuxVMGPU struct {
+	Caps    []string  `json:"caps,omitempty"`
+	Card    string    `json:"card,omitempty"`
+	Error   string    `json:"error,omitempty"` // why it failed, "" when it passed
+	Fix     string    `json:"fix,omitempty"`
+	Full    bool      `json:"full,omitempty"` // the card had no memory left for it
+	At      time.Time `json:"at"`
+	Key     string    `json:"key"`     // the NVIDIA driver and WSL it was checked with
+	Version string    `json:"version"` // the worker's build: another tries a failure again at once
+}
+
+func linuxVMGPUPath() string { return filepath.Join(linuxVMStateDir(), "gpu.json") }
+
+func loadLinuxVMGPU() linuxVMGPU {
+	var st linuxVMGPU
+	if raw, err := os.ReadFile(linuxVMGPUPath()); err == nil {
+		_ = json.Unmarshal(raw, &st)
+	}
+	return st
+}
+
+// recordLinuxVMGPU remembers how a check with key went.
+func recordLinuxVMGPU(c wslGPUCheck, key string, now time.Time) {
+	raw, _ := json.Marshal(linuxVMGPU{Caps: c.Caps, Card: c.Card, Error: strings.TrimSpace(c.Error), Fix: c.Fix, Full: c.Full,
+		At: now, Key: key, Version: model.BuildVersion})
+	p := linuxVMGPUPath()
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	tmp := p + ".tmp"
+	if os.WriteFile(tmp, raw, 0o644) == nil {
+		_ = os.Rename(tmp, p)
+	}
+}
+
+// noteLostWSLGPU takes the machine's offer back when a job ended with
+// infraError because its container couldn't have the GPU: the next check
+// that passes makes it again.
+func noteLostWSLGPU(infraError string, now time.Time) {
+	reason, lost := strings.CutPrefix(infraError, wslGPULost)
+	if !lost {
+		return
+	}
+	why, fix := wslGPUWhy(reason)
+	recordLinuxVMGPU(wslGPUCheck{Error: why, Fix: fix}, loadLinuxVMGPU().Key, now)
+}
+
+// linuxVMGPUPlan is what the last check means now.
+type linuxVMGPUPlan struct {
+	Caps  []string         // what containers may ask for
+	Note  *model.ReadyItem // what readiness says, when they may ask for nothing
+	Start bool             // the worker starts a check now
+}
+
+// planLinuxVMGPU says, from what the worker remembers (st), the driver and
+// WSL it has now (key), whether a check runs now (running), whether
+// someone asked the machine to check again (fresh) and whether its cards
+// have no memory free for one (full), what containers may ask for, what
+// its readiness says, and whether to check now. A pass holds until the
+// driver or WSL changes: asking the driver inside WSL leaks a little of
+// Windows' memory each time (microsoft/WSL#42371), so it isn't repeated.
+func planLinuxVMGPU(st linuxVMGPU, key string, running, fresh, full bool, now time.Time) linuxVMGPUPlan {
+	note := func(detail string) *model.ReadyItem {
+		return &model.ReadyItem{What: model.ContainerGPUWhat, Detail: detail}
+	}
+	const with = " with NVIDIA's sample image that a container computes with CUDA"
+	why := strings.ReplaceAll(st.Error, "\n", " / ")
+	if running {
+		if why != "" {
+			return linuxVMGPUPlan{Note: note("checking again" + with + ", after: " + why)}
+		}
+		return linuxVMGPUPlan{Note: note("checking" + with + " (once, a few minutes)")}
+	}
+	if len(st.Caps) > 0 && st.Key == key {
+		return linuxVMGPUPlan{Caps: st.Caps}
+	}
+	next := st.At.Add(linuxVMGPURetry)
+	start := (st.Error == "" && !st.Full) || fresh || !now.Before(next) || st.Key != key || st.Version != model.BuildVersion
+	if start && full {
+		return linuxVMGPUPlan{Note: note("waits for 1 GB of free GPU memory to check that a container computes with CUDA")}
+	}
+	again := "Takt checks again in " + untilWords(next.Sub(now)) + ", or when takt doctor runs"
+	if start {
+		again = "Takt checks again now"
+	}
+	switch {
+	case st.Error != "":
+		n := note(model.ContainerGPUFailed + why + "; " + again)
+		n.Fix = st.Fix
+		return linuxVMGPUPlan{Note: n, Start: start}
+	case st.Full && !start:
+		return linuxVMGPUPlan{Note: note("waits for free GPU memory: the check found none; " + again)}
+	}
+	return linuxVMGPUPlan{Note: note("checking" + with + " (once, a few minutes)"), Start: true}
+}
+
+// nvidiaCards are the cards nvidia-smi answers for on Windows.
+func nvidiaCards(gpus []hostGPU) []hostGPU {
+	return slices.DeleteFunc(slices.Clone(gpus), func(g hostGPU) bool { return g.Vendor != "nvidia" || !g.SMI })
+}
+
+// wslGPUCardsFull says whether no NVIDIA card has the memory free that a
+// check needs.
+func wslGPUCardsFull(gpus []hostGPU) bool {
+	return !slices.ContainsFunc(nvidiaCards(gpus), func(g hostGPU) bool {
+		return g.MemMB <= 0 || g.MemMB-g.MemUsedMB >= wslGPUCheckMinFreeMB
+	})
+}
+
+// offerContainerGPU puts on m, a Windows machine with these cards and this
+// WSL, what containers in its Linux VM have proven to use, or the note
+// that says why nothing yet. start asks the caller to check now, with key.
+func offerContainerGPU(m *model.Machine, gpus []hostGPU, wslVersion string, running, fresh bool, now time.Time) (key string, start bool) {
+	cards := nvidiaCards(gpus)
+	if len(cards) == 0 || m.Docker == nil || !m.HasFeature("linux-vm") {
+		return "", false
+	}
+	key = "driver " + cards[0].DriverVersion + ", WSL " + wslVersion
+	p := planLinuxVMGPU(loadLinuxVMGPU(), key, running, fresh, wslGPUCardsFull(gpus), now)
+	if len(p.Caps) > 0 {
+		d := *m.Docker // the static probe's, which other probes read
+		d.GPUCaps = p.Caps
+		m.Docker = &d
+	}
+	if p.Note != nil {
+		m.Readiness = append(m.Readiness, *p.Note)
+	}
+	return key, p.Start
 }

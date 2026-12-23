@@ -182,7 +182,9 @@ func noAnswerMessage(err error) string {
 // needsSetup says whether a machine's worker reports something blocking.
 func needsSetup(items []model.ReadyItem) bool {
 	for _, r := range items {
-		if r.Blocking {
+		// The containers' GPU blocks no other job, but its note says that
+		// doctor has it checked again.
+		if r.Blocking || r.What == model.ContainerGPUWhat {
 			return true
 		}
 	}

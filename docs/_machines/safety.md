@@ -35,6 +35,8 @@ a VM and require [isolated execution](#execution-choices).
 
 Portable jobs with an image run in containers on the machine's own Docker, so Takt's account uses Docker the way any developer's account does. For code you don't trust, use machines you treat as disposable, or Takt's VMs.
 
+A container job on Windows that asks for `cuda` also gets WSL's GPU device (`/dev/dxg`) and a read-only view of Windows' driver files. They hold none of your data, but the device reaches Windows' graphics driver, which is more to attack than a job without a GPU has. Jobs that don't ask for it get neither.
+
 Use `--here` and native jobs only for code you would run yourself. They have no sandbox. Automatic macOS jobs require MXC or a configured VM. See [Mac execution modes](/windows-and-macos/#macos).
 
 ## Execution choices

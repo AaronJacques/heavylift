@@ -43,6 +43,8 @@ type hostGPU struct {
 	RenderNode string // e.g. /dev/dri/renderD128; "" when the driver made none
 	KFD        bool   // /dev/kfd is there: ROCm's compute interface
 	SMI        bool   // nvidia-smi answered for it: the driver works
+	// DriverVersion is NVIDIA's driver's, from nvidia-smi: 566.36.
+	DriverVersion string
 }
 
 // gpuHost is where detection looks, so tests can point it at a fake tree.
@@ -256,7 +258,8 @@ func publicGPUs(h []hostGPU) []model.GPU {
 
 // smiGPU is one row of nvidia-smi.
 type smiGPU struct {
-	BusID string
+	BusID         string
+	DriverVersion string
 	model.GPU
 }
 
@@ -275,14 +278,14 @@ func mergeNVIDIASMI(gpus []hostGPU, smi []smiGPU) []hostGPU {
 				drv := gpus[i].Driver
 				gpus[i].GPU = s.GPU
 				gpus[i].Driver = drv
-				gpus[i].SMI = true
+				gpus[i].SMI, gpus[i].DriverVersion = true, s.DriverVersion
 				break
 			}
 		}
 	}
 	for k, s := range smi {
 		if !used[k] {
-			g := hostGPU{GPU: s.GPU, Slot: s.BusID, SMI: true}
+			g := hostGPU{GPU: s.GPU, Slot: s.BusID, SMI: true, DriverVersion: s.DriverVersion}
 			g.Driver = "nvidia"
 			gpus = append(gpus, g)
 		}
@@ -308,7 +311,7 @@ func nvidiaSMI() []smiGPU {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=pci.bus_id,name,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw,fan.speed", "--format=csv,noheader,nounits").Output()
+	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=pci.bus_id,name,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw,fan.speed,driver_version", "--format=csv,noheader,nounits").Output()
 	if err != nil {
 		return nil
 	}
@@ -337,7 +340,11 @@ func parseNVIDIASMI(out string) []smiGPU {
 			_, err := strconv.ParseFloat(strings.TrimSpace(parts[4]), 64)
 			utilKnown = err == nil
 		}
-		gpus = append(gpus, smiGPU{BusID: strings.TrimSpace(parts[0]), GPU: model.GPU{
+		driver := ""
+		if len(parts) > 8 { // the last column: a line without it still counts
+			driver = strings.TrimSpace(parts[8])
+		}
+		gpus = append(gpus, smiGPU{BusID: strings.TrimSpace(parts[0]), DriverVersion: driver, GPU: model.GPU{
 			UtilKnown: utilKnown,
 			Vendor:    "nvidia",
 			Model:     strings.TrimSpace(parts[1]),

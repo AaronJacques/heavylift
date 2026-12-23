@@ -181,3 +181,13 @@ func TestMXCDoctorReportsExplicitOptOut(t *testing.T) {
 		t.Fatal(c)
 	}
 }
+
+// Doctor has the worker look again at what blocks it, and at a GPU its
+// containers can't use, whose note promises that; not at other notes.
+func TestDoctorChecksAContainerGPUAgain(t *testing.T) {
+	for what, want := range map[string]bool{model.ContainerGPUWhat: true, "WSL": false} {
+		if got := needsSetup([]model.ReadyItem{{What: what, Detail: "x"}}); got != want {
+			t.Errorf("%s: %v", what, got)
+		}
+	}
+}

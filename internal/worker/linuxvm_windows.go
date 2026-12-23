@@ -237,6 +237,66 @@ func startLinuxVMSetup(fresh bool) {
 	}()
 }
 
+// linuxVMGPUChecking says a check of the containers' GPU runs in the
+// background.
+var linuxVMGPUChecking atomic.Bool
+
+// probeContainerGPU offers this machine's NVIDIA card to containers once
+// one in the distro computed with it, and checks that when it is due
+// (wslgpu.go).
+func probeContainerGPU(m *model.Machine, gpus []hostGPU, fresh bool) {
+	key, start := offerContainerGPU(m, gpus, detectWSLHost().Version, linuxVMGPUChecking.Load(), fresh, time.Now())
+	if !start || !linuxVMGPUChecking.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer linuxVMGPUChecking.Store(false)
+		// It counts as a job, so the idle check leaves the distro up meanwhile.
+		jobs := filepath.Join(linuxVMStateDir(), "jobs")
+		_ = os.MkdirAll(jobs, 0o755)
+		mark := filepath.Join(jobs, "gpu-check")
+		_ = os.WriteFile(mark, []byte(strconv.Itoa(os.Getpid())), 0o644)
+		defer func() {
+			_ = os.Remove(mark)
+			touchLinuxVMActive()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		fmt.Fprintf(os.Stderr, "takt worker: checking that a container in the Linux VM computes with CUDA (%s)\n", key)
+		if err := ensureWSLDistro(ctx, os.Stderr, false); err != nil {
+			// The Linux VM's own trouble, not the GPU's: its setup says so
+			// and tries again, and this check stays due.
+			fmt.Fprintf(os.Stderr, "takt worker: the Linux VM couldn't set itself up: %v\n", err)
+			recordLinuxVMSetup(err, time.Now())
+			expireStaticProbe()
+			return
+		}
+		res := checkWSLGPU(ctx)
+		if res.Error != "" {
+			fmt.Fprintf(os.Stderr, "takt worker: containers can't use the GPU: %s\n", res.Error)
+		}
+		recordLinuxVMGPU(res, key, time.Now())
+	}()
+}
+
+// checkWSLGPU has the takt in the distro, which runs, check its
+// containers' GPU as the user jobs run as.
+func checkWSLGPU(ctx context.Context) wslGPUCheck {
+	cmd := wslCmd(ctx, wslExecArgs(wslUser, "/usr/local/bin/takt", "worker", "vm-gpu")...)
+	stderr := &tailBuffer{max: 4096}
+	cmd.Stderr = stderr
+	raw, err := cmd.Output()
+	var res wslGPUCheck
+	if json.Unmarshal(raw, &res) == nil && (len(res.Caps) > 0 || res.Error != "" || res.Full) {
+		return res
+	}
+	msg := "no result from the Linux VM"
+	if err != nil {
+		msg = err.Error()
+	}
+	return wslGPUCheck{Error: strings.TrimSpace("the check didn't run: " + msg + " " + lastLines(decodeWSLOutput([]byte(stderr.String())), 3))}
+}
+
 // linuxVMSize is the WSL 2 VM's size here, and where it came from.
 func linuxVMSize() (memMB, cores int, note string) {
 	total, _, _ := probeMemory()
@@ -360,6 +420,7 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	err := cmd.Run()
 	var res ExecResult
 	if json.Unmarshal(result.Bytes(), &res) == nil {
+		noteLostWSLGPU(res.InfraError, time.Now())
 		return res
 	}
 	if ctx.Err() != nil {

@@ -200,6 +200,26 @@ func TestParseNVIDIASMIWithUnsupportedFields(t *testing.T) {
 	}
 }
 
+// The driver's version is the last column, so a line without it (another
+// nvidia-smi) reads as before.
+func TestParseNVIDIASMIReadsTheDriverVersion(t *testing.T) {
+	with := parseNVIDIASMI("00000000:01:00.0, NVIDIA GeForce RTX 4070, 12282, 900, 3, 41, 12.50, 30, 566.36\n")
+	if len(with) != 1 || with[0].DriverVersion != "566.36" || with[0].FanPct != 30 || with[0].MemUsedMB != 900 {
+		t.Fatalf("%+v", with)
+	}
+	without := parseNVIDIASMI("00000000:01:00.0, NVIDIA GeForce RTX 4070, 12282, 900, 3, 41, 12.50, 30\n")
+	if len(without) != 1 || without[0].DriverVersion != "" || without[0].FanPct != 30 {
+		t.Fatalf("%+v", without)
+	}
+	// It stays with its card, listed by sysfs or by nvidia-smi alone.
+	sysfs := []hostGPU{{GPU: model.GPU{Vendor: "nvidia", Driver: "nvidia"}, Slot: "0000:01:00.0"}}
+	for _, got := range [][]hostGPU{mergeNVIDIASMI(nil, with), mergeNVIDIASMI(sysfs, with)} {
+		if len(got) != 1 || got[0].DriverVersion != "566.36" {
+			t.Errorf("%+v", got)
+		}
+	}
+}
+
 func TestGPURunArgsPerCapability(t *testing.T) {
 	gids := func(paths ...string) []int {
 		if slices.Contains(paths, "/dev/kfd") {

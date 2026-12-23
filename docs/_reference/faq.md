@@ -36,7 +36,7 @@ Portable projects use a devcontainer, Dockerfile or configured image when availa
 
 ## Can I run Linux jobs on a Windows machine?
 
-Yes: turn on its Linux VM (`takt machine set <machine> --linux-vm on`) and it runs container jobs in a WSL2 distro of Takt's own, alongside its Windows jobs. It's tested on real hardware. Takt never touches your own distros or your `.wslconfig`.
+Yes: turn on its Linux VM (`takt machine set <machine> --linux-vm on`) and it runs container jobs in a WSL2 distro of Takt's own, alongside its Windows jobs. It's tested on real hardware. With an NVIDIA card, its containers can use [CUDA](/windows-and-macos/#cuda-in-containers-on-windows) once Takt's check has passed there. Takt never touches your own distros or your `.wslconfig`.
 
 ## Where does the coordinator run?
 

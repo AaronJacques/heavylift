@@ -62,6 +62,7 @@ still travel encrypted to the selected worker.
 | macOS VM images | On a Mac with macOS VMs on | `ghcr.io/cirruslabs`: one macOS image with Xcode (about 71 GB) | `takt machine set <machine> --macos off` |
 | The Linux VM, on a Mac | With the Linux VM on (off by default) | `ghcr.io/cirruslabs/ubuntu`, then Ubuntu's package mirrors for Docker inside it | `--linux-vm off` |
 | The Linux VM, on Windows | With the Linux VM on (off by default) | Alpine Linux's mirrors (`dl-cdn.alpinelinux.org`), checked against a pinned checksum | `--linux-vm off` |
+| The containers' GPU check, on Windows | With the Linux VM on and an NVIDIA card, once | `nvcr.io`: NVIDIA's CUDA sample image (about 90 MB), pinned by digest | `--linux-vm off` |
 | The Windows image | On one Linux machine with KVM, when Windows VMs are on | Microsoft's download servers, `fedorapeople.org` for the virtio drivers, and GitHub for Git for Windows and OpenSSH | `--windows off`, or `TAKT_WINDOWS_VMS=off` |
 | A project's Windows image | The first Windows job after its `setup` changes | `cdn.winget.microsoft.com`, then whatever its `setup` installs | |
 | Windows machine setup | When a Windows machine joins | winget for Git for Windows and QEMU, and Microsoft for WSL | |
