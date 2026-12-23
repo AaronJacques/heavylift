@@ -305,29 +305,23 @@ func (e *tidyEnv) dataItems(context.Context) []tidyItem {
 			}})
 	}
 
-	var old, recent []dataset.Leftover
-	left, err := store.Leftovers()
+	old, recent, _, err := e.dataLeftovers(store)
 	if err != nil { // the log says so
 		out = append(out, tidyItem{what: "files of data folders no job needs", kind: tidyData, disk: e.cacheDisk, expired: true,
 			remove: func(context.Context) error { return err }})
-	}
-	for _, l := range left {
-		age, limit := e.now.Sub(l.Changed), dataOrphanMaxAge
-		if l.Part {
-			limit = dataPartMaxAge
-		}
-		if age > limit {
-			old = append(old, l)
-		} else if age > dataRecentlyUsed {
-			recent = append(recent, l)
-		}
 	}
 	leftovers := func(what string, left []dataset.Leftover, expired bool) {
 		if len(left) == 0 {
 			return
 		}
 		it := tidyItem{what: what, kind: tidyData, disk: e.cacheDisk, expired: expired,
-			remove: func(context.Context) error { _, err := store.RemoveLeftovers(left); return err }}
+			remove: func(context.Context) error {
+				_, err := store.RemoveLeftovers(left, e.now.Add(-dataRecentlyUsed))
+				if errors.Is(err, dataset.ErrInUse) {
+					return errInUse
+				}
+				return err
+			}}
 		for _, l := range left {
 			it.bytes += uint64(l.Bytes)
 			it.used = latest(it.used, l.Changed)
@@ -339,6 +333,32 @@ func (e *tidyEnv) dataItems(context.Context) []tidyItem {
 	return out
 }
 
+// dataLeftovers sorts what no data set needs by its age: past its rule,
+// recent, and what stays whatever the disk has. All of it stays while a
+// transfer goes on, and dataRecentlyUsed after: the next pack or the end of
+// the transfer counts on what came before, which may be days old.
+func (e *tidyEnv) dataLeftovers(store *dataset.Store) (old, recent, kept []dataset.Leftover, err error) {
+	left, err := store.Leftovers()
+	if e.now.Sub(store.LastArrival()) <= dataRecentlyUsed {
+		return nil, nil, left, err
+	}
+	for _, l := range left {
+		age, limit := e.now.Sub(l.Changed), dataOrphanMaxAge
+		if l.Part {
+			limit = dataPartMaxAge
+		}
+		switch {
+		case age > limit:
+			old = append(old, l)
+		case age > dataRecentlyUsed:
+			recent = append(recent, l)
+		default:
+			kept = append(kept, l)
+		}
+	}
+	return old, recent, kept, err
+}
+
 // dataStorage is what data folders take: what the policy could remove, and
 // the rest.
 func (e *tidyEnv) dataStorage(ctx context.Context) (reclaimable, protected uint64) {
@@ -347,11 +367,9 @@ func (e *tidyEnv) dataStorage(ctx context.Context) (reclaimable, protected uint6
 	}
 	store := dataStore(e.root)
 	_, protected = idleData(store, e.now, nil)
-	left, _ := store.Leftovers()
-	for _, l := range left {
-		if e.now.Sub(l.Changed) <= dataRecentlyUsed {
-			protected += uint64(l.Bytes)
-		}
+	_, _, kept, _ := e.dataLeftovers(store)
+	for _, l := range kept {
+		protected += uint64(l.Bytes)
 	}
 	return reclaimable, protected
 }

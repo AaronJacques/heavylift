@@ -121,7 +121,8 @@ const (
 	dataRecentlyUsed = time.Hour
 	// dataOrphanMaxAge: files sent for a data folder that never became
 	// whole go this long after they came, and dataPartMaxAge: so does the
-	// part of a large file, which only takes the rest to be whole.
+	// part of a large file, which only takes the rest to be whole. Neither
+	// goes while a transfer goes on, nor within dataRecentlyUsed of it.
 	dataOrphanMaxAge = 24 * time.Hour
 	dataPartMaxAge   = 7 * 24 * time.Hour
 	// recentlyUsed protects anything used this recently, even under

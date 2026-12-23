@@ -463,3 +463,46 @@ func TestTidyDataNothingWhileInDoubt(t *testing.T) {
 		}
 	})
 }
+
+// On a disk short of space, a slow transfer must still end: what came first
+// stays until all of it is here.
+func TestTidyKeepsWhatAnOngoingTransferSent(t *testing.T) {
+	root, disk := dataWorker(t, 50*gb, 100*gb)
+	if _, _, err := call[dataset.PutResult](t, dataPack(t, "one", "two"), "data-put", "host"); err != nil {
+		t.Fatal(err)
+	}
+	part := filepath.Join(root, "data", "incoming", strings.Repeat("a", 64)+".part")
+	if err := os.WriteFile(part, []byte("half"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	disk.free = 1 * gb
+	// left is how many of the three are left after a pass a while after they
+	// came, with something of the transfer heard quiet before it.
+	left := func(after, quiet time.Duration) int {
+		t.Helper()
+		e := &tidyEnv{now: time.Now().Add(after), root: root, jobs: t.TempDir(), cacheDisk: disk}
+		heard := e.now.Add(-quiet)
+		if err := os.Chtimes(filepath.Join(root, "data", "arrived"), heard, heard); err != nil {
+			t.Fatal(err)
+		}
+		if items := e.dataItems(t.Context()); quiet < time.Hour && len(items) != 0 {
+			t.Errorf("it counts these as space it can free: %+v", items)
+		}
+		runTidy(context.Background(), e.steps(), io.Discard)
+		all, err := dataStore(root).Leftovers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(all)
+	}
+	if n := left(80*time.Minute, time.Minute); n != 3 {
+		t.Errorf("80 minutes into a transfer, %d of 3 files are left", n)
+	}
+	// Or it went on after days, and counts on what it was told is here.
+	if n := left(8*24*time.Hour, 59*time.Minute); n != 3 {
+		t.Errorf("a transfer goes on after a week, and %d of 3 files are left", n)
+	}
+	if n := left(3*time.Hour, 61*time.Minute); n != 0 {
+		t.Errorf("nothing came for an hour, and %d of 3 files are left on a full disk", n)
+	}
+}

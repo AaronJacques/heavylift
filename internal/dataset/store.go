@@ -28,6 +28,7 @@ import (
 //
 //	blobs/ab/<sha256>  the files by their hash, read-only, with one fixed time
 //	incoming/          files still coming in
+//	arrived            its time is when a transfer last asked or brought something
 //	sets/<id>          the manifest of a set that is here whole, written last
 //	sets/<id>.lock     held shared while a job uses the set, exclusively to remove it
 //	sets/<id>.recheck  the set's tree may hold a damaged file: its next use reads
@@ -95,6 +96,7 @@ func (s *Store) recheck(id string) string   { return s.set(id) + ".recheck" }
 func (s *Store) tree(id string) string      { return filepath.Join(s.dir, "trees", id) }
 func (s *Store) used(id string) string      { return filepath.Join(s.dir, "used", id) }
 func (s *Store) pinned() string             { return filepath.Join(s.dir, "pins.json") }
+func (s *Store) arrived() string            { return filepath.Join(s.dir, "arrived") }
 func (s *Store) lock() string               { return filepath.Join(s.dir, "lock") }
 
 // --- Taking files in --------------------------------------------------------
@@ -106,8 +108,10 @@ type Wanted struct {
 }
 
 // Missing lists the files of m the store lacks, each once. Empty ones are
-// never missing.
+// never missing. Whoever asks is about to send them, and counts on the
+// others: no leftovers go for a while.
 func (s *Store) Missing(m Manifest) ([]Wanted, error) {
+	s.noteArrival()
 	var out []Wanted
 	seen := map[string]bool{}
 	for _, f := range m.Files {
@@ -132,6 +136,46 @@ func (s *Store) Missing(m Manifest) ([]Wanted, error) {
 	return out, nil
 }
 
+// noteArrival keeps the leftovers, before the caller looks what is here. A
+// store nothing was ever put in has none.
+func (s *Store) noteArrival() {
+	now := s.now()
+	if errors.Is(os.Chtimes(s.arrived(), now, now), fs.ErrNotExist) {
+		_ = os.WriteFile(s.arrived(), nil, 0o644)
+		_ = os.Chtimes(s.arrived(), now, now)
+	}
+}
+
+// LastArrival is when a transfer last asked what is missing or brought
+// something, the zero time for never.
+func (s *Store) LastArrival() time.Time {
+	info, err := os.Stat(s.arrived())
+	switch {
+	case err == nil:
+		return info.ModTime()
+	case errors.Is(err, fs.ErrNotExist):
+		return time.Time{}
+	}
+	return s.now() // it can't be told
+}
+
+// arriving notes now and then that a pack still comes in, which may take
+// longer than leftovers are kept.
+type arriving struct {
+	io.Reader
+	s     *Store
+	noted time.Time
+}
+
+func (a *arriving) Read(p []byte) (int, error) {
+	n, err := a.Reader.Read(p)
+	if now := a.s.now(); n > 0 && now.Sub(a.noted) >= time.Minute {
+		a.s.noteArrival()
+		a.noted = now
+	}
+	return n, err
+}
+
 // PutResult is what a pack brought.
 type PutResult struct {
 	Files int   `json:"files"` // files that are whole now
@@ -149,6 +193,8 @@ func (s *Store) Put(r io.Reader) (PutResult, error) {
 	if err := os.MkdirAll(filepath.Join(s.dir, "incoming"), 0o755); err != nil {
 		return res, err
 	}
+	s.noteArrival()
+	r = &arriving{Reader: r, s: s, noted: s.now()}
 	var wg sync.WaitGroup
 	var failed atomic.Pointer[error]
 	var written []piece // small files, checked: they get their places together
@@ -970,9 +1016,10 @@ func changed(info fs.FileInfo) time.Time {
 	return time.Unix(0, max(info.ModTime().UnixNano(), stampOf(info).ctime))
 }
 
-// RemoveLeftovers removes those of left that are still no set's, and says
-// how many bytes went.
-func (s *Store) RemoveLeftovers(left []Leftover) (int64, error) {
+// RemoveLeftovers removes those of left that are still no set's, unless a
+// transfer that may need them did something since before, and says how many
+// bytes went.
+func (s *Store) RemoveLeftovers(left []Leftover, before time.Time) (int64, error) {
 	unlock, err := filelock.Lock(s.lock())
 	if err != nil {
 		return 0, err
@@ -982,6 +1029,9 @@ func (s *Store) RemoveLeftovers(left []Leftover) (int64, error) {
 	var freed int64
 	var failed error
 	for _, l := range left {
+		if s.LastArrival().After(before) {
+			return freed, ErrInUse
+		}
 		name := filepath.Base(l.path)
 		bytes, err := l.Bytes, error(nil)
 		switch {
