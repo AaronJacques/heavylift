@@ -16,4 +16,9 @@ for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64 wi
   GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go vet ./...
 done
 
+# The test fleet's own code (internal/simfleet), which no shipped build has.
+echo "vet with the taktsim tag"
+CGO_ENABLED=0 go vet -tags taktsim ./...
+
 go test ./...
+go test -tags taktsim -run '^TestSimWake' ./internal/power

@@ -125,9 +125,12 @@ func Wake(mac string, addrs ...string) error {
 		if a == "" {
 			continue
 		}
-		dst, err := net.ResolveUDPAddr("udp4", net.JoinHostPort(a, "9"))
+		to, err := wakeAddr(a)
 		if err == nil {
-			_, err = conn.WriteTo(pkt, dst)
+			var dst *net.UDPAddr
+			if dst, err = net.ResolveUDPAddr("udp4", to); err == nil {
+				_, err = conn.WriteTo(pkt, dst)
+			}
 		}
 		if err != nil {
 			if firstErr == nil {
