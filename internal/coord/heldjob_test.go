@@ -697,17 +697,68 @@ func TestASubmitNamesNoRunToStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An older coordinator's hash of it, across an update, is the same.
-	if raw, _ := json.Marshal(plain); strings.Contains(string(raw), "stop") {
-		t.Fatalf("a job that nobody stops says so: %s", raw)
+	if raw, _ := json.Marshal(plain); strings.Contains(string(raw), "stop") || strings.Contains(string(raw), "on_fallback") {
+		t.Fatalf("a job that never ran says so: %s", raw)
 	}
-	j.Stopping, j.StopUnheard = &model.Job{ID: j.ID, State: model.StateRunning, Machine: "win-pc"}, true
+	j.Stopping, j.StopUnheard, j.OnFallback = &model.Job{ID: j.ID, State: model.StateRunning, Machine: "win-pc"}, true, true
 	got, err := c.Submit(j)
 	if err != nil || got.SubmitHash != plain.SubmitHash {
 		t.Fatalf("the same submit is another job: %+v %v", got, err)
 	}
 	j.ID = "20261203-120000-abcdef02"
-	if got, err = c.Submit(j); err != nil || got.Stopping != nil || got.StopUnheard {
+	if got, err = c.Submit(j); err != nil || got.Stopping != nil || got.StopUnheard || got.OnFallback {
 		t.Fatalf("got %+v %v", got, err)
+	}
+}
+
+// Turning the fallback role off moves no job whose machine is out of reach,
+// known to be or not yet, and a link that comes up for a moment without a
+// word doesn't either.
+func TestTheFallbackRoleMovesNoJobOutOfReach(t *testing.T) {
+	shortWaits(t)
+	setFor(t, &LimitAnswerWait, 300*time.Millisecond)
+	for name, tc := range map[string]struct {
+		start func(t *testing.T, job model.Job) deadLink
+		early bool // the role goes while the link still looks up
+	}{
+		"off on its machine":                       {deadLaptop, false},
+		"off on its machine before the link drops": {deadLaptop, true},
+		"off on the other machine":                 {deadPC, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := tc.start(t, shippedJob())
+			roleOff := func() {
+				if err := d.c.SetFallback("laptop", false, "a test"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.early {
+				roleOff()
+			}
+			d.drop()
+			d.held(t)
+			if !tc.early {
+				roleOff()
+			}
+			d.host.setSilent(true)
+			cut := d.back(t)
+			time.Sleep(4 * time.Second) // linked for longer than Takt waits for its word
+			cut()
+			d.held(t)
+			time.Sleep(5 * LinkReattachWait)
+			d.startedOnce(t)
+
+			d.host.setSilent(false)
+			d.back(t)
+			waitFor(t, "its machine's word", 20*time.Second, func() bool {
+				got, _, _ := d.c.store.GetJob(d.j.ID)
+				return !got.Held
+			})
+			d.host.end(d.j.ID+"#0", worker.ExecResult{})
+			jobIn(t, d.c, d.j.ID, model.StateDone, 20*time.Second)
+			d.startedOnce(t)
+		})
 	}
 }
 

@@ -1125,6 +1125,10 @@ type Job struct {
 	// whatever is set or joins meanwhile (coord.staysPut).
 	Held bool `json:"held,omitempty"`
 
+	// OnFallback says it was started on a fallback machine: out of reach, it
+	// stays there, whether or not the machine still is one.
+	OnFallback bool `json:"on_fallback,omitempty"`
+
 	// Stopping is, on a job sent back to the queue, the run that Takt is
 	// still stopping: until its machine says so it may go on there, and the
 	// job starts nowhere else.

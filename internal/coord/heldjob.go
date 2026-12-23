@@ -14,9 +14,10 @@ import (
 // other regular machine can take the job, it is held: it stays with its
 // machine and goes on once that is back, rather than run a second time on
 // a fallback machine, or there from the start. So is one on a fallback
-// machine, whoever is back meanwhile. People are told so, and it holds
-// whatever they set then: the machine's jobs off, its fallback role off,
-// another machine's jobs on. Only cancelling the job gives it up.
+// machine, or one that was when the job started, whoever is back meanwhile.
+// People are told so, and it holds whatever they set then: the machine's
+// jobs off, its fallback role off, another machine's jobs on. Only
+// cancelling the job gives it up.
 
 // staysPut says whether j, running on host, stays there while Takt can't reach
 // host: not when host said it was shutting down or going to sleep, which
@@ -26,7 +27,7 @@ import (
 // regular machine it stood in for is often back by then, and a laptop loses
 // its network far more often than its jobs. Its link says whether host is
 // within reach, not its record, which a drop reaches a moment later. Once
-// held, j stays so until host is linked again.
+// held, j stays so until host is linked again and answers for it.
 func (c *Coordinator) staysPut(j model.Job, host model.Machine, now time.Time) bool {
 	return !c.hub.Connected(host.Name) && c.mayGoOnThere(j, host, now)
 }
@@ -36,7 +37,7 @@ func (c *Coordinator) mayGoOnThere(j model.Job, host model.Machine, now time.Tim
 	if !j.CommandEndedAt.IsZero() || !host.ShutDownAt.IsZero() || host.Asleep() {
 		return false
 	}
-	if j.Here || j.Held || host.Fallback {
+	if j.Here || j.Held || j.OnFallback || host.Fallback {
 		return true
 	}
 	machines, err := c.fleet()
@@ -77,7 +78,11 @@ func (c *Coordinator) waitForRun(ctx context.Context, j model.Job, m model.Machi
 	j.Held = c.noteHeld(j, m)
 	defer func() {
 		if linked && j.Held {
-			c.updateRun(j, func(cur *model.Job) { cur.Held = false })
+			// Up for a moment, the link says nothing of the run: the next drop
+			// decides afresh only once m has.
+			if _, silent := c.endedUnheard(m, j); !silent {
+				c.updateRun(j, func(cur *model.Job) { cur.Held = false })
+			}
 		}
 	}()
 	for wait := LinkReattachWait; !c.waitLinked(ctx, m.Name, wait); {

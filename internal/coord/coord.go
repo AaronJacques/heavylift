@@ -772,7 +772,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
 	// The coordinator's own, never the request's.
 	j.SubmitHash, j.Starting, j.Held, j.RunnerLost, j.HandedBack = "", false, false, 0, false
-	j.Stopping, j.StopUnheard = nil, false
+	j.OnFallback, j.Stopping, j.StopUnheard = false, nil, false
 	forgetResult(&j)
 	if j.ID == "" {
 		j.ID = newJobID()
@@ -1094,12 +1094,12 @@ func (c *Coordinator) scheduleTick() {
 				j.ClampNote = act.ClampNote
 				fmt.Fprintf(os.Stderr, "takt: job %s clamped on %s: %s\n", j.ID, act.Machine, act.ClampNote)
 			}
-			j.State, j.Starting, j.StopUnheard = model.StateRunning, true, false
+			j.State, j.Starting, j.Held, j.StopUnheard = model.StateRunning, true, false, false
 			if j.LinkWait != "" {
 				// Its machine is back (or another took it): no longer waiting.
 				j.LinkWait, j.Reason = "", ""
 			}
-			j.Machine = act.Machine
+			j.Machine, j.OnFallback = act.Machine, machineByName[act.Machine].Fallback
 			j.VM = sched.VMKind(machineByName[act.Machine], j)
 			j.PlaceNote = act.Reason
 			if act.Reason != "" {

@@ -307,7 +307,7 @@ func (c *Coordinator) jobsOn(name string) (jobs []model.Job) {
 func backToQueue(j *model.Job) {
 	j.State, j.Starting, j.Held = model.StateQueued, false, false
 	j.Machine, j.VM, j.PlaceNote = "", "", ""
-	j.Stopping, j.StopUnheard = nil, false
+	j.OnFallback, j.Stopping, j.StopUnheard = false, nil, false
 	j.Requeues++
 	j.StartedAt = time.Time{}
 	j.Reason = ""
