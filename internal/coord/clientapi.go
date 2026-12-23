@@ -89,7 +89,7 @@ func (c *Coordinator) bareRepo(w http.ResponseWriter, r *http.Request) (string, 
 		http.Error(w, "bad repository id", http.StatusBadRequest)
 		return "", false
 	}
-	bare, err := claimStore(c.stateDir, id)
+	bare, err := snapshotStore(c.stateDir, id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return "", false
@@ -97,15 +97,26 @@ func (c *Coordinator) bareRepo(w http.ResponseWriter, r *http.Request) (string, 
 	return bare, true
 }
 
-// claimStore is the bare repository for repoID's snapshots. It refuses one
-// that would hold the whole project once the project has sent snapshots
+// snapshotStore is the bare repository for repoID's snapshots. It refuses
+// one that would hold the whole project once the project has sent snapshots
 // under takt.yml's exclude: asked first, it does so before any file travels.
-func claimStore(stateDir, repoID string) (string, error) {
+func snapshotStore(stateDir, repoID string) (string, error) {
 	repos := filepath.Join(stateDir, "repos")
 	if err := os.MkdirAll(repos, 0o755); err != nil {
 		return "", err
 	}
-	return filepath.Join(repos, repoID+".git"), gitship.ClaimStore(repos, repoID)
+	return filepath.Join(repos, repoID+".git"), gitship.CheckStore(repos, repoID)
+}
+
+// arrived says a snapshot is in bare, the store of repository id. Only now
+// does one under exclude shut out those without: asking for a store by its
+// name (repoHaves) must not.
+func arrived(w http.ResponseWriter, bare, id string) {
+	if err := gitship.ClaimStore(filepath.Dir(bare), id); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]string{"status": "ok"}, nil)
 }
 
 // repoHaves lists the newest snapshots the coordinator holds of a
@@ -153,7 +164,7 @@ func (c *Coordinator) repoBundle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, map[string]string{"status": "ok"}, nil)
+	arrived(w, bare, r.PathValue("id"))
 }
 
 // upload is a bundle on its way in for a job that is not submitted yet.
@@ -245,5 +256,5 @@ func (c *Coordinator) repoSetRef(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, map[string]string{"status": "ok"}, nil)
+	arrived(w, bare, r.PathValue("id"))
 }

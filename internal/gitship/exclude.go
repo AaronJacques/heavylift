@@ -351,17 +351,14 @@ func storeBase(repoID string) string {
 
 var filteredStore = regexp.MustCompile(`^(.+)-x[0-9a-f]{8}$`)
 
-// ClaimStore is asked before a snapshot goes into the store repoID in dir.
-// Once a repository sent one under exclude, one without it is refused: it
-// comes from a branch whose takt.yml has no exclude, or from an older takt.
-func ClaimStore(dir, repoID string) error {
-	base, filtered := storeBase(repoID), false
-	if m := filteredStore.FindStringSubmatch(repoID); m != nil {
-		base, filtered = m[1], true
-	}
-	mark := filepath.Join(dir, base+".exclude")
+// CheckStore is asked before a snapshot goes into the store repoID in dir.
+// Once a repository sent one under exclude (ClaimStore), one without it is
+// refused: it comes from a branch whose takt.yml has no exclude, or from an
+// older takt.
+func CheckStore(dir, repoID string) error {
+	mark, filtered := excludeMark(dir, repoID)
 	if filtered {
-		return os.WriteFile(mark, nil, 0o644)
+		return nil
 	}
 	if _, err := os.Stat(mark); err == nil {
 		return fmt.Errorf("snapshots of %s leave files out (exclude in its takt.yml), and this one doesn't, so it was not taken: this branch's takt.yml has no exclude, or this takt is too old to know it. Bring exclude into the branch, or update takt and restart the agents. To send the whole project again, delete %s on the coordinator", repoID, mark)
@@ -369,6 +366,25 @@ func ClaimStore(dir, repoID string) error {
 		return err
 	}
 	return nil
+}
+
+// ClaimStore is CheckStore for a snapshot that has arrived: one under
+// exclude makes the repository one that sends no other.
+func ClaimStore(dir, repoID string) error {
+	if mark, filtered := excludeMark(dir, repoID); filtered {
+		return os.WriteFile(mark, nil, 0o644)
+	}
+	return CheckStore(dir, repoID)
+}
+
+// excludeMark is the file in dir that says repoID's repository sends
+// snapshots under exclude, and whether repoID is a store of those.
+func excludeMark(dir, repoID string) (mark string, filtered bool) {
+	base := storeBase(repoID)
+	if m := filteredStore.FindStringSubmatch(repoID); m != nil {
+		base, filtered = m[1], true
+	}
+	return filepath.Join(dir, base+".exclude"), filtered
 }
 
 // Filtered says whether repoID is a store of snapshots under exclude.

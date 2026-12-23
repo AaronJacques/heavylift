@@ -250,6 +250,47 @@ func storeOfItsOwn(t *testing.T, cl *Client, c *Coordinator) {
 	}
 }
 
+// Asking for a store that only a list would have, or sending it something
+// that is no snapshot, doesn't shut the project's own snapshots out.
+func TestOnlyASnapshotUnderExcludeShutsOutTheOthers(t *testing.T) {
+	_, cfg := remoteFleet(t)
+	cl := NewRemoteClient(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	app := gitRepo(t, map[string]string{"a.txt": "a\n", "Dockerfile": "FROM scratch\n"})
+	root, err := gitship.RepoRoot(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, sha := gitship.RepoID(root), gitIn(t, app, "rev-parse", "HEAD")
+	under := id + "-x00000000"
+	var haves []string
+	if err := cl.doJSON(ctx, "GET", "/repos/"+under+"/haves", nil, &haves); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.doJSON(ctx, "POST", "/repos/"+under+"/refs", map[string]string{"ref": "refs/takt/x", "sha": sha}, nil); err == nil {
+		t.Error("a ref to nothing was taken")
+	}
+	req, err := cl.newRequest(ctx, "POST", "/repos/"+under+"/bundle", strings.NewReader("no bundle"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := cl.do(req); err != nil || resp.StatusCode < 400 {
+		t.Errorf("no bundle, and it was taken: %v %v", resp, err)
+	} else {
+		resp.Body.Close()
+	}
+	if err := cl.PushSnapshot(ctx, app, id, "refs/takt/snap-1", sha); err != nil {
+		t.Errorf("the project can't send its own: %v", err)
+	}
+	if err := cl.PushSnapshot(ctx, app, under, "refs/takt/snap-1", sha); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.PushSnapshot(ctx, app, id, "refs/takt/snap-2", sha); err == nil || !strings.Contains(err.Error(), "exclude") {
+		t.Errorf("after one under a list: %v", err)
+	}
+}
+
 // A list Takt can't read or apply sends nothing, of any of the job's
 // repositories: the coordinator has no store afterwards.
 func TestNothingIsSentWhenExcludeCannotBeApplied(t *testing.T) {
