@@ -169,6 +169,17 @@ func Serve(ctx context.Context, cfg WorkerConfig, hello Hello, handler http.Hand
 	}
 }
 
+// The connection takes more unread input than the commands that may stop
+// reading theirs leave: a data folder's transfer that stalls would otherwise
+// hold up every job's start with it. Go takes less than 4 MiB for either.
+const (
+	linkBuffer    = 4<<20 - 64<<10
+	commandBuffer = 768 << 10
+	// MaxStalled is how many commands may stop reading at once and leave
+	// room for another: a worker reads no more packs of data at a time.
+	MaxStalled = (linkBuffer - commandBuffer) / commandBuffer
+)
+
 func serveOnce(ctx context.Context, cfg WorkerConfig, hello Hello, handler http.Handler, onUp func(coordinator string)) error {
 	u, err := url.Parse(cfg.URL)
 	if err != nil {
@@ -253,11 +264,8 @@ func serveOnce(ctx context.Context, cfg WorkerConfig, hello Hello, handler http.
 	srv := &http.Server{
 		Handler:   handler,
 		Protocols: new(http.Protocols),
-		// The connection takes more unread input than one command may leave:
-		// a data folder's transfer that stops being read would otherwise
-		// hold up every job's start with it.
 		HTTP2: &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second,
-			MaxReceiveBufferPerConnection: 8 << 20, MaxReceiveBufferPerStream: 1 << 20},
+			MaxReceiveBufferPerConnection: linkBuffer, MaxReceiveBufferPerStream: commandBuffer},
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	srv.Protocols.SetUnencryptedHTTP2(true)

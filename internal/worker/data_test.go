@@ -4,19 +4,23 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"takt.now/takt/internal/dataset"
+	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
 )
 
@@ -398,6 +402,92 @@ func TestTidyDataLeftovers(t *testing.T) {
 	}
 	if n := left(2 * time.Hour); n != 0 {
 		t.Errorf("on a full disk, after 2 hours: %d left", n)
+	}
+}
+
+// A worker whose disk hangs reads no pack any more. However many come, it
+// must still hear of jobs over the same connection.
+func TestStalledPacksLeaveTheLinkUsable(t *testing.T) {
+	dataWorker(t, 50*gb, 100*gb)
+	hang := make(chan bool)
+	dataDisk = func() (uint64, uint64, bool) { <-hang; return 50 * gb, 100 * gb, true } // dataWorker puts it back
+	cert, pin, err := link.LoadOrCreateCert(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected := make(chan bool, 1)
+	hub := &link.Hub{
+		Auth:      func(_ string, h link.Hello) (string, error) { return h.Machine, nil },
+		OnConnect: func(string, link.Hello) { connected <- true },
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	mux := http.NewServeMux()
+	mux.Handle(link.ConnectPath, hub)
+	go (&http.Server{Handler: mux}).Serve(ln)
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan bool)
+	go func() {
+		defer close(served)
+		cfg := link.WorkerConfig{URL: "https://" + ln.Addr().String(), Token: "t", Pin: pin, Name: "win-pc"}
+		_ = link.Serve(ctx, cfg, link.Hello{Machine: "win-pc"}, link.Handler(Calls("win-pc")), t.Logf)
+	}()
+	defer func() { cancel(); <-served }()
+	select {
+	case <-connected:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the worker never connected")
+	}
+
+	const packs = 8 // as many as a coordinator takes at once
+	type answer struct {
+		put dataset.PutResult
+		err error
+	}
+	answers := make(chan answer, packs)
+	pack := dataPack(t, strings.Repeat("x", 8<<20)).Bytes()
+	for range packs {
+		go func() {
+			var a answer
+			a.err = hub.Call(ctx, "win-pc", []string{"data-put", "host"}, bytes.NewReader(pack), nil, &a.put)
+			answers <- a
+		}()
+	}
+	for range packs - link.MaxStalled {
+		select {
+		case a := <-answers:
+			if a.err != nil || a.put != (dataset.PutResult{Full: true}) {
+				t.Errorf("a pack too many: %+v, %v", a.put, a.err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a pack too many isn't turned away")
+		}
+	}
+	time.Sleep(200 * time.Millisecond) // until no more of the others gets through
+	files := map[string]string{}
+	for i := range 40_000 {
+		files[strconv.Itoa(i)] = strconv.Itoa(i)
+	}
+	m := dataSet(t, files).Encode() // over 2 MB: more than one buffer
+	callCtx, done := context.WithTimeout(ctx, 20*time.Second)
+	defer done()
+	var got DataCommitted
+	if err := hub.Call(callCtx, "win-pc", []string{"data-commit", "host"}, bytes.NewReader(m), nil, &got); err != nil || got.Missing != len(files) {
+		t.Errorf("beside the stalled packs, a call says %+v: %v", got, err)
+	}
+
+	close(hang) // and once the disk answers, so do they
+	for range link.MaxStalled {
+		if a := <-answers; a.err != nil || a.put.Full {
+			t.Errorf("a pack that had to wait: %+v, %v", a.put, a.err)
+		}
+	}
+	var put dataset.PutResult
+	if err := hub.Call(ctx, "win-pc", []string{"data-put", "host"}, bytes.NewReader(pack), nil, &put); err != nil || put.Full {
+		t.Errorf("the next pack: %+v, %v", put, err)
 	}
 }
 

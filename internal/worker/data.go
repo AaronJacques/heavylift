@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"takt.now/takt/internal/dataset"
+	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
 )
 
@@ -134,10 +135,21 @@ func makeDataRoom(store *dataset.Store, m dataset.Manifest, label string, need u
 	return fmt.Errorf("%s has %s free; %s needs %s more and Takt leaves %d%% free", tidyMachineName(), fmtBytes(free), label, fmtBytes(need), minFreePercent)
 }
 
-// dataPut stores the files of the pack in.
+// dataPuts are the packs being read: a disk that hangs stops reading them,
+// and more of them than this would stop all else on the link.
+var dataPuts = make(chan bool, link.MaxStalled)
+
+// dataPut stores the files of the pack in. With as many as it reads at once
+// on their way, it turns the pack away unread.
 func dataPut(args []string, in io.Reader) (dataset.PutResult, error) {
 	if _, err := dataArgs(args, 0); err != nil {
 		return dataset.PutResult{}, err
+	}
+	select {
+	case dataPuts <- true:
+		defer func() { <-dataPuts }()
+	default:
+		return dataset.PutResult{Full: true}, nil
 	}
 	// Others fill the disk too since dataMissing looked.
 	if free, size, ok := dataDisk(); ok && free < size/100*minFreePercent+uint64(dataset.MaxPackBytes) {

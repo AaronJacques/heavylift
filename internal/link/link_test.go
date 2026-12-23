@@ -172,6 +172,17 @@ func TestAddressesListEachOnce(t *testing.T) {
 	}
 }
 
+// Go documents that it takes less than 4 MiB for either and may use a
+// default instead, too small for what the worker counts on.
+func TestBuffersAreOnesGoTakes(t *testing.T) {
+	if linkBuffer < 64<<10 || linkBuffer >= 4<<20 || commandBuffer >= 4<<20 {
+		t.Errorf("buffers of %d and %d bytes", linkBuffer, commandBuffer)
+	}
+	if (MaxStalled+1)*commandBuffer > linkBuffer || MaxStalled < 2 {
+		t.Errorf("%d stalled commands of %d bytes leave no room in %d", MaxStalled, commandBuffer, linkBuffer)
+	}
+}
+
 // A command that stops reading its input holds up that input only: the
 // others on the connection go on.
 func TestAStalledInputLeavesTheLinkUsable(t *testing.T) {

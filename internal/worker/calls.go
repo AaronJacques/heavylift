@@ -135,7 +135,8 @@ func Calls(name string) map[string]link.Command {
 			defer holdAwakeWhile()()
 			return nil, dataMissing(args, in, out)
 		},
-		// data-put <side>: store the files in the pack on stdin.
+		// data-put <side>: store the files in the pack on stdin, or answer
+		// that too many are on their way.
 		"data-put": func(_ context.Context, args []string, in io.Reader, _ io.Writer) (any, error) {
 			defer holdAwakeWhile()()
 			return dataPut(args, in)

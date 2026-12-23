@@ -184,6 +184,9 @@ type PutResult struct {
 	// Busy are files another pack was bringing at the same time: whoever
 	// sent this one asks again what is missing.
 	Busy int `json:"busy,omitempty"`
+	// Full: the worker reads as many packs as it can, and took nothing of
+	// this one. It is to be sent again in a moment.
+	Full bool `json:"full,omitempty"`
 }
 
 // Put stores the files of a pack. What it stored before an error stays. It
