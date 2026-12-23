@@ -329,6 +329,14 @@ type DataHolding struct {
 // DataFeature is what a worker offers that gives jobs their data folders.
 const DataFeature = "data-1"
 
+// DataSize words how big a data folder is: "6.1 MB", "28.0 GB".
+func DataSize(n int64) string {
+	if n < 1<<30 {
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	}
+	return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+}
+
 // DataSet is one data folder of a job, as it was when it was submitted.
 type DataSet struct {
 	Path  string `json:"path"` // from the repository's root, with /

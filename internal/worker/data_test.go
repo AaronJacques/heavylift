@@ -647,7 +647,7 @@ func TestTidyDataGetsPastDamagedLists(t *testing.T) {
 			t.Errorf("another data folder isn't told why there is no room: %v", err)
 		}
 		disk.free = 1 * gb
-		if held := dataHoldings(); len(held) != 2 {
+		if held := DataHoldings(); len(held) != 2 {
 			t.Errorf("the coordinator hears of a set no job can use: %+v", held)
 		}
 		since := time.Now().Add(-25 * time.Hour)

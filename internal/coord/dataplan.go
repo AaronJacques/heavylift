@@ -242,7 +242,7 @@ func dataWait(places []dataPlace, old []string, j model.Job) string {
 		why = append(why, p.m.Name+" "+state+" and doesn't have "+folders)
 	}
 	for _, name := range old {
-		why = append(why, name+" "+tooOldForData)
+		why = append(why, name+" "+sched.TooOldForData)
 	}
 	return strings.Join(why, "; ")
 }
@@ -278,4 +278,67 @@ func dataNames(j model.Job) string {
 // usesGPU says whether j, sized n, asks for a GPU in any way.
 func usesGPU(j model.Job, n model.Needs) bool {
 	return n.GPUMemMB > 0 || slices.ContainsFunc(n.Features, func(f string) bool { return model.IsGPUCapability(model.GPUCapability(f)) }) || j.Container != nil && j.Container.GPU
+}
+
+// noDataFor is how long a queued job waits while no machine has its data. A
+// probe may leave a set out for a moment, and a machine may be on its way
+// back into the fleet.
+const noDataFor = 5 * time.Minute
+
+// failWithoutDataLocked is queued without the jobs whose data no machine has
+// any more: only their submitters can send it again. It ends those.
+func (c *Coordinator) failWithoutDataLocked(machines []model.Machine, queued []model.Job, now time.Time) []model.Job {
+	since := map[string]time.Time{}
+	kept := queued[:0]
+	for _, j := range queued {
+		gone := goneData(machines, j)
+		if len(gone) > 0 {
+			t, ok := c.noDataSince[j.ID]
+			if !ok {
+				t = now
+			}
+			if now.Sub(t) >= noDataFor {
+				c.failUnplaceableLocked(j, noDataWhy(gone)+": run it again, and Takt sends it again")
+				continue
+			}
+			since[j.ID] = t
+		}
+		kept = append(kept, j)
+	}
+	c.noDataSince = since
+	return kept
+}
+
+// goneData are the data folders of j no machine has, when none has them all;
+// all of them when each is somewhere. A machine that is away still has them.
+func goneData(machines []model.Machine, j model.Job) []string {
+	if len(j.Data) == 0 || slices.ContainsFunc(machines, func(m model.Machine) bool { return holdsDataOf(m, j) }) {
+		return nil
+	}
+	var gone []string
+	for _, d := range j.Data {
+		one := j
+		one.Data = []model.DataSet{d}
+		if !slices.ContainsFunc(machines, func(m model.Machine) bool { return holdsDataOf(m, one) }) {
+			gone = append(gone, d.Path)
+		}
+	}
+	if len(gone) == 0 {
+		for _, d := range j.Data {
+			gone = append(gone, d.Path)
+		}
+	}
+	return gone
+}
+
+func holdsDataOf(m model.Machine, j model.Job) bool {
+	return m.EphemeralJob == "" && sched.NoDataFor(m, j) == ""
+}
+
+func noDataWhy(gone []string) string { return "no machine has " + joinAnd(gone) + " any more" }
+
+// sentLine is what j's log says of a data folder before the job runs.
+func sentLine(d model.DataSet) string {
+	return fmt.Sprintf("%s: %d files (%s) checked, %d sent (%s), %d already there",
+		d.Path, d.Files, model.DataSize(d.Bytes), d.SentFiles, model.DataSize(d.SentBytes), max(d.Files-d.SentFiles, 0))
 }

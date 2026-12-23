@@ -271,6 +271,10 @@ func refuseStatic(m model.Machine, j model.Job, n model.Needs, now time.Time) Re
 	if j.SealedFor != nil && !slices.Contains(j.SealedFor, m.Name) && m.EphemeralJob == "" {
 		return Refusal{State: UnsealedFor(m.Name)}
 	}
+	// Nor one without its data folders, for the same reasons.
+	if why := NoDataFor(m, j); why != "" {
+		return Refusal{State: why}
+	}
 	switch {
 	case StoppedFor(m, j):
 		return Refusal{State: "jobs off since " + SinceClock(m.PausedSince, now) + "; it runs jobs once someone turns Run jobs here on"}

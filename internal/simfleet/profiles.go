@@ -34,7 +34,7 @@ func WinPC() Machine {
 		Hostname: "win-pc", OS: "windows", Arch: "amd64", Cores: 16, CPUUsePct: 3,
 		MemTotalMB: 32 << 10, MemAvailMB: 26 << 10,
 		FreeDiskGB: 600, WorkDisk: disk(600, 1000),
-		Features: []string{"windows", "amd64", "git", "linux-vm", "linux", "docker", "cuda", "nvenc", "vulkan", "opengl"},
+		Features: []string{"windows", "amd64", "git", "linux-vm", "linux", "docker", "cuda", "nvenc", "vulkan", "opengl", model.DataFeature},
 		Docker:   &model.DockerEngine{Platform: "linux/amd64", CPUs: 16, MemMB: 24 << 10, GPU: true, GPUCaps: []string{"cuda"}, Compose: true},
 		GPUs: []model.GPU{{Vendor: "nvidia", Model: "NVIDIA GeForce RTX 2080 Ti", Driver: "nvidia", MemMB: 11264, MemUsedMB: 600,
 			UtilPct: 2, UtilKnown: true, TempC: 41, PowerW: 20, FanPct: 30, Caps: []string{"cuda", "nvenc", "vulkan", "opengl"}}},
@@ -51,7 +51,7 @@ func Laptop() Machine {
 		Hostname: "laptop", OS: "darwin", Arch: "arm64", Cores: 10, CPUUsePct: 8, Laptop: true,
 		MemTotalMB: 24 << 10, MemAvailMB: 14 << 10,
 		FreeDiskGB: 120, WorkDisk: disk(120, 460),
-		Features: []string{"darwin", "arm64", "macos-native-supported", "macos-native", "macos", "metal"},
+		Features: []string{"darwin", "arm64", "macos-native-supported", "macos-native", "macos", "metal", model.DataFeature},
 		GPUs:     []model.GPU{{Vendor: "apple", Model: "Apple M4 GPU", Shared: true, Caps: []string{"metal"}}},
 		Power:    &power.Info{Reason: "simulated: on Wi-Fi", Unfixable: power.NoBuiltInEthernet},
 	}}

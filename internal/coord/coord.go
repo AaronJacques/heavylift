@@ -113,8 +113,9 @@ type Coordinator struct {
 	sleepFn             func(name string) error // tests replace Sleep and Wake in the power tick
 	wakeFn              func(ctx context.Context, name string) (time.Duration, error)
 	uploadsMu           sync.Mutex
-	uploads             map[*upload]bool // snapshots arriving now
-	data                *dataRelay       // data folders on their way to machines (data.go)
+	uploads             map[*upload]bool     // snapshots arriving now
+	data                *dataRelay           // data folders on their way to machines (data.go)
+	noDataSince         map[string]time.Time // queued job -> since when no machine has its data, under mu
 	mu                  sync.Mutex
 	held                map[string]string               // job -> why it waits for a machine being woken, from the last tick
 	wakeSince           map[string]time.Time            // when Takt began waking an asleep machine for work
@@ -824,6 +825,9 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	if err := checkWith(&j); err != nil {
 		return j, err
 	}
+	if err := checkData(&j); err != nil {
+		return j, err
+	}
 	machines, localOnly, err := c.placeSubmitted(&j)
 	if err != nil {
 		return j, err
@@ -1082,9 +1086,8 @@ func (c *Coordinator) scheduleTick() {
 		}
 		placeable = append(placeable, j)
 	}
-	realQueued = placeable
-
 	now := time.Now()
+	realQueued = c.failWithoutDataLocked(machines, placeable, now)
 	actions := sched.Plan(sched.Snapshot{
 		Now:        now,
 		Machines:   machines,
@@ -1319,6 +1322,9 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 	for _, line := range excludeLines(c.stateDir, j) {
 		_, _ = fmt.Fprintln(logFile, "takt: "+line)
 	}
+	for _, d := range j.Data {
+		_, _ = fmt.Fprintln(logFile, "takt: "+sentLine(d))
+	}
 	memOrigin, memAsked := memCapOrigin(j, capMem, history)
 	req := worker.ExecRequest{
 		NativeMac:     sched.MacHostJob(m, j.Needs) && j.VM == "" && j.SnapshotRef != "" && j.Container == nil && j.Needs.Mac(),
@@ -1345,6 +1351,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		BaseBranch:    j.BaseBranch,
 		With:          j.With,
 		RepoPath:      j.RepoPath,
+		Data:          j.Data,
 		PrepareCmd:    j.PrepareCmd,
 		WindowsSetup:  j.WindowsSetup,
 		WindowsEnv:    j.WindowsEnv,

@@ -23,6 +23,7 @@ import (
 	"takt.now/takt/internal/dataset"
 	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/sched"
 	"takt.now/takt/internal/worker"
 )
 
@@ -358,7 +359,7 @@ func TestDataToAMachineThatIsAway(t *testing.T) {
 	if want, err := cl.DataMissing(context.Background(), DataTarget{"win-pc", model.DataOnHost}, m, DataSession{}, 0); err == nil {
 		t.Errorf("half a list: %+v", want)
 	}
-	if status, msg := refusedAs(second(cl.DataVerify(context.Background(), DataTarget{"win-pc", model.DataOnHost}, m))); status != http.StatusConflict || msg != "win-pc "+tooOldForData {
+	if status, msg := refusedAs(second(cl.DataVerify(context.Background(), DataTarget{"win-pc", model.DataOnHost}, m))); status != http.StatusConflict || msg != "win-pc "+sched.TooOldForData {
 		t.Errorf("a worker from before: %d %s", status, msg)
 	}
 }
@@ -650,7 +651,7 @@ func TestWhereDataGoes(t *testing.T) {
 			m.GPUs = []model.GPU{{Vendor: "nvidia", MemMB: 8192, Caps: []string{"cuda"}}}
 		})}, DataPlan{Machine: "laptop", Side: "host"}, "", ""},
 		"an old worker": {container, []model.Machine{dataMachine("server", func(m *model.Machine) { m.Features = []string{"linux", "docker", "git", "on:server"} })},
-			DataPlan{Wait: "server " + tooOldForData}, "", ""},
+			DataPlan{Wait: "server " + sched.TooOldForData}, "", ""},
 		"pinned":             {func() model.Job { j := container; j.PinMachine = "win-pc"; return j }(), []model.Machine{laptop, dataMachine("server", nil), dataMachine("win-pc", windows)}, DataPlan{Machine: "win-pc", Side: "vm"}, "", ""},
 		"jobs off":           {container, []model.Machine{laptop, dataMachine("server", func(m *model.Machine) { m.PausedSince = time.Now() })}, DataPlan{Machine: "laptop", Side: "host", SelfSide: "host"}, "", ""},
 		"on Windows itself":  {native, []model.Machine{dataMachine("win-pc", windows)}, DataPlan{Machine: "win-pc", Side: "host", WindowsNames: true}, "", ""},
@@ -701,5 +702,136 @@ func TestPlanDataOverHTTPS(t *testing.T) {
 	}
 	if _, err := readWanted(iotest.ErrReader(io.ErrUnexpectedEOF), dataset.Manifest{}); err == nil {
 		t.Error("a list that broke off is whole")
+	}
+}
+
+func TestDedupeKeyKnowsData(t *testing.T) {
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	with := func(data ...model.DataSet) string {
+		return dedupeKey(model.Job{Command: "x", GitCommit: "c", Data: data})
+	}
+	images := model.DataSet{Path: "data/images", ID: a, Files: 3}
+	key := with(images)
+	for name, other := range map[string]string{
+		"no data":        with(),
+		"other files":    with(model.DataSet{Path: "data/images", ID: b, Files: 3}),
+		"another folder": with(model.DataSet{Path: "data/labels", ID: a, Files: 3}),
+		"one more":       with(images, model.DataSet{Path: "data/labels", ID: b}),
+	} {
+		if other == key {
+			t.Errorf("%s: the same run", name)
+		}
+	}
+	// Who sent how much of it says nothing about the run.
+	sent := images
+	sent.SentFiles, sent.SentBytes, sent.Seconds = 3, 100, 2
+	labels := model.DataSet{Path: "data/labels", ID: b}
+	if with(sent) != key || with(images, labels) != with(labels, images) {
+		t.Error("the same data makes another run")
+	}
+}
+
+// A job whose data is gone from the fleet ends and says so, but only when it
+// stays gone; a machine that is only away still has it.
+func TestQueuedJobFailsWhenNoMachineHasItsData(t *testing.T) {
+	c, _, _ := powerCoord(t)
+	id := strings.Repeat("a", 64)
+	j := model.Job{ID: "j1", Command: "x", State: model.StateQueued, Detached: true, RepoID: "r", SnapshotRef: "s", CreatedAt: time.Now(),
+		Container: &model.Container{Image: "x"}, Data: []model.DataSet{{Path: "data/images", ID: id}}, LogPath: filepath.Join(t.TempDir(), "log")}
+	if err := c.store.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	without := []model.Machine{dataMachine("server", nil), dataMachine("laptop", nil)}
+	with := []model.Machine{without[1], dataMachine("server", func(m *model.Machine) {
+		m.Online, m.Data = false, []model.DataHolding{{ID: id, Side: model.DataOnHost}}
+	})}
+	t0 := time.Now()
+	waits := func(ms []model.Machine, at time.Duration) bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.failWithoutDataLocked(ms, []model.Job{j}, t0.Add(at))) == 1
+	}
+	if !waits(without, 0) || !waits(without, noDataFor-time.Second) {
+		t.Fatal("gone too soon")
+	}
+	if !waits(with, noDataFor) || !waits(without, noDataFor+time.Second) || !waits(without, 2*noDataFor) {
+		t.Fatal("a machine had it in between")
+	}
+	c.noDataSince = nil // a coordinator that just started
+	if !waits(without, 3*noDataFor) {
+		t.Fatal("a new coordinator ended it at once")
+	}
+	if waits(without, 4*noDataFor) {
+		t.Fatal("it waits forever")
+	}
+	const why = "no machine has data/images any more: run it again, and Takt sends it again"
+	got, _, _ := c.store.GetJob("j1")
+	if got.State != model.StateFailed || got.Reason != why {
+		t.Errorf("ended as %s: %s", got.State, got.Reason)
+	}
+
+	words := func(ms []model.Machine) waitWords {
+		var st []model.MachineStatus
+		for _, m := range ms {
+			st = append(st, model.MachineStatus{Machine: m})
+		}
+		return waitWordsFor(j, st, map[string]sched.Usage{}, "", nil, false, t0)
+	}
+	if w := words(without); w.why != "no machine has data/images any more; Takt ends the job if that stays so for 5 minutes" || !w.person {
+		t.Errorf("gone: %+v", w)
+	}
+	if w := words(with); w.why != "only server has its data; server: offline" || w.short != "Waits for server, which has its data" {
+		t.Errorf("away: %+v", w)
+	}
+	with[1].Online, with[1].MemAvailMB = true, 100
+	if w := words(with); !strings.HasPrefix(w.why, "waits for server: ") || strings.Contains(w.why, "laptop") {
+		t.Errorf("full: %+v", w)
+	}
+}
+
+func TestSubmitKeepsAJobsData(t *testing.T) {
+	c, _, _ := powerCoord(t)
+	if err := c.store.UpsertMachine(dataMachine("server", nil)); err != nil {
+		t.Fatal(err)
+	}
+	j := model.Job{Command: "x", Project: "webapp", Detached: true, Container: &model.Container{Image: "x"}, RepoID: strings.Repeat("a", 16), SnapshotRef: "refs/takt/snap-1",
+		Data: []model.DataSet{{Path: "data", ID: strings.Repeat("a", 64)}}}
+	got, err := c.Submit(j)
+	if err != nil || len(got.Data) != 1 {
+		t.Fatalf("%+v %v", got.Data, err)
+	}
+	j.Data[0].Path = "../data"
+	if _, err := c.Submit(j); err == nil {
+		t.Error("a folder outside the checkout was taken")
+	}
+	if got := sentLine(model.DataSet{Path: "data/images", Files: 6722, Bytes: 28 << 30, SentFiles: 3, SentBytes: 6<<20 + 104858}); got != "data/images: 6722 files (28.0 GB) checked, 3 sent (6.1 MB), 6719 already there" {
+		t.Error(got)
+	}
+}
+
+// A sleeping machine that has a waiting job's data is woken for it, and one
+// that doesn't have it sleeps on.
+func TestOnlyAMachineWithTheDataIsWokenForAJob(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	j := model.Job{ID: "j1", Command: "x", State: model.StateQueued, RepoID: "r", SnapshotRef: "s", CreatedAt: time.Now(),
+		Container: &model.Container{Image: "x"}, Data: []model.DataSet{{Path: "data", ID: id}}}
+	asleep := func(name string, held ...model.DataHolding) model.Machine {
+		return dataMachine(name, func(m *model.Machine) {
+			m.Online, m.AutoSleep, m.AsleepSince, m.Power, m.Data = false, true, time.Now().Add(-time.Hour), ready(), held
+		})
+	}
+	c, _, woke := powerCoord(t)
+	now := time.Now()
+	tick := func(ms ...model.Machine) string {
+		c.mu.Lock()
+		c.powerTickLocked(ms, nil, []model.Job{j}, nil, now)
+		c.mu.Unlock()
+		return got(woke)
+	}
+	if n := tick(asleep("empty")); n != "" {
+		t.Errorf("%s was woken without the data", n)
+	}
+	if n := tick(asleep("empty"), asleep("server", model.DataHolding{ID: id, Side: model.DataOnHost})); n != "server" {
+		t.Errorf("woken: %q", n)
 	}
 }

@@ -115,7 +115,7 @@ func runContainerInLinuxVM(ctx context.Context, req ExecRequest, repoRoot string
 	// The VM has no link config of its own: it reaches the registry with the
 	// Mac's, which travels on stdin only like the secrets.
 	req.Registry = registryFor(req)
-	payload, _ := json.Marshal(vmJobRequest{Request: req, RepoRoot: repoRoot, ObjectsDir: req.objectsDir, WithObjects: req.withObjects})
+	payload, _ := json.Marshal(vmJobRequest{Request: req, RepoRoot: repoRoot, ObjectsDir: req.objectsDir, WithObjects: req.withObjects, DataTrees: req.dataTrees})
 	// The job's log comes back on stderr, its result alone on stdout.
 	cmd := exec.CommandContext(ctx, tartBin(), "exec", "-i", LinuxVMName, vmBin, "worker", "vm-container")
 	cmd.Stdin = strings.NewReader(string(payload))
@@ -678,7 +678,7 @@ func runVMJob(ctx context.Context, vr vmJobRequest, out io.Writer) ExecResult {
 		acc := vmRegistryAccess(*req.Registry, defaultGateway())
 		req.Registry = &acc
 	}
-	req.objectsDir, req.withObjects = vr.ObjectsDir, vr.WithObjects
+	req.objectsDir, req.withObjects, req.dataTrees = vr.ObjectsDir, vr.WithObjects, vr.DataTrees
 	req.wslGPU = vr.WSL
 	repoRoot := vr.RepoRoot
 	if vr.Mirror != "" {

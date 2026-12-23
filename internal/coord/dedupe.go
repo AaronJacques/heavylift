@@ -21,9 +21,9 @@ import (
 // means the same code (GitCommit, the snapshot of the submitter's working
 // tree, uncommitted and untracked files included), run the same way: the
 // same command, in the same subdirectory, with the same prepare step,
-// features, environment, Windows image and artifact patterns, and the same
+// features, environment, Windows image and artifact patterns, the same
 // snapshots of the repositories it builds against (--with) in the same
-// places.
+// places, and data folders with the same files in them.
 
 // dedupeKey is what makes two jobs one run, or "" when j never shares one:
 // without a snapshot there is no code identity, and a --here job runs in
@@ -59,6 +59,14 @@ func dedupeKey(j model.Job) string {
 		key += "\x00with\x00" + j.RepoPath
 		for _, w := range j.With {
 			key += "\x00" + w.Path + "\x01" + w.Commit
+		}
+	}
+	if len(j.Data) > 0 { // and what it reads: other pictures are another run
+		data := slices.Clone(j.Data)
+		slices.SortFunc(data, func(a, b model.DataSet) int { return strings.Compare(a.Path, b.Path) })
+		key += "\x00data"
+		for _, d := range data {
+			key += "\x00" + d.Path + "\x01" + d.ID
 		}
 	}
 	sum := sha256.Sum256([]byte(key))

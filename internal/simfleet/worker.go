@@ -123,6 +123,7 @@ func simCalls(dir string, m Machine, asleep func()) map[string]link.Command {
 		}
 		time.Sleep(m.AnswersAfter)
 		p := m.now()
+		p.Data = simData(p.OS)
 		p.PubKey, err = secrets.EnsureWorkerKey("")
 		return p, err
 	}
@@ -160,10 +161,33 @@ func simCalls(dir string, m Machine, asleep func()) map[string]link.Command {
 	answer("interactive", []string{}, nil)
 	answer("windows-vm", nil, errors.New("not simulated: Windows VMs"))
 	answer("fetch-canary", nil, errors.New("not simulated: a canary build"))
+	// It keeps its data folders once, whichever side a job looks for them on.
+	for _, name := range []string{"data-missing", "data-put", "data-commit", "data-verify"} {
+		call := calls[name]
+		calls[name] = func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+			if len(args) > 0 && args[0] == model.DataInVM {
+				args = append([]string{model.DataOnHost}, args[1:]...)
+			}
+			return call(ctx, args, in, out)
+		}
+	}
 	for _, name := range m.Lacks {
 		delete(calls, name)
 	}
 	return calls
+}
+
+// simData are the data folders the machine has: a Windows one says so of
+// itself and of its WSL distro.
+func simData(goos string) []model.DataHolding {
+	data := worker.DataHoldings()
+	if goos == "windows" {
+		for _, h := range data {
+			h.Side = model.DataInVM
+			data = append(data, h)
+		}
+	}
+	return data
 }
 
 // sleepSoon lets the answer to "sleep" reach the coordinator first.

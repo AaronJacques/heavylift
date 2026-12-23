@@ -129,7 +129,7 @@ func parseDarwinMemoryPressurePct(out string) int {
 // the architecture, and the VMs this machine runs jobs in. Tools come from
 // each job's image, so the host's own are never features.
 func probeFeatures() []string {
-	feats := []string{runtime.GOOS, runtime.GOARCH}
+	feats := []string{runtime.GOOS, runtime.GOARCH, model.DataFeature}
 	if unix.Access("/dev/kvm", unix.W_OK) == nil {
 		feats = append(feats, "kvm")
 	}
@@ -748,6 +748,11 @@ func runNativeMacJob(ctx context.Context, req ExecRequest, out io.Writer) ExecRe
 
 func runNativeCheckout(ctx context.Context, req ExecRequest, out io.Writer) ExecResult {
 	start := time.Now()
+	data, err := holdData(req)
+	if err != nil {
+		return ExecResult{ExitCode: 1, InfraError: err.Error()}
+	}
+	defer data.release()
 	if why := tidyBeforeJob(out); why != "" {
 		return ExecResult{ExitCode: 1, InfraError: why}
 	}
@@ -755,6 +760,11 @@ func runNativeCheckout(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	if err != nil {
 		return ExecResult{ExitCode: 1, InfraError: "git checkout: " + err.Error()}
 	}
+	removeData, bad := data.copyTo(ctx, repo, out)
+	if bad != nil {
+		return *bad
+	}
+	defer removeData()
 	req.WorkDir = repo
 	req.sandboxRoot = root
 	if sub := filepath.Clean(req.WorkSubdir); filepath.IsLocal(sub) {

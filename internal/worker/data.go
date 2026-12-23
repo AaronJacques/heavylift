@@ -200,7 +200,7 @@ func dataCommit(args []string, in io.Reader, out io.Writer) (DataCommitted, erro
 		return DataCommitted{Missing: len(want)}, writeWanted(out, want)
 	}
 	id := m.ID()
-	for _, h := range dataHoldings() {
+	for _, h := range DataHoldings() {
 		if h.ID == id {
 			return DataCommitted{Holding: &h}, nil
 		}
@@ -219,8 +219,8 @@ func dataVerify(ctx context.Context, args []string, in io.Reader) (dataset.Verif
 	return dataStore(cacheRoot()).Verify(ctx, m)
 }
 
-// dataHoldings are the data sets this machine has whole, for the probe.
-func dataHoldings() []model.DataHolding {
+// DataHoldings are the data sets this machine has whole, for the probe.
+func DataHoldings() []model.DataHolding {
 	var out []model.DataHolding
 	for _, s := range dataStore(cacheRoot()).Sets() {
 		if s.Files == 0 {

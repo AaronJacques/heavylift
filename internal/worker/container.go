@@ -1005,6 +1005,13 @@ func runInContainer(ctx context.Context, req ExecRequest, repoRoot string, out i
 			args = append(args, "-v", bindVolume(o, o, true))
 		}
 	}
+	for _, d := range req.dataTrees {
+		place, err := emptyDataPlace(repoRoot, d.Path)
+		if err != nil {
+			return ExecResult{ExitCode: 1, FailReason: err.Error()}
+		}
+		args = append(args, "-v", bindVolume(d.Tree, place, true))
+	}
 	args = append(args, mountArgs(mounts)...)
 	args = append(args, user.Args...)
 	// Only a job that asked for a GPU capability gets a card.

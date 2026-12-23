@@ -190,6 +190,31 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 		return waitWords{why: why, short: "Waits for machine setup", person: true}
 	}
 
+	// Only a machine with its data can take it: what the others are like
+	// doesn't matter.
+	if len(j.Data) > 0 {
+		if gone := goneData(all, j); len(gone) > 0 {
+			return waitWords{why: noDataWhy(gone) + "; Takt ends the job if that stays so for " + fmt.Sprint(int(noDataFor.Minutes())) + " minutes",
+				short: "Waits for its data", person: true}
+		}
+		machines = slices.DeleteFunc(slices.Clone(machines), func(m model.MachineStatus) bool { return !holdsDataOf(m.Machine, j) })
+		if !slices.ContainsFunc(machines, func(m model.MachineStatus) bool { return m.Online || sched.StoppedFor(m.Machine, j) }) {
+			var names, parts []string
+			w := waitWords{person: true}
+			for _, m := range machines {
+				label, r := machineLabelFor(m.Machine), sched.Refuse(m.Machine, used[m.Name], j, n, now)
+				names, parts = append(names, label), append(parts, label+": "+r.String())
+				w.person = w.person && !r.Busy
+				if m.WontWake() {
+					w.wontWake = append(w.wontWake, m.Name)
+				}
+			}
+			w.why = withNeeds("only "+joinAnd(names)+" "+map[bool]string{true: "has", false: "have"}[len(names) == 1]+" its data; "+strings.Join(parts, " · "), "; ")
+			w.short = "Waits for " + joinOr(names) + ", which has its data"
+			return w
+		}
+	}
+
 	var could, stopped []model.MachineStatus
 	for _, m := range machines {
 		isStopped := sched.StoppedFor(m.Machine, j)
@@ -377,6 +402,8 @@ func shortState(r sched.Refusal) string {
 		return "failed there once"
 	case sched.IsUnsealed(s):
 		return "joined after its secrets were sealed"
+	case sched.IsNoData(s):
+		return "doesn't have its data"
 	case strings.HasPrefix(s, "runs ") && strings.Contains(s, "Windows VMs already"):
 		return fmt.Sprintf("at its %d Windows VMs", sched.MaxWindowsVMs)
 	case r.Busy && strings.HasSuffix(s, sched.DiskFullState):

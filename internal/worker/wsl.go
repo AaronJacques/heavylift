@@ -54,6 +54,8 @@ type vmJobRequest struct {
 	ObjectsDir string      `json:"objects_dir,omitempty"`
 	// WithObjects are the objects of the --with repositories' mirrors (a Mac).
 	WithObjects []string `json:"with_objects,omitempty"`
+	// DataTrees are the job's data folders in the shared cache (a Mac).
+	DataTrees []dataTree `json:"data_trees,omitempty"`
 	// Mirror is the host's mirror of the job's repository as the VM sees it:
 	// the VM checks the job out on its own disk from it (Windows).
 	Mirror string `json:"mirror,omitempty"`

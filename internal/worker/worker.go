@@ -62,9 +62,12 @@ type ExecRequest struct {
 	// With are the repositories the job builds against (takt run --with),
 	// checked out beside its own, which then sits at RepoPath under the
 	// job's root (gitship.Layout).
-	With       []model.WithRepo `json:"with,omitempty"`
-	RepoPath   string           `json:"repo_path,omitempty"`
-	PrepareCmd string           `json:"prepare_cmd,omitempty"` // runs before the job, in its container or VM
+	With     []model.WithRepo `json:"with,omitempty"`
+	RepoPath string           `json:"repo_path,omitempty"`
+	// Data are its data folders, each at its Path in the job's own checkout
+	// (jobdata.go).
+	Data       []model.DataSet `json:"data,omitempty"`
+	PrepareCmd string          `json:"prepare_cmd,omitempty"` // runs before the job, in its container or VM
 	// What the project's Windows jobs need (takt.yml windows), for a
 	// Windows VM: it boots from the project's own image (winproject.go).
 	WindowsSetup string           `json:"windows_setup,omitempty"`
@@ -85,6 +88,9 @@ type ExecRequest struct {
 	// withObjects are the objects of the --with repositories' mirrors
 	// their checkouts borrow (never serialized).
 	withObjects []string
+	// dataTrees are the folders a container job mounts as its Data (never
+	// serialized).
+	dataTrees []dataTree
 	// wslGPU says the job runs in a Windows machine's WSL 2 distro, whose
 	// GPU a container gets as WSL shows it (never serialized; runVMJob).
 	wslGPU bool
@@ -179,7 +185,7 @@ func Probe(name string, freshPower bool) model.Machine {
 	m.FreeDiskGB, _ = homeDiskGB()
 	m.WorkDisk = workDisk(context.Background())
 	m.Storage = measuredStorage.Load()
-	m.Data = dataHoldings()
+	m.Data = DataHoldings()
 	gpus := probeHostGPUs()
 	m.GPUs = publicGPUs(gpus)
 	if len(m.GPUs) > 0 {
@@ -380,6 +386,11 @@ func runMacJob(ctx context.Context, req ExecRequest, out io.Writer) ExecResult {
 	if !macVMReady() {
 		return ExecResult{ExitCode: 1, InfraError: "macOS VMs aren't ready on this Mac yet"}
 	}
+	data, err := holdData(req)
+	if err != nil {
+		return ExecResult{ExitCode: 1, InfraError: err.Error()}
+	}
+	defer data.release()
 	if why := tidyBeforeJob(out); why != "" { // a VM clone needs room
 		return ExecResult{ExitCode: 1, InfraError: why}
 	}
@@ -387,6 +398,11 @@ func runMacJob(ctx context.Context, req ExecRequest, out io.Writer) ExecResult {
 	if err != nil {
 		return ExecResult{ExitCode: 1, InfraError: "git checkout: " + err.Error()}
 	}
+	removeData, bad := data.copyTo(ctx, workDir, out)
+	if bad != nil {
+		return *bad
+	}
+	defer removeData()
 	req.WorkDir = workDir
 	if req.WorkSubdir != "" {
 		if sub := filepath.Clean(req.WorkSubdir); !filepath.IsAbs(sub) && !strings.HasPrefix(sub, "..") {
@@ -405,9 +421,17 @@ func runContainerJob(ctx context.Context, req ExecRequest, out io.Writer) ExecRe
 		// Windows checks the job out in its WSL distro, on the distro's disk.
 		return runContainerInWSL(ctx, req, out)
 	}
+	data, err := holdData(req)
+	if err != nil {
+		return ExecResult{ExitCode: 1, InfraError: err.Error()}
+	}
+	defer data.release()
 	_, repoRoot, objects, err := checkoutJob("", req, req.RemoteGitURL, true, out)
 	if err != nil {
 		return ExecResult{ExitCode: 1, InfraError: "git checkout: " + err.Error()}
+	}
+	if req.dataTrees, err = data.trees(out); err != nil {
+		return ExecResult{ExitCode: 1, InfraError: err.Error()}
 	}
 	req.WorkDir = repoRoot
 	if req.WorkSubdir != "" {

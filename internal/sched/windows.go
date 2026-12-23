@@ -229,6 +229,40 @@ func DataSide(m model.Machine, j model.Job) string {
 // NoDataInWindowsVMs is why a job with data folders runs in no Windows VM.
 const NoDataInWindowsVMs = "data folders don't reach Windows VMs yet"
 
+// TooOldForData is what a machine does whose worker can't give jobs data
+// folders.
+const TooOldForData = "runs a Takt too old for data folders"
+
+const lacksData = "doesn't have "
+
+// NoDataFor says why m can't give j its data folders, or "".
+func NoDataFor(m model.Machine, j model.Job) string {
+	switch {
+	case len(j.Data) == 0 || m.EphemeralJob != "":
+		return ""
+	case InWindowsVM(m, j):
+		return NoDataInWindowsVMs
+	case !m.HasFeature(model.DataFeature):
+		return TooOldForData
+	}
+	var missing []string
+	side := DataSide(m, j)
+	for _, d := range j.Data {
+		if !slices.ContainsFunc(m.Data, func(h model.DataHolding) bool { return h.ID == d.ID && h.Side == side }) {
+			missing = append(missing, d.Path)
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return lacksData + strings.Join(missing, ", ")
+}
+
+// IsNoData says whether a refusal's state is NoDataFor's.
+func IsNoData(state string) bool {
+	return state == TooOldForData || state == NoDataInWindowsVMs || strings.HasPrefix(state, lacksData)
+}
+
 const wslGivesContainers = "its Linux VM (WSL 2) gives containers "
 
 // WSLNoGPUYet starts the refusal of a Windows machine that hasn't finished

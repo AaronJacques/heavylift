@@ -180,13 +180,10 @@ func (b *dataBody) Read(p []byte) (int, error) {
 	}
 	b.n += int64(n)
 	b.arrived(n)
-	if err != nil {
-		_ = b.conn.SetReadDeadline(time.Time{})
-	}
 	if err != nil && err != io.EOF {
 		b.err = err
 	}
-	return n, err
+	return n, err // at the end, net/http lifts the deadline
 }
 
 // end keeps the link from reading on. It says how much came, and why it
@@ -342,12 +339,10 @@ func dataError(machine, call string, cut, err error) (status int, msg string) {
 	case link.LinkFailed(err):
 		return http.StatusServiceUnavailable, "the link to " + err.Error()
 	case strings.HasPrefix(err.Error(), machine+" refused "):
-		return http.StatusConflict, machine + " " + tooOldForData
+		return http.StatusConflict, machine + " " + sched.TooOldForData
 	}
 	return http.StatusConflict, strings.TrimPrefix(err.Error(), machine+" "+call+": ")
 }
-
-const tooOldForData = "runs a Takt too old for data folders"
 
 // maxDataFolders is how many data folders one job may have.
 const maxDataFolders = 32

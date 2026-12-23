@@ -1,0 +1,200 @@
+package worker
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"takt.now/takt/internal/gitship"
+	"takt.now/takt/internal/model"
+)
+
+// dataJob is withJob's job with two data folders this worker has.
+func dataJob(t *testing.T) (req ExecRequest, root string) {
+	t.Helper()
+	root, _ = dataWorker(t, 50*gb, 100*gb)
+	req, remote := withJob(t)
+	req.RemoteGitURL = remote
+	req.Data = []model.DataSet{
+		{Path: "data/images", ID: sendData(t, "data/images", map[string]string{"a.jpg": "one", "sub/b.jpg": "two"})},
+		{Path: "labels", ID: sendData(t, "labels", map[string]string{"l.txt": "three"})},
+	}
+	req.MemMB, req.Cores = 1024, 1
+	return req, root
+}
+
+// natively makes req one this computer runs without a container, or skips.
+func natively(t *testing.T, req *ExecRequest) {
+	t.Helper()
+	switch {
+	case runtime.GOOS == "darwin":
+		req.NativeMac = true
+	case runtime.GOOS == "linux" && os.Geteuid() != 0:
+		t.Setenv("TAKT_LINUX_NATIVE", "1")
+		req.Features = []string{"linux-native"}
+	default:
+		t.Skip("this computer runs no native jobs as this user")
+	}
+}
+
+// A native job may do to its data what it likes: it has files of its own,
+// and the next job finds all as it was sent.
+func TestNativeJobCannotChangeTheStore(t *testing.T) {
+	req, root := dataJob(t)
+	natively(t, &req)
+	req.Command = `cat data/images/a.jpg data/images/sub/b.jpg labels/l.txt && echo " prepared=$(cat data/images/new)" &&
+echo changed > data/images/a.jpg && echo more >> data/images/sub/b.jpg && rm labels/l.txt && chmod -R 000 labels; chmod 755 labels`
+	req.PrepareCmd = "cat data/images/a.jpg > data/images/new" // prepare finds the data too
+	for range 2 {
+		var out bytes.Buffer
+		res := RunExec(context.Background(), req, &out)
+		if res.ExitCode != 0 || res.InfraError != "" || !strings.Contains(out.String(), "onetwothree prepared=one") {
+			t.Fatalf("%+v\n%s", res, &out)
+		}
+		if !strings.Contains(out.String(), "takt: data/images: copied for this job") {
+			t.Errorf("the log says\n%s", &out)
+		}
+	}
+	for _, d := range req.Data {
+		use, err := dataStore(root).Use(d.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := dataStore(root).Verify(context.Background(), use.Manifest)
+		use.Release()
+		if err != nil || found.Damaged != 0 {
+			t.Errorf("%s: %+v %v", d.Path, found, err)
+		}
+	}
+}
+
+// Artifacts are read into memory: a pattern that covers a data folder must
+// not bring back all of it.
+func TestJobDataIsGoneBeforeArtifacts(t *testing.T) {
+	req, root := dataJob(t)
+	natively(t, &req)
+	req.Command = "echo result > data/result.txt; rm -rf labels; ln -s ../../../../.. labels"
+	var out bytes.Buffer
+	if res := RunExec(context.Background(), req, &out); res.ExitCode != 0 || res.InfraError != "" {
+		t.Fatalf("%+v\n%s", res, &out)
+	}
+	checkout := jobRepoRoot(gitship.JobRoot("", req.RepoID, req.JobID), req)
+	left, err := os.ReadDir(filepath.Join(checkout, "data"))
+	if err != nil || len(left) != 1 || left[0].Name() != "result.txt" {
+		t.Errorf("in data there is %v (%v)\n%s", left, err, &out)
+	}
+	if _, err := os.Lstat(filepath.Join(checkout, "labels")); err == nil {
+		t.Error("labels is still there")
+	}
+	if _, err := os.Stat(filepath.Join(root, "data")); err != nil {
+		t.Errorf("removing a copy followed the job's link: %v", err)
+	}
+	// Also when it is another job's turn to fail.
+	req.Command = "exit 3"
+	if res := RunExec(context.Background(), req, &out); res.ExitCode != 3 {
+		t.Fatalf("%+v\n%s", res, &out)
+	}
+	if _, err := os.Lstat(filepath.Join(checkout, "data", "images")); err == nil {
+		t.Error("a failed job left its copy")
+	}
+}
+
+// A link the repository tracks could point the data, and what is cleared for
+// it, anywhere on the machine.
+func TestDataPlaceNeverFollowsALink(t *testing.T) {
+	outside := t.TempDir()
+	keep := filepath.Join(outside, "images", "keep.txt")
+	write := func(p string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(keep)
+	for _, link := range []string{"data", "data/images"} {
+		root := t.TempDir()
+		to := outside
+		if link == "data/images" {
+			to = filepath.Join(outside, "images")
+			if err := os.Mkdir(filepath.Join(root, "data"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(to, filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			t.Skip(err) // Windows without the right to make links
+		}
+		if place, err := emptyDataPlace(root, "data/images"); err == nil || !strings.Contains(err.Error(), link+" is a link there") {
+			t.Errorf("a link at %s: %q %v", link, place, err)
+		}
+		_ = removeDataCopy(root, "data/images")
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("a link at %s led out of the checkout: %v", link, err)
+		}
+	}
+	// What the repository tracks there makes way; beside it nothing changes.
+	root := t.TempDir()
+	write(filepath.Join(root, "data", "images", "tracked.jpg"))
+	write(filepath.Join(root, "data", "list.txt"))
+	place, err := emptyDataPlace(root, "data/images")
+	if err != nil || place != filepath.Join(root, "data", "images") {
+		t.Fatalf("%q %v", place, err)
+	}
+	if left, err := os.ReadDir(place); err != nil || len(left) != 0 {
+		t.Errorf("in the way: %v %v", left, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "data", "list.txt")); err != nil {
+		t.Error(err)
+	}
+	if _, err := emptyDataPlace(root, "data/list.txt/images"); err == nil {
+		t.Error("a file was taken for a folder")
+	}
+}
+
+// What a job reads when its data isn't as it was sent.
+func TestJobWithoutItsDataSaysWhatHelps(t *testing.T) {
+	req, root := dataJob(t)
+	natively(t, &req)
+	req.Command = "true"
+	name := tidyMachineName()
+	run := func() string {
+		t.Helper()
+		res := RunExec(context.Background(), req, io.Discard)
+		if res.ExitCode == 0 {
+			t.Fatal("it ran")
+		}
+		return res.InfraError
+	}
+	blob := ""
+	_ = filepath.WalkDir(filepath.Join(root, "data"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() && strings.HasPrefix(d.Name(), "7692c3ad3540bb80") { // "one"
+			blob = p
+		}
+		return nil
+	})
+	if blob == "" {
+		t.Fatal("no stored file")
+	}
+	_ = os.Chmod(blob, 0o644)
+	if err := os.WriteFile(blob, []byte("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := run(), "data/images on "+name+" was changed outside Takt (1 file): run it again, and Takt sends them again"; got != want {
+		t.Errorf("changed: %q, want %q", got, want)
+	}
+	req.Data[0].ID = strings.Repeat("0", 64)
+	if got, want := run(), "data/images isn't on "+name+" any more: run it again, and Takt sends it again"; got != want {
+		t.Errorf("gone: %q, want %q", got, want)
+	}
+	req.Data[0].Path = "../x"
+	if got := run(); !strings.HasPrefix(got, "bad data folder") {
+		t.Errorf("a bad place: %q", got)
+	}
+}
