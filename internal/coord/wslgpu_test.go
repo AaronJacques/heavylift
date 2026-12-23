@@ -204,6 +204,57 @@ func TestAGPUCheckThatRunsAgainNeedsNoPerson(t *testing.T) {
 	}
 }
 
+// A worker from before the check that can't update to this coordinator's
+// build, or never does, won't answer: no job wakes its machine or keeps it
+// awake for that, not even one Takt just woke it for, and the job says why.
+func TestAWorkerThatCantUpdateIsNotKeptAwakeForItsGPU(t *testing.T) {
+	const blocked = "this machine, on the release 0.4.0, doesn't move to a pre-release on its own"
+	for _, tc := range []struct {
+		name, version, noteFor string
+		worth                  bool
+		why                    string
+	}{
+		{"can't update", "0.4.0", model.BuildVersion, false, ", nor update itself: " + blocked},
+		{"couldn't to another build", "0.4.0", "0.0.1", true, ""},
+		{"updates", "0.4.0", "", true, ""},
+		{"a development build", "dev-1234567", "", false, ", nor update itself: it is the development build dev-1234567"},
+	} {
+		now := time.Now()
+		job := cudaContainerJob()
+		m := sleepyWindowsGPU("")
+		m.Version = tc.version
+		if tc.noteFor != "" {
+			m.Readiness = []model.ReadyItem{{What: model.UpdateNoteWhat + tc.noteFor, Detail: blocked, Fix: "Run Takt's installer here."}}
+		}
+		c, slept, woke := powerCoord(t)
+		c.mu.Lock()
+		c.lastBusy = map[string]time.Time{"win-pc": now.Add(-2 * AutoSleepAfter)}
+		c.wokeFor = map[string]map[string]time.Time{"win-pc": {job.ID: now.Add(-2 * AutoSleepAfter)}}
+		c.powerTickLocked([]model.Machine{m}, nil, []model.Job{job}, nil, now)
+		c.mu.Unlock()
+		if n := got(slept); (n == "") != tc.worth {
+			t.Errorf("%s: went to sleep: %q", tc.name, n)
+		}
+		wait := func() waitWords {
+			return waitWordsFor(job, []model.MachineStatus{{Machine: m}}, map[string]sched.Usage{}, "", nil, false, now)
+		}
+		const older = "gives containers no GPU: its worker is older than the coordinator and can't check it"
+		if w := wait(); !strings.HasSuffix(w.why, older+tc.why) && !(tc.worth && strings.HasSuffix(w.why, older+"; it takes the job once it updates")) {
+			t.Errorf("%s: %q", tc.name, w.why)
+		}
+		m.Online, m.AsleepSince = false, now.Add(-time.Hour)
+		c.mu.Lock()
+		c.powerTickLocked([]model.Machine{m}, nil, []model.Job{job}, nil, now)
+		c.mu.Unlock()
+		if n := got(woke); (n == "win-pc") != tc.worth {
+			t.Errorf("%s: woke %q", tc.name, n)
+		}
+		if w := wait(); !strings.HasSuffix(w.why, older+tc.why) || w.person == tc.worth {
+			t.Errorf("%s, asleep: %q (person %v)", tc.name, w.why, w.person)
+		}
+	}
+}
+
 // A machine that is awake and proved it, or one that is away but could run
 // the job, comes before one whose containers' GPU is open.
 func TestAnOpenGPUCheckHoldsNoJobAnotherMachineRuns(t *testing.T) {

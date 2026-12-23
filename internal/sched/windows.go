@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/selfupdate"
 )
 
 // WindowsVMsOff is why a Windows job waits when no machine has Windows VMs on.
@@ -259,15 +260,34 @@ func WSLGPURefusal(m model.Machine, j model.Job, n model.Needs) Refusal {
 		}
 		return Refusal{State: WSLNoGPUYet + why, Busy: true}
 	}
-	return Refusal{State: vm + "no GPU: its worker is older than the coordinator and can't check it; it takes the job once it updates"}
+	const older = vm + "no GPU: its worker is older than the coordinator and can't check it"
+	if why := cantUpdate(m); why != "" {
+		return Refusal{State: older + ", nor update itself: " + why}
+	}
+	return Refusal{State: older + "; it takes the job once it updates"}
+}
+
+// cantUpdate is why m's worker doesn't move to this coordinator's build by
+// itself, or "". What it said about another build is no answer for this one.
+func cantUpdate(m model.Machine) string {
+	for _, r := range m.Readiness {
+		if r.What == model.UpdateNoteWhat+model.BuildVersion {
+			return r.Detail
+		}
+	}
+	if m.Version != "" && selfupdate.IsDevelopment(m.Version) {
+		return "it is the development build " + m.Version
+	}
+	return ""
 }
 
 // OnceGPUChecked is m as it may be once its worker has said whether
 // containers reach its GPU: for whether a machine is worth waking, or
 // keeping awake, for a job. It is m itself unless that is still open: the
-// check is due or running, or the worker is from before it. A check that
-// failed is an answer until its next try is due, if it has one: so a job
-// that waits wakes a sleeping machine for each try, and not in between.
+// check is due or running, or the worker is from before it and updates. A
+// check that failed is an answer until its next try is due, if it has one:
+// so a job that waits wakes a sleeping machine for each try, and not in
+// between.
 func OnceGPUChecked(m model.Machine, now time.Time) model.Machine {
 	if !gpuUnproven(m) || gpuSaidNo(m, now) {
 		return m
@@ -290,7 +310,7 @@ func gpuSaidNo(m model.Machine, now time.Time) bool {
 				(r.RetryInSec == 0 || now.Before(m.LastProbeAt.Add(time.Duration(r.RetryInSec)*time.Second)))
 		}
 	}
-	return false
+	return cantUpdate(m) != "" // from before the check, and staying so
 }
 
 // GPUSaidNo says whether container job j, sized n, waits for a GPU that m's

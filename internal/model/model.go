@@ -541,6 +541,11 @@ const ContainerGPUFailed = "containers can't use it: "
 // machine for it.
 const ContainerGPURetry = time.Hour
 
+// UpdateNoteWhat starts the name of the readiness item of a machine whose
+// worker can't update to its coordinator's build, which follows it; the
+// Detail says why.
+const UpdateNoteWhat = "update to "
+
 // GitReadyWhat names the readiness item of a Linux or macOS machine without
 // git. (A Windows machine says it by not advertising the "git" feature.)
 const GitReadyWhat = "git"

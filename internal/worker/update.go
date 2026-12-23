@@ -62,7 +62,7 @@ func noteUpdate(want, detail, fix string) {
 		updateNote = nil
 		return
 	}
-	item := model.ReadyItem{What: "update to " + want, Detail: detail, Fix: fix}
+	item := model.ReadyItem{What: model.UpdateNoteWhat + want, Detail: detail, Fix: fix}
 	if updateNote == nil || *updateNote != item {
 		line := "takt worker: can't update to " + want + ": " + detail
 		if fix != "" {
