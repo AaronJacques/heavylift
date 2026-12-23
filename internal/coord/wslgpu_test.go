@@ -1,12 +1,14 @@
 package coord
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/sched"
+	"takt.now/takt/internal/worker"
 )
 
 // sleepyWindowsGPU is a Windows machine that sleeps when idle, with an
@@ -98,5 +100,51 @@ func TestAnOpenGPUCheckHoldsNoJobAnotherMachineRuns(t *testing.T) {
 	w := waitWordsFor(job, []model.MachineStatus{{Machine: asleep}, {Machine: proved}}, map[string]sched.Usage{}, "", nil, false, now)
 	if strings.Contains(w.why, "gives containers no GPU") {
 		t.Errorf("%q", w.why)
+	}
+}
+
+// With one GPU machine in the fleet, a job whose container found the GPU
+// gone waits in the queue, says why, and isn't sent straight back there: it
+// runs once a check passes again.
+func TestAJobWhoseWSLGPUIsGoneWaitsInTheQueue(t *testing.T) {
+	c, _, _ := powerCoord(t)
+	m := sleepyWindowsGPU("")
+	m.Docker.GPUCaps = []string{"cuda"}
+	if err := c.store.UpsertMachine(m); err != nil {
+		t.Fatal(err)
+	}
+	j := cudaContainerJob()
+	j.State, j.Machine, j.StartedAt, j.LogPath = model.StateRunning, "win-pc", time.Now(), t.TempDir()+"/log"
+	if err := c.store.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	const why = "WSL gave the Linux VM no GPU (/dev/dxg is missing)"
+	c.handleInfraFailure(j, m, worker.WSLGPULost+why, 0)
+
+	back, _, _ := c.store.GetJob(j.ID)
+	if back.State != model.StateQueued || back.Retries != 0 || len(back.TriedMachines) != 0 || back.Attempt() != 1 || !strings.Contains(back.Reason, why) {
+		t.Fatalf("%s, retries %d, tried %v, attempt %d: %q", back.State, back.Retries, back.TriedMachines, back.Attempt(), back.Reason)
+	}
+	if log, _ := os.ReadFile(j.LogPath); !strings.Contains(string(log), why) {
+		t.Errorf("its log: %q", log)
+	}
+	place := func() ([]sched.Action, waitWords) {
+		ms, err := c.store.ListMachines()
+		if err != nil || len(ms) != 1 {
+			t.Fatalf("%v %v", ms, err)
+		}
+		now := time.Now()
+		return sched.Plan(sched.Snapshot{Now: now, Machines: ms, Queued: []model.Job{back}}),
+			waitWordsFor(back, []model.MachineStatus{{Machine: ms[0]}}, map[string]sched.Usage{}, "", nil, false, now)
+	}
+	if acts, w := place(); len(acts) != 0 || w.why != "needs cuda; waits for win-pc: its Linux VM (WSL 2) gives containers no GPU: "+why {
+		t.Errorf("%+v, waits: %q", acts, w.why)
+	}
+	// Its next probes say the same, then that a check passed.
+	if err := c.store.UpsertMachine(m); err != nil {
+		t.Fatal(err)
+	}
+	if acts, _ := place(); len(acts) != 1 || acts[0].Kind != sched.ActionStart || acts[0].Machine != "win-pc" {
+		t.Errorf("after a check that passed: %+v", acts)
 	}
 }

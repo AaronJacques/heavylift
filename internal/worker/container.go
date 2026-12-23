@@ -832,7 +832,7 @@ func runInContainer(ctx context.Context, req ExecRequest, repoRoot string, out i
 		// Before anything is built: the job goes back to the queue rather
 		// than compute without the GPU it asked for.
 		if why := wslGPUMissing(wslGPURoot); why != "" {
-			return ExecResult{ExitCode: 1, InfraError: wslGPULost + why}
+			return ExecResult{ExitCode: 1, InfraError: WSLGPULost + why}
 		}
 	}
 	prepStart := time.Now()

@@ -195,7 +195,7 @@ func TestALostGPUStopsTheOffer(t *testing.T) {
 	if st := loadLinuxVMGPU(); !slices.Equal(st.Caps, []string{"cuda"}) {
 		t.Fatalf("withdrawn for no reason: %+v", st)
 	}
-	noteLostWSLGPU(wslGPULost+wslNoCUDA+" (libcuda.so.1 is missing)", now)
+	noteLostWSLGPU(WSLGPULost+wslNoCUDA+" (libcuda.so.1 is missing)", now)
 	st := loadLinuxVMGPU()
 	if st.Caps != nil || st.Error != wslNoCUDA+" (libcuda.so.1 is missing)" || st.Fix != wslGPUDriverFix || st.Key != "k" {
 		t.Fatalf("%+v", st)

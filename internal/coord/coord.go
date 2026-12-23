@@ -1561,6 +1561,10 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 		c.triggerTick()
 		return
 	}
+	if strings.HasPrefix(reason, worker.WSLGPULost) {
+		c.requeueWithoutGPU(j, m.Name, strings.TrimPrefix(reason, worker.WSLGPULost))
+		return
+	}
 	now := time.Now()
 	dur := now.Sub(j.StartedAt).Seconds()
 	_ = c.store.RecordRun(store.Run{Project: j.Project, Kind: j.Kind, Family: j.Family, Machine: m.Name, DurationSec: dur, PeakMemMB: peakMemMB, Outcome: "infra", At: now})

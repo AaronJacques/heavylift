@@ -23,9 +23,9 @@ const (
 	wslGPUDevice  = "/dev/dxg"
 	wslGPULib     = "/usr/lib/wsl/lib"
 	wslGPUDrivers = "/usr/lib/wsl/drivers"
-	// wslGPULost starts the InfraError of a job whose container couldn't
-	// have the GPU it asked for.
-	wslGPULost = "the Linux VM's GPU: "
+	// WSLGPULost starts the InfraError of a job whose container couldn't
+	// have the GPU it asked for: it goes back to the queue.
+	WSLGPULost = "the Linux VM's GPU: "
 )
 
 // What the check in the distro (vmGPUCheck) runs: NVIDIA's own CUDA test,
@@ -177,7 +177,7 @@ func recordLinuxVMGPU(c wslGPUCheck, key string, now time.Time) {
 // infraError because its container couldn't have the GPU: the next check
 // that passes makes it again.
 func noteLostWSLGPU(infraError string, now time.Time) {
-	reason, lost := strings.CutPrefix(infraError, wslGPULost)
+	reason, lost := strings.CutPrefix(infraError, WSLGPULost)
 	if !lost {
 		return
 	}

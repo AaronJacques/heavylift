@@ -66,7 +66,7 @@ func TestAGPUJobWithoutWSLsGPUGoesBackToTheQueue(t *testing.T) {
 	} {
 		req.wslGPU = true
 		res := runInContainer(context.Background(), req, t.TempDir(), io.Discard)
-		if !strings.HasPrefix(res.InfraError, wslGPULost) || !strings.Contains(res.InfraError, "/dev/dxg is missing") {
+		if !strings.HasPrefix(res.InfraError, WSLGPULost) || !strings.Contains(res.InfraError, "/dev/dxg is missing") {
 			t.Errorf("%s: %+v", req.JobID, res)
 		}
 	}
