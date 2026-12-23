@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -180,5 +181,85 @@ func TestASilentRunItsMachineHasIsStarted(t *testing.T) {
 		if log, _ := os.ReadFile(done.LogPath); done.RunnerLost != 1 || strings.Contains(string(log), "never started") {
 			t.Fatalf("got %+v, log:\n%s", done, log)
 		}
+	})
+}
+
+// Cancelling a job as it starts breaks its start off, which is no failure
+// of the link: its log doesn't say so, and nobody asks after the run.
+func TestACancelDuringTheStartIsNoLinkFailure(t *testing.T) {
+	f := newFakeWorker()
+	reached := make(chan struct{}, 1)
+	f.onStart = func(ctx context.Context) error {
+		reached <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	c, _ := fakeFleet(t, t.TempDir(), "win-pc", f)
+	j, err := c.Submit(shippedJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-reached
+	if err := c.Cancel(j.ID, "cancelled by user"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the run to be let go", 20*time.Second, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.runDone) == 0
+	})
+	if log, _ := os.ReadFile(j.LogPath); strings.Contains(string(log), "the link to") {
+		t.Fatalf("log:\n%s", log)
+	}
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateCancelled {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// cancelOnWrite cancels a job as its run writes to its log.
+type cancelOnWrite struct {
+	t  *testing.T
+	c  *Coordinator
+	id string
+}
+
+func (w cancelOnWrite) Write(p []byte) (int, error) {
+	if err := w.c.Cancel(w.id, "cancelled by user"); err != nil {
+		w.t.Error(err)
+	}
+	return len(p), nil
+}
+
+// A cancel that comes while a run notes something on its job stands: the
+// run doesn't put the job back as it knew it.
+func TestACancelIsNotUndoneByTheRunItEnds(t *testing.T) {
+	begin := func(t *testing.T) (*Coordinator, model.Job) {
+		c := submitCoordinator(t)
+		j := shippedJob()
+		j.ID, j.State, j.Machine = "20261201-190411-d0c5fd09", model.StateRunning, "win-pc"
+		j.LogPath = filepath.Join(c.logsDir, j.ID+".log")
+		if err := c.store.SaveJob(j); err != nil {
+			t.Fatal(err)
+		}
+		return c, j
+	}
+	check := func(t *testing.T, c *Coordinator, j model.Job) {
+		t.Helper()
+		if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateCancelled {
+			t.Fatalf("the cancelled job is %s: %s", got.State, got.Reason)
+		}
+	}
+	t.Run("its link fails at the start", func(t *testing.T) {
+		c, j := begin(t)
+		c.requeueForLink(j, model.Machine{Name: "win-pc"}, cancelOnWrite{t, c, j.ID}, errors.New("cut"))
+		check(t, c, j)
+	})
+	t.Run("its size is noted", func(t *testing.T) {
+		c, j := begin(t)
+		if err := c.Cancel(j.ID, "cancelled by user"); err != nil {
+			t.Fatal(err)
+		}
+		c.saveRun(j)
+		check(t, c, j)
 	})
 }

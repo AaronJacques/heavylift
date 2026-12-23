@@ -1177,7 +1177,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		j.ReservedMemMB = eff.MemMB
 		j.ReservedCores = eff.Cores
 		j.SizedFrom = from
-		_ = c.store.SaveJob(j)
+		c.saveRun(j)
 	}
 	capCores := j.Needs.Cores
 	if capCores <= 0 {
@@ -1275,7 +1275,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 			return
 		}
 		j.ShipSec = time.Since(shipStart).Seconds()
-		_ = c.store.SaveJob(j)
+		c.saveRun(j)
 		// The worker checks out from its mirror, which the bundle filled.
 		req.RemoteGitURL = ""
 	}
@@ -1293,6 +1293,9 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		case errors.Is(err, link.ErrNotConnected):
 			c.requeueForLink(j, m, logFile, err) // the start never went out
 		default:
+			if c.isStopping() || !c.currentAttempt(j.ID, j.Attempt()) {
+				return // that is what broke it off: cancelled, or back in the queue
+			}
 			// Only the answer may be lost: m is asked before it starts again.
 			_ = logFile.Close()
 			c.attachAndFinish(j, m, 0, capMem, err)
@@ -1367,12 +1370,26 @@ func (c *Coordinator) requeueForLink(j model.Job, m model.Machine, logFile io.Wr
 		c.markOffline(host.Name)
 	}
 	_, _ = fmt.Fprintf(logFile, "takt: the link to %s failed as the job was starting (%v); it never started, and goes back to the queue until %s reconnects\n", host.Name, err, host.Name)
+	attempt := cur.Attempt()
 	backToQueue(&cur)
 	cur.LinkRequeues++
 	cur.LinkWait = host.Name
 	cur.Reason = fmt.Sprintf("waits for %s to reconnect (its link failed as the job was starting: %v)", host.Name, err)
-	_ = c.store.SaveJob(cur)
+	c.saveAttempt(cur, attempt)
 	c.triggerTick()
+}
+
+// saveRun stores j, which its run read a while ago, unless that run is over
+// meanwhile: a cancelled job must not come back.
+func (c *Coordinator) saveRun(j model.Job) { c.saveAttempt(j, j.Attempt()) }
+
+// saveAttempt stores j if its attempt is still the one running.
+func (c *Coordinator) saveAttempt(j model.Job, attempt int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.currentAttempt(j.ID, attempt) {
+		_ = c.store.SaveJob(j)
+	}
 }
 
 // offlineRunWords says what a job still running on m, whose link dropped,
