@@ -3,6 +3,7 @@ package coord
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -291,6 +292,74 @@ func TestAStopThatNeverArrivedHoldsTheJob(t *testing.T) {
 	}
 }
 
+// The link says whether a machine is within reach. Its record follows a drop
+// a moment later, and by that a job went back to the queue and ran twice.
+func TestTheLinkSaysWhetherAJobIsHeld(t *testing.T) {
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	laptop := model.Machine{Name: "laptop", OS: "linux", Arch: "amd64", Cores: 8, MemTotalMB: 16384, Features: []string{"linux", "amd64"}, Online: true}
+	if err := c.AddMachine(laptop); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetFallback("laptop", true, "a test"); err != nil {
+		t.Fatal(err)
+	}
+	laptop, _, _ = c.store.GetMachine("laptop")
+	job := model.Job{ID: "20261203-120000-abcdef01", State: model.StateRunning, Machine: "laptop"}
+	if !laptop.Online || !c.staysPut(job, laptop, time.Now()) {
+		t.Fatalf("not held on a machine without a link that its record still shows online: %+v", laptop)
+	}
+	linkWorkerCalls(t, c, "laptop", false, newFakeWorker().calls("laptop"))
+	laptop.Online = false // its first probe isn't in yet
+	if c.staysPut(job, laptop, time.Now()) {
+		t.Fatal("held on a machine whose link is up")
+	}
+}
+
+// A start that nobody confirmed waits for its machine's word past the job's
+// time limit: it may never have run, and as lost it would never.
+func TestAnUnconfirmedStartOutlastsItsTimeLimit(t *testing.T) {
+	shortReattachWait(t)
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	laptop := model.Machine{Name: "laptop", OS: "linux", Arch: "amd64", Cores: 8, MemTotalMB: 16384, Features: []string{"linux", "amd64"}}
+	if err := c.AddMachine(laptop); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetFallback("laptop", true, "a test"); err != nil {
+		t.Fatal(err)
+	}
+	j := model.Job{ID: "20261203-120000-abcdef01", State: model.StateRunning, Machine: "laptop", Starting: true, StartedAt: time.Now().Add(-time.Hour), TimeoutSec: 60}
+	if err := c.store.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct{ linked, over bool }
+	waited := make(chan answer, 1)
+	go func() {
+		linked, over := c.waitForRun(context.Background(), j, laptop, io.Discard)
+		waited <- answer{linked, over}
+	}()
+	select {
+	case a := <-waited:
+		got, _, _ := c.store.GetJob(j.ID)
+		t.Fatalf("it didn't wait for laptop: %+v, %s (%s)", a, got.State, got.Reason)
+	case <-time.After(5 * LinkReattachWait):
+	}
+	linkWorkerCalls(t, c, "laptop", false, newFakeWorker().calls("laptop"))
+	if a := <-waited; !a.linked || a.over {
+		t.Fatalf("laptop is back: %+v", a)
+	}
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateRunning || !got.Starting || got.Held {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 // shortStopWait gives a stopped run moments to end.
 func shortStopWait(t *testing.T) {
 	t.Helper()
@@ -476,8 +545,8 @@ func TestAJobOutlivesALongPowerCutOnTheOnlyMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	startedTimes(t, winPC, 1)
+	drop() // first: asked in between, win-pc would say that the run is lost
 	winPC.reboot()
-	drop()
 	waitFor(t, "status to say the job is held", 20*time.Second, func() bool {
 		st, err := c.Status()
 		return err == nil && len(st.Running) == 1 && strings.Contains(st.Running[0].WaitReason, "Takt doesn't start it twice")
