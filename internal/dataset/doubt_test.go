@@ -547,3 +547,44 @@ func TestLeftoversLeaveOutWhatIsToStay(t *testing.T) {
 		t.Errorf("stored %q, want %q", got, want)
 	}
 }
+
+// A second job may enter the same set while the first makes its folder of
+// it: the first must not take the set for one that went.
+func TestEnteringASetAgainLeavesItsUsesAlone(t *testing.T) {
+	s := Open(t.TempDir())
+	placing["links"](s)
+	id := store(t, s, "d", photos)
+	link := s.link
+	var once sync.Once
+	s.link = func(src, dst string) error {
+		once.Do(func() { store(t, s, "d", photos) })
+		return link(src, dst)
+	}
+	wantFiles(t, "the tree", treeOf(t, s, id), photos)
+}
+
+// Once damage was found, the stored files are read too, not only the ones in
+// the tree: with links, both are one.
+func TestDamageFoundOnceIsLookedForEverywhere(t *testing.T) {
+	s := Open(t.TempDir())
+	placing["links"](s)
+	id := store(t, s, "d", photos)
+	treeOf(t, s, id)
+	spoil(t, s.blob(sha("one")))
+	spoil(t, s.blob(sha("two")))
+	// Only the first is found, and sent again.
+	if err := s.drop(set(t, photos), map[string]bool{sha("one"): true}); err == nil {
+		t.Fatal("no damage")
+	}
+	store(t, s, "d", photos)
+	var damaged *DamagedError
+	if tree, err := use(t, s, id).Tree(); !errors.As(err, &damaged) {
+		t.Errorf("a job gets %q: %v", contents(t, tree), err)
+	}
+	if slices.Contains(blobs(t, s), sha("two")) {
+		t.Error("the damaged file is still stored")
+	}
+	if _, err := os.Stat(s.set(id)); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the set is still there")
+	}
+}

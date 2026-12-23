@@ -640,6 +640,13 @@ func TestTidyDataGetsPastDamagedLists(t *testing.T) {
 		if log := tidy(root, disk); stored(root) != 4 || !strings.Contains(log, "no file goes") {
 			t.Errorf("at first, %d of 4 files are left, and the log says %q", stored(root), log)
 		}
+		disk.free = 5*gb + 1
+		more := dataSet(t, map[string]string{"b": "more"})
+		if _, _, err := call[any](t, bytes.NewReader(more.Encode()), "data-missing", "host", "data/more"); err == nil ||
+			!strings.Contains(err.Error(), "couldn't make room for more: can't tell what the data set "+filepath.Base(lists[1])[:12]+" needs") {
+			t.Errorf("another data folder isn't told why there is no room: %v", err)
+		}
+		disk.free = 1 * gb
 		if held := dataHoldings(); len(held) != 2 {
 			t.Errorf("the coordinator hears of a set no job can use: %+v", held)
 		}
