@@ -82,7 +82,7 @@ func States(repoRoot, name string) (states []State, unread []string) {
 		unread = append(unread, fmt.Sprintf("the worktrees of %s can't be listed: %v", repoRoot, err))
 	}
 	if len(gone) > 0 {
-		unread = append(unread, fmt.Sprintf("the worktree %s isn't there, so a %s in it that was never committed is unknown. If it is gone for good: git worktree prune", andMore(gone), name))
+		unread = append(unread, fmt.Sprintf("the worktree %s isn't there, so a %s in it that was never committed can't be read (git worktree prune, if it is gone for good)", andMore(gone), name))
 	}
 
 	found := func(data, from, commit, dir string) {

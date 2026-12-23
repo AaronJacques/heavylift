@@ -277,7 +277,7 @@ func holds(list, other []string) bool {
 func otherLists(root string) (out []otherList, unread []string) {
 	states, unread := gitship.States(root, "takt.yml")
 	for i, w := range unread {
-		unread[i] = w + ". A list in it wouldn't be known here"
+		unread[i] = w + ". If it has an exclude list, that one doesn't hold"
 	}
 	for _, st := range states {
 		where := "takt.yml of " + st.Where[0]
