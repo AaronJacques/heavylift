@@ -791,6 +791,9 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	if why := refuseNeverRuns(machines, j); why != "" {
 		return j, errors.New(why)
 	}
+	if why := refuseFallback(machines, j); why != "" {
+		return j, errors.New(why)
+	}
 	if why := sched.RefuseOversized(machines, j); why != "" {
 		return j, errors.New(why)
 	}
@@ -1934,7 +1937,7 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 			probe := []model.Job{j} // only where a box of its secrets is
 			c.sealedForLocked(probe)
 			c.mu.Unlock()
-			for _, cand := range machines {
+			for _, cand := range sched.PlaceableOn(machines, probe[0], n, now) {
 				if sched.MachineFitsStatic(cand, probe[0], n, now) {
 					hasAlternative = true
 					break
@@ -2829,7 +2832,7 @@ func (c *Coordinator) largestPlaceable(machines []model.Machine, j model.Job, wa
 	for mem := (want / 512) * 512; mem > floor; mem -= 512 {
 		n := j.Needs
 		n.MemMB = mem
-		for _, m := range machines {
+		for _, m := range sched.PlaceableOn(machines, j, n, now) {
 			if m.Online && m.EphemeralJob == "" && sched.MachineFitsStatic(m, j, n, now) {
 				return mem
 			}

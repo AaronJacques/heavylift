@@ -149,6 +149,13 @@ func MemLimit(machines []model.Machine, j model.Job) (limitMB int, on, why strin
 // ones placement and the dashboard use, and it says which limit binds.
 func RefuseOversized(machines []model.Machine, j model.Job) string {
 	asked := j.Needs.MemMB
+	// A fallback machine is no reason to take a job too big for the regular
+	// ones: it would wait until they are away.
+	if regular := WithoutFallback(machines); !j.Here && j.PinMachine == "" {
+		if _, _, _, able := MemLimit(regular, j); able {
+			machines = regular
+		}
+	}
 	limit, on, why, ok := MemLimit(machines, j)
 	if asked <= 0 || !ok || asked <= limit {
 		return ""

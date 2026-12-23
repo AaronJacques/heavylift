@@ -38,7 +38,15 @@ func waitWordsFor(j model.Job, machines []model.MachineStatus, used map[string]s
 	}
 	// What it will reserve once placed, whatever keeps it waiting: its
 	// card shows this beside the reason.
-	n, clampNote := sched.ClampNeeds(plain, used, j, sched.EffectiveNeeds(j, history), now)
+	n := sched.EffectiveNeeds(j, history)
+	takes, fallback, why := plain, hasFallback(plain), sched.FallbackWhy{}
+	fallbackOK := true
+	if fallback {
+		if fallbackOK, why = sched.FallbackFor(plain, nil, j, n, now); !fallbackOK {
+			takes = sched.WithoutFallback(plain)
+		}
+	}
+	n, clampNote := sched.ClampNeeds(takes, used, j, n, now)
 	if draining {
 		return waitWords{why: "coordinator draining for restart", short: "Waits for the coordinator to restart", n: n}
 	}
@@ -53,7 +61,16 @@ func waitWordsFor(j model.Job, machines []model.MachineStatus, used map[string]s
 		}
 		return waitWords{why: why, short: capFirst(short), n: n}
 	}
-	w := refusalWords(j, n, machines, used, now)
+	w, said := waitWords{}, false
+	if fallback {
+		w, said = fallbackWords(j, n, plain, fallbackOK, why, now)
+	}
+	if !said {
+		if !fallbackOK {
+			machines = slices.DeleteFunc(slices.Clone(machines), func(m model.MachineStatus) bool { return m.Fallback })
+		}
+		w = refusalWords(j, n, machines, used, now)
+	}
 	w.n = n
 	if clampNote != "" {
 		w.why, w.room = clampNote+"; "+w.why, ""

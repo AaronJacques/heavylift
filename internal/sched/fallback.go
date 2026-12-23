@@ -26,8 +26,10 @@ type FallbackWhy struct {
 	// Able are the regular machines that could run the job, were they awake
 	// and idle. None: the job never moves to a fallback machine by itself.
 	Able []model.Machine
-	// Until is when the last of Able counts as away, when all that keeps the
-	// job from a fallback machine is how short they have been offline.
+	// Waiting are those of Able that aren't away.
+	Waiting []model.Machine
+	// Until is when the last of Waiting counts as away, when all that keeps
+	// the job from a fallback machine is how short they have been offline.
 	Until time.Time
 }
 
@@ -39,28 +41,27 @@ func FallbackFor(machines []model.Machine, gaveUp map[string]bool, j model.Job, 
 	if j.Here {
 		return true, FallbackWhy{}
 	}
-	if UsesGPU(j, n) {
-		return false, FallbackWhy{GPU: true, Able: ableFor(machines, j, n, now)}
-	}
+	why := FallbackWhy{GPU: UsesGPU(j, n)}
 	if j.PinMachine != "" {
-		return true, FallbackWhy{}
+		return !why.GPU, why
 	}
-	why := FallbackWhy{Able: ableFor(machines, j, n, now)}
-	ok := len(why.Able) > 0
+	why.Able = ableFor(machines, j, n, now)
+	soon := true
 	for _, m := range why.Able {
 		away, at := awayAt(m, gaveUp[m.Name], now)
 		if away {
 			continue
 		}
-		if ok = false; at.IsZero() {
-			why.Until = time.Time{}
-			break
-		}
+		why.Waiting = append(why.Waiting, m)
+		soon = soon && !at.IsZero()
 		if at.After(why.Until) {
 			why.Until = at
 		}
 	}
-	return ok, why
+	if !soon {
+		why.Until = time.Time{}
+	}
+	return !why.GPU && len(why.Able) > 0 && len(why.Waiting) == 0, why
 }
 
 // UsesGPU says whether j asks for a GPU in any way: a capability, GPU
@@ -165,9 +166,21 @@ func fallbackNote(m model.Machine, why FallbackWhy, now time.Time) string {
 	return "on the fallback machine " + m.Name + ": " + strings.Join(away, ", ")
 }
 
-// withoutFallback is machines less the fallback ones, for a job none of
+// PlaceableOn is machines less the fallback ones when none of them may take
+// j, sized n, now.
+func PlaceableOn(machines []model.Machine, j model.Job, n model.Needs, now time.Time) []model.Machine {
+	if !slices.ContainsFunc(machines, func(m model.Machine) bool { return m.Fallback }) {
+		return machines
+	}
+	if ok, _ := FallbackFor(machines, nil, j, n, now); ok {
+		return machines
+	}
+	return WithoutFallback(machines)
+}
+
+// WithoutFallback is machines less the fallback ones, for a job none of
 // them may take.
-func withoutFallback(machines []model.Machine) []model.Machine {
+func WithoutFallback(machines []model.Machine) []model.Machine {
 	return slices.DeleteFunc(slices.Clone(machines), func(m model.Machine) bool { return m.Fallback })
 }
 

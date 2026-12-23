@@ -616,7 +616,7 @@ func Plan(snap Snapshot) []Action {
 			regular = append(regular, m)
 		}
 	}
-	notFallback := withoutFallback(snap.Machines)
+	notFallback := WithoutFallback(snap.Machines)
 	used := UsageOf(snap.Machines, snap.Running, snap.History, now)
 	// What jobs held this round for a machine being woken will take on it.
 	waking := map[string]Usage{}

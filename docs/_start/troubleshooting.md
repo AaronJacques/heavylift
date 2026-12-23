@@ -58,6 +58,20 @@ macOS may keep apps off the local network until you allow them. The installer an
 
 The coordinator's machine is off, asleep or out of reach. A blocking `takt run` already set to run in place can continue under its memory limit. Jobs that ship a snapshot and detached jobs need the coordinator. A failed snapshot also stops the job before execution. Use `takt -v run` for details. Turn the coordinator's machine on, or check the network between the two.
 
+## A job waits although my laptop is idle
+
+A [fallback machine](/add-machines/#a-laptop-you-work-on) takes a job only while every other machine that could run it is away. `takt status` says which it waits for:
+
+- *waits for win-pc, offline since 14:02; laptop, the fallback machine, takes it at 14:04 unless win-pc is back*: nothing to do.
+- *needs cuda: waits for win-pc, off since 14:02; the fallback machine laptop runs no GPU jobs*: turn that machine on.
+- *win-pc is offline since 14:02, and laptop can't take it: it runs container jobs in its Linux VM, which is off*: run the command it names.
+
+To run a job on the laptop now, use `--machine laptop`, or `--here` for your checkout as it is.
+
+## "Only laptop can run this, and it is a fallback machine"
+
+No other machine could ever run the job, such as a macOS job in a fleet with one Mac. Takt refuses it rather than leave it waiting. Send it there with `--machine laptop`, or run it with `--here`. A GPU job runs there only with `--here`.
+
 ## "The coordinator may have job ..."
 
 The connection broke after the job went out and before the coordinator answered. Takt asked again for a minute under the same job ID, which never makes a second job, and got no answer. It doesn't run the job in place then, because the coordinator may be running it. Once the coordinator answers again, `takt wait ID` brings the result, or says there is no such job.
