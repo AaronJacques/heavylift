@@ -254,23 +254,33 @@ func storeOfItsOwn(t *testing.T, cl *Client, c *Coordinator) {
 // repositories: the coordinator has no store afterwards.
 func TestNothingIsSentWhenExcludeCannotBeApplied(t *testing.T) {
 	for name, files := range map[string]map[string]string{
-		"no list":         {"takt.yml": "exclude:\n"},
-		"not a list":      {"takt.yml": "exclude: {prod.json: true}\n"},
-		"broken yaml":     {"takt.yml": "exclude: [prod.json\n"},
-		"empty entry":     {"takt.yml": "exclude: ['']\n"},
-		"outside":         {"takt.yml": "exclude: ../prod.json\n"},
-		"backslash":       {"takt.yml": "exclude: 'config\\prod.json'\n"},
-		"below the top":   {"sub/takt.yml": "exclude: prod.json\n"},
-		"in a folder":     {"apps/takt.yml": "exclude: prod.json\n"},
-		"misspelled":      {"takt.yml": "excludes: prod.json\n"},
-		"under a job":     {"takt.yml": "jobs:\n  test:\n    run: x\n    exclude: prod.json\n"},
-		"in takt.toml":    {"takt.toml": "exclude = [\"prod.json\"]\n"},
-		"a copy":          {"takt.yml": "exclude: prod.json\n", "copy.json": "secret\n"},
-		"in the --with":   {"takt.yml": "with: ../tools\n", "../tools/takt.yml": "exclude: [\n"},
-		"the --with's":    {"takt.yml": "with: ../tools\n", "../tools/takt.toml": "exclude = [\"x\"]\n"},
-		"needs the image": {"takt.yml": "exclude: Dockerfile\n"},
+		"no list":                      {"takt.yml": "exclude:\n"},
+		"not a list":                   {"takt.yml": "exclude: {prod.json: true}\n"},
+		"broken yaml":                  {"takt.yml": "exclude: [prod.json\n"},
+		"empty entry":                  {"takt.yml": "exclude: ['']\n"},
+		"outside":                      {"takt.yml": "exclude: ../prod.json\n"},
+		"backslash":                    {"takt.yml": "exclude: 'config\\prod.json'\n"},
+		"below the top":                {"sub/takt.yml": "exclude: prod.json\n"},
+		"in a folder":                  {"apps/takt.yml": "exclude: prod.json\n"},
+		"misspelled":                   {"takt.yml": "excludes: prod.json\n"},
+		"under a job":                  {"takt.yml": "jobs:\n  test:\n    run: x\n    exclude: prod.json\n"},
+		"in takt.toml":                 {"takt.toml": "exclude = [\"prod.json\"]\n"},
+		"a copy":                       {"takt.yml": "exclude: prod.json\n", "copy.json": "secret\n"},
+		"no dashes":                    {"takt.yml": "exclude:\n  prod.json\n  sub/\n"},
+		"commas":                       {"takt.yml": "exclude: prod.json, sub/\n"},
+		"commas, no space":             {"takt.yml": "exclude: [Dockerfile2, 'prod.json,sub/']\n"},
+		"a comma beside a match":       {"takt.yml": "exclude: [prod.json, 'sub/, x']\n"},
+		"folded":                       {"takt.yml": "exclude: >\n  prod.json\n  sub/\n"},
+		"only !":                       {"takt.yml": "exclude: ['!prod.json']\n"},
+		"no match at all":              {"takt.yml": "exclude: [prdo.json, '*.p12']\n"},
+		"no match, one known":          {"takt.yml": "exclude: [.env, prdo.json]\n", ".gitignore": ".env\n", ".env": "x\n"},
+		"the --with's matches nothing": {"takt.yml": "with: ../tools\n", "../tools/takt.yml": "exclude: prdo.json\n"},
+		"in the --with":                {"takt.yml": "with: ../tools\n", "../tools/takt.yml": "exclude: [\n"},
+		"the --with's":                 {"takt.yml": "with: ../tools\n", "../tools/takt.toml": "exclude = [\"x\"]\n"},
+		"needs the image":              {"takt.yml": "exclude: Dockerfile\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			base := t.TempDir()
 			app, tools, state := filepath.Join(base, "app"), filepath.Join(base, "tools"), filepath.Join(base, "state")
 			for _, d := range []string{app, tools} {
@@ -328,10 +338,27 @@ func TestExcludeSaysWhatStaysAndWhatMatchesNothing(t *testing.T) {
 	if j.Excluded != 1 || !strings.Contains(said, "1 file stays on this machine") || !strings.Contains(said, `warning: exclude "prdo.json" in `+filepath.Join("webapp", "takt.yml")+" matches no file") {
 		t.Errorf("%d files: %s", j.Excluded, said)
 	}
-	// A list that matches nothing today still sends no history.
-	j, said = ship("prdo.json")
+	// A list that names files of another branch or an earlier commit only is
+	// no typo: it warns, and still sends no history.
+	gitIn(t, app, "checkout", "-qb", "side")
+	write(t, app, map[string]string{"config/side.json": "c\n"})
+	gitIn(t, app, "add", "config")
+	gitIn(t, app, "commit", "-qm", "side")
+	gitIn(t, app, "rm", "-q", "config/side.json")
+	gitIn(t, app, "commit", "-qm", "gone")
+	gitIn(t, app, "checkout", "-q", "-")
+	j, said = ship("Side.json")
 	if j.Excluded != 0 || !strings.Contains(said, "warning") || j.RepoID == gitship.RepoID(app) {
 		t.Errorf("%d files, store %s: %s", j.Excluded, j.RepoID, said)
+	}
+	// So is one for a file git ignores, or a submodule that isn't checked out.
+	write(t, app, map[string]string{".gitignore": ".env\n", ".env": "d\n"})
+	if _, said = ship(".env"); !strings.Contains(said, "warning") {
+		t.Errorf("%s", said)
+	}
+	gitIn(t, app, "submodule", "-q", "deinit", "-f", "vendor/lib")
+	if _, said = ship("vendor/lib/keys/"); !strings.Contains(said, "warning") {
+		t.Errorf("%s", said)
 	}
 }
 

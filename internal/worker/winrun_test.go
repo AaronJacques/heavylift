@@ -58,8 +58,10 @@ func TestWindowsRunLeavesExcludedFilesOut(t *testing.T) {
 	if req.BaseRef != "" || !gitship.ValidRepoID.MatchString(req.RepoID) || req.RepoID == whole.RepoID {
 		t.Errorf("%+v", req)
 	}
-	put("takt.yml", "exclude:\n")
-	if err := shipWindowsRun(dir, &ExecRequest{RemoteGitURL: filepath.Join(t.TempDir(), "repo.git")}); err == nil {
-		t.Error("an exclude that names nothing was taken")
+	for _, yml := range []string{"exclude:\n", "exclude: prdo.json\n"} {
+		put("takt.yml", yml)
+		if err := shipWindowsRun(dir, &ExecRequest{RemoteGitURL: filepath.Join(t.TempDir(), "repo.git")}); err == nil {
+			t.Errorf("%q names nothing and was taken", yml)
+		}
 	}
 }

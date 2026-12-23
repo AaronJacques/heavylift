@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -194,6 +195,76 @@ func listIn(data []byte) ([]string, error) {
 
 // separates says whether r is what someone may write between two patterns.
 func separates(r rune) bool { return r == ',' || unicode.IsSpace(r) }
+
+// Check refuses a list that can't be what was meant, once every repository
+// of the job is taken: a pattern can name files of a submodule only.
+func (s *Lists) Check() error {
+	for _, l := range s.taken {
+		if len(l.patterns) == 0 {
+			continue
+		}
+		var unused []string
+		hits := false
+		for _, p := range l.patterns {
+			used := s.Used[gitship.ExcludeRule{File: l.file()}.PatternKey(p)]
+			name := strings.TrimSpace(strings.TrimPrefix(p, "!"))
+			if !used && strings.ContainsFunc(name, separates) {
+				return fmt.Errorf("%s: exclude: %q matches no file and reads like several patterns in one, so what they name would be sent: write one a line, each after \"- \" (for a space or comma in a file's name, write ? in its place)", l.file(), p)
+			}
+			if !strings.HasPrefix(p, "!") {
+				hits = hits || used
+				unused = append(unused, p)
+			}
+		}
+		if hits {
+			continue
+		}
+		wrong, err := s.nowhere(l, unused)
+		if err != nil {
+			return err
+		}
+		if len(wrong) > 0 {
+			return fmt.Errorf("%s: exclude matches no file, so nothing would stay on this machine, and no branch or earlier commit has a file for %q: check the spelling, or remove the key if there is nothing to keep here", l.file(), wrong)
+		}
+	}
+	return nil
+}
+
+// nowhere are those of patterns that name no file of l's repository in any
+// state: no branch, no commit, none git ignores, and nothing in a submodule
+// that isn't sent.
+func (s *Lists) nowhere(l level, patterns []string) ([]string, error) {
+	subs, err := gitship.SubmodulePaths(l.root)
+	if err != nil {
+		return nil, err
+	}
+	subs = slices.DeleteFunc(subs, func(p string) bool {
+		dir := filepath.Join(l.root, filepath.FromSlash(p))
+		return slices.ContainsFunc(s.taken, func(t level) bool { return t.root == dir })
+	})
+	patterns = slices.DeleteFunc(slices.Clone(patterns), func(p string) bool {
+		return slices.ContainsFunc(subs, func(sub string) bool {
+			return strings.HasPrefix(strings.Trim(p, "/")+"/", sub+"/")
+		})
+	})
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	files, err := gitship.EveryFile(l.root)
+	if err != nil {
+		return nil, err
+	}
+	ignored, err := gitship.IgnoredFiles(l.root)
+	if err != nil {
+		return nil, err
+	}
+	r := gitship.ExcludeRule{File: l.file(), Patterns: patterns}
+	_, used, err := gitship.Excludes{r}.Match(append(files, ignored...))
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(patterns, func(p string) bool { return used[r.PatternKey(p)] }), nil
+}
 
 // Any says whether a list holds for the repository at root, its own, one
 // above it, or one elsewhere in the same clone.

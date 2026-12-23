@@ -114,3 +114,30 @@ func readHistory(r *bufio.Reader, fn func(path, blob string)) error {
 		}
 	}
 }
+
+// EveryFile are the files any branch of repoRoot ever had (PastFiles).
+func EveryFile(repoRoot string) ([]string, error) {
+	revs := []string{"--branches", "--remotes"}
+	if _, err := outputGitEnv(repoRoot, OwnEnv(), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
+		revs = append(revs, "HEAD")
+	}
+	return PastFiles(repoRoot, revs...)
+}
+
+// IgnoredFiles are the files in repoRoot that git ignores: no snapshot has them.
+func IgnoredFiles(repoRoot string) ([]string, error) {
+	out, err := outputGitEnv(repoRoot, OwnEnv(), "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+	return splitZ(out), err
+}
+
+// SubmodulePaths are the folders of repoRoot's submodules, checked out or not.
+func SubmodulePaths(repoRoot string) ([]string, error) {
+	out, err := outputGitEnv(repoRoot, OwnEnv(), "ls-files", "-z", "--stage")
+	var paths []string
+	for _, l := range splitZ(out) {
+		if meta, p, ok := strings.Cut(l, "\t"); ok && strings.HasPrefix(meta, "160000 ") {
+			paths = append(paths, p)
+		}
+	}
+	return paths, err
+}

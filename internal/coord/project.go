@@ -388,7 +388,10 @@ func takeSnapshots(repoRoot string, cfg *config.Config, j *model.Job) (*shipment
 	if err := s.takeWith(repoRoot, own.ref, append(slices.Clone(withDirs), j.WithDirs...), j); err != nil {
 		return nil, err
 	}
-	return s, s.takeSubmodules(repoRoot, own.ref, j)
+	if err := s.takeSubmodules(repoRoot, own.ref, j); err != nil {
+		return nil, err
+	}
+	return s, s.lists.Check()
 }
 
 // takeWith snapshots each repository in dirs (takt.yml's with: and takt

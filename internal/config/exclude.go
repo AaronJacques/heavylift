@@ -44,6 +44,9 @@ func (p *ymlParser) exclude(n *yaml.Node) ([]string, error) {
 			return nil, p.errf(n, key, "%s: give a path from the repository's top, as config/prod.json; another repository needs its own takt.yml", s)
 		}
 	}
+	if !slices.ContainsFunc(l, func(s string) bool { return !strings.HasPrefix(s, "!") }) {
+		return nil, p.errf(n, key, "only takes files back with !, and keeps none on this machine; name those too, or remove the key (for a name that starts with !, write ? in its place)")
+	}
 	return l, nil
 }
 

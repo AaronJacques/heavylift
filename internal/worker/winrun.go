@@ -94,8 +94,12 @@ func runWindowsRunCLI(args []string) int {
 // shipWindowsRun puts a snapshot of repoRoot, without the files takt.yml's
 // exclude names, into the bare repository req's VM is given.
 func shipWindowsRun(repoRoot string, req *ExecRequest) error {
-	ex, snap, err := new(config.Lists).Take(repoRoot)
+	var lists config.Lists
+	ex, snap, err := lists.Take(repoRoot)
 	if err != nil {
+		return err
+	}
+	if err := lists.Check(); err != nil {
 		return err
 	}
 	for _, p := range ex.Unused(snap.Used) {

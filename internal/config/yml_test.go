@@ -182,6 +182,8 @@ func TestLoadYAMLErrorsNameFileLineAndKey(t *testing.T) {
 		"exclude: ~/prod.json\n":                                 "takt.yml:1: exclude: ~/prod.json: give a path",
 		"exclude: config\\prod.json\n":                           "write folders with /",
 		"exclude: a\nimage: x\nexclude: b\n":                     "takt.yml:3: exclude: is given twice",
+		"exclude: '!prod.json'\n":                                "takt.yml:1: exclude: only takes files back with !",
+		"exclude: ['!a', '!b']\n":                                "takt.yml:1: exclude: only takes files back with !",
 		"exclude_files: a\n":                                     "takt.yml:1: exclude_files: is not a key",
 		"exclude-files: a\n":                                     "takt.yml:1: exclude-files: is not a key",
 		"'exclude ': a\n":                                        "takt.yml:1: exclude : is not a key",
