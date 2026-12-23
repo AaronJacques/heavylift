@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -37,25 +39,97 @@ func readBlobs(repoRoot string, blobs []string) ([][]byte, error) {
 	return data, nil
 }
 
+// File is a file of a commit, and its content's blob: "" for a submodule.
+type File struct{ Path, Blob string }
+
+// Paths are the paths of files.
+func Paths(files []File) []string {
+	out := make([]string, len(files))
+	for i, f := range files {
+		out[i] = f.Path
+	}
+	return out
+}
+
 // Files are the files in commit sha.
-func Files(repoRoot, sha string) ([]string, error) {
-	out, err := outputGitEnv(repoRoot, OwnEnv(), "ls-tree", "-r", "-z", "--name-only", "--full-tree", sha)
-	return splitZ(out), err
+func Files(repoRoot, sha string) ([]File, error) {
+	out, err := outputGitEnv(repoRoot, OwnEnv(), "ls-tree", "-r", "-z", "--full-tree", sha)
+	var files []File
+	for _, l := range splitZ(out) {
+		meta, p, ok := strings.Cut(l, "\t")
+		f := strings.Fields(meta)
+		if !ok || len(f) != 3 {
+			return nil, fmt.Errorf("git ls-tree: %q", l)
+		}
+		if f[1] != "blob" {
+			f[2] = ""
+		}
+		files = append(files, File{p, f[2]})
+	}
+	return files, err
 }
 
 // PastFiles are the files that revs (commits, or options that name some)
-// ever had, the deleted ones too. It reads the whole history: some 60 µs a
-// commit, so 3 s for 50,000 of them.
-func PastFiles(repoRoot string, revs ...string) ([]string, error) {
-	seen := map[string]bool{}
-	var out []string
-	err := history(repoRoot, revs, nil, func(p, _ string) {
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
+// ever had, the deleted ones too, each with every content it had. It reads
+// the whole history: some 60 µs a commit, so 3 s for 50,000 of them.
+func PastFiles(repoRoot string, revs ...string) ([]File, error) {
+	seen := map[File]bool{}
+	var out []File
+	err := history(repoRoot, revs, nil, func(p, blob string) {
+		if f := (File{p, blob}); !seen[f] {
+			seen[f] = true
+			out = append(out, f)
 		}
 	})
 	return out, err
+}
+
+// SameContent finds the files that go by another name elsewhere: the paths
+// in commits, of which commit sha has none with that content, that hold what
+// one of files does, and the paths of those. It compares trees, 1,000 of
+// them in some 0.1 s, and doesn't look into the history of commits.
+func SameContent(repoRoot, sha string, commits []string, files []File) (map[string][]string, error) {
+	here := map[string][]string{}
+	for _, f := range files {
+		if f.Blob != "" && !emptyBlobs[f.Blob] && !slices.Contains(here[f.Blob], f.Path) {
+			here[f.Blob] = append(here[f.Blob], f.Path)
+		}
+	}
+	there := map[string][]string{} // by blob
+	var pairs strings.Builder
+	for _, c := range commits {
+		fmt.Fprintln(&pairs, c, sha) // c as if sha were its parent
+	}
+	err := rawDiff(repoRoot, strings.NewReader(pairs.String()), []string{"diff-tree", "--stdin", "-r", "--raw", "-z", "--no-renames", "--no-commit-id", "--no-abbrev"}, func(p, blob string) {
+		if here[blob] != nil && !slices.Contains(there[blob], p) {
+			there[blob] = append(there[blob], p)
+		}
+	})
+	if err != nil || len(there) == 0 {
+		return nil, err
+	}
+	if err := dropStandIns(repoRoot, there); err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for blob, paths := range there {
+		for _, p := range paths {
+			out[p] = append(out[p], here[blob]...)
+		}
+	}
+	return out, nil
+}
+
+// dropStandIns takes {} and the like out of m, by blob: they are no secret.
+func dropStandIns[T any](repoRoot string, m map[string]T) error {
+	blobs := slices.Sorted(maps.Keys(m))
+	data, err := readBlobs(repoRoot, blobs)
+	for i, b := range data {
+		if slices.Contains([]string{"", "{}", "[]", "null"}, string(bytes.TrimSpace(b))) {
+			delete(m, blobs[i])
+		}
+	}
+	return err
 }
 
 // history calls fn with each file that a commit revs reach added or
@@ -64,9 +138,15 @@ func PastFiles(repoRoot string, revs ...string) ([]string, error) {
 // nothing of it.
 func history(repoRoot string, revs, only []string, fn func(path, blob string)) error {
 	args := []string{"--literal-pathspecs", "-c", "log.showRoot=true", "log", "--no-show-signature", "--full-history", "--no-color", "--format=", "--raw", "-z", "-c", "--no-renames", "--no-abbrev"}
-	args = append(append(args, revs...), "--")
+	return rawDiff(repoRoot, nil, slices.Concat(args, revs, []string{"--"}, only), fn)
+}
+
+// rawDiff runs a git command that answers in the form of --raw -z, and calls
+// fn with each path in it and its new content's blob, all 0 for none.
+func rawDiff(repoRoot string, in io.Reader, args []string, fn func(path, blob string)) error {
 	FindGit()
-	cmd := gitCmd(append(ownRepoArgs(repoRoot), append(args, only...)...)...)
+	cmd := gitCmd(append(ownRepoArgs(repoRoot), args...)...)
+	cmd.Stdin = in
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
@@ -80,8 +160,10 @@ func history(repoRoot string, revs, only []string, fn func(path, blob string)) e
 	if err != nil {
 		_ = cmd.Process.Kill()
 	}
-	if werr := cmd.Wait(); err == nil && werr != nil {
-		err = fmt.Errorf("git log --raw in %s: %w (%s)", repoRoot, werr, strings.TrimSpace(stderr.String()))
+	if werr := cmd.Wait(); werr != nil && stderr.Len() > 0 {
+		err = fmt.Errorf("git %s in %s: %w (%s)", strings.Join(args[:min(len(args), 4)], " "), repoRoot, werr, strings.TrimSpace(stderr.String()))
+	} else if err == nil {
+		err = werr
 	}
 	return err
 }
@@ -117,13 +199,14 @@ func readHistory(r *bufio.Reader, fn func(path, blob string)) error {
 	}
 }
 
-// EveryFile are the files any branch of repoRoot ever had (PastFiles).
+// EveryFile are the paths any branch of repoRoot ever had (PastFiles).
 func EveryFile(repoRoot string) ([]string, error) {
 	revs := []string{"--branches", "--remotes"}
 	if _, err := outputGitEnv(repoRoot, OwnEnv(), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
 		revs = append(revs, "HEAD")
 	}
-	return PastFiles(repoRoot, revs...)
+	files, err := PastFiles(repoRoot, revs...)
+	return Paths(files), err
 }
 
 // IgnoredFiles are the files in repoRoot that git ignores: no snapshot has them.

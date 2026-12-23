@@ -26,8 +26,8 @@ func (s State) EachFiles(repoRoot string, fn func(files []string) (bool, error))
 	reads := []func() ([]string, error){}
 	if len(commits) > 0 {
 		reads = append(reads,
-			func() ([]string, error) { return Files(repoRoot, commits[0]) },
-			func() ([]string, error) { return PastFiles(repoRoot, commits...) })
+			func() ([]string, error) { files, err := Files(repoRoot, commits[0]); return Paths(files), err },
+			func() ([]string, error) { files, err := PastFiles(repoRoot, commits...); return Paths(files), err })
 	}
 	for _, d := range s.Dirs {
 		reads = append(reads, func() ([]string, error) { // new and ignored ones too

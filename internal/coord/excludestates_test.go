@@ -178,6 +178,31 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 		gitIn(t, old, "commit", "-qm", "gone")
 		refused(t, old, state, nil, "in the git history")
 	})
+	// moved has prod.json in config/prod/ on main, which keeps that folder.
+	moved := func(t *testing.T, list string) (main, old, state string) {
+		main, old, state = cloneWithAnOldBranch(t)
+		_ = os.MkdirAll(filepath.Join(main, "config", "prod"), 0o755)
+		gitIn(t, main, "mv", "prod.json", "config/prod/prod.json")
+		write(t, main, map[string]string{"takt.yml": "exclude: [config/prod/]\n"})
+		gitIn(t, main, "add", "-A")
+		gitIn(t, main, "commit", "-q", "--amend", "-m", "list")
+		if list != "" {
+			write(t, old, map[string]string{"takt.yml": "exclude: " + list + "\n"})
+		}
+		return main, old, state
+	}
+	for name, list := range map[string]string{"no list": "", "a shorter list": "keys/", "main's list": "config/prod/"} {
+		t.Run("the file has its old name here, "+name, func(t *testing.T) {
+			_, old, state := moved(t, list)
+			refused(t, old, state, nil, "prod.json has the content of config/prod/prod.json", `Add "prod.json"`, filepath.Join(old, "takt.yml"))
+		})
+	}
+	t.Run("the file had its old name in the history", func(t *testing.T) {
+		_, old, state := moved(t, "")
+		gitIn(t, old, "rm", "-q", "prod.json")
+		gitIn(t, old, "commit", "-qm", "gone")
+		refused(t, old, state, nil, "prod.json in the git history has the content of")
+	})
 	t.Run("beside one that can't be read", func(t *testing.T) {
 		main, old, state := cloneWithAnOldBranch(t)
 		write(t, main, map[string]string{"takt.yml": "<<<<<<< HEAD\nexclude: [prod.json]\n=======\n"})
@@ -345,9 +370,23 @@ func TestAListElsewhereThatStopsNothing(t *testing.T) {
 			t.Errorf("taken back %q", j.ExcludeBack)
 		}
 	})
+	t.Run("a file that was moved, taken back or listed by its old name", func(t *testing.T) {
+		main, old, state := cloneWithAnOldBranch(t)
+		_ = os.MkdirAll(filepath.Join(main, "config", "prod"), 0o755)
+		gitIn(t, main, "mv", "prod.json", "config/prod/prod.json")
+		write(t, main, map[string]string{"config/prod/empty.json": "{}\n", "takt.yml": "exclude: [config/prod/]\n"})
+		gitIn(t, main, "add", "-A")
+		gitIn(t, main, "commit", "-q", "--amend", "-m", "list")
+		write(t, old, map[string]string{"other.json": "{}\n", "takt.yml": "exclude: ['!config/prod/']\n"})
+		if j := sent(t, old, state); !slices.Equal(j.ExcludeBack, []string{"prod.json"}) {
+			t.Errorf("taken back %q", j.ExcludeBack)
+		}
+		write(t, old, map[string]string{"takt.yml": "exclude: [config/prod/, prod.json]\n"})
+		sent(t, old, state)
+	})
 	t.Run("a space in a name", func(t *testing.T) {
 		main, old, state := cloneWithAnOldBranch(t)
-		write(t, main, map[string]string{"Client Data/x": "secret\n", "takt.yml": "exclude: ['Client Data/', 'my notes/', .gitignore]\n", ".gitignore": "my notes/\n", "my notes/a": "x\n"})
+		write(t, main, map[string]string{"Client Data/x": "a client\n", "takt.yml": "exclude: ['Client Data/', 'my notes/', .gitignore]\n", ".gitignore": "my notes/\n", "my notes/a": "x\n"})
 		gitIn(t, main, "add", "-A")
 		gitIn(t, main, "commit", "-q", "--amend", "-m", "list")
 		write(t, old, map[string]string{"src/Data/x.go": "x\n", "notes/a": "a\n"})

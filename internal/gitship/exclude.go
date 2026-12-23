@@ -228,7 +228,16 @@ type Uncovered struct {
 	Path, Pattern string // Pattern as it is in the file
 	Rule          ExcludeRule
 	Part          bool // only a part of Pattern names it (ExcludeRule.Meant)
-	Back          bool // the other list says so: it takes Pattern back
+}
+
+// OnlyBack is e without the patterns that keep files here.
+func (e Excludes) OnlyBack() Excludes {
+	var out Excludes
+	for _, r := range e {
+		r.Patterns = slices.DeleteFunc(slices.Clone(r.Patterns), func(p string) bool { return !strings.HasPrefix(p, "!") })
+		out = append(out, r)
+	}
+	return out
 }
 
 // TakesBack says whether e has pattern p of another list for the same
@@ -240,8 +249,8 @@ func (e Excludes) TakesBack(prefix, p string) bool {
 
 // Uncovered are the files of paths that a list in others keeps here and e
 // doesn't, by their names: those nobody decided about, and those e takes
-// back from every list that keeps them (Back).
-func (e Excludes) Uncovered(others Excludes, paths []string) ([]Uncovered, error) {
+// back from every list that keeps them.
+func (e Excludes) Uncovered(others Excludes, paths []string) (open, back []Uncovered, err error) {
 	// All that any of them could name, in one go: most often nothing.
 	var all Excludes
 	byPrefix := map[string]int{}
@@ -260,15 +269,15 @@ func (e Excludes) Uncovered(others Excludes, paths []string) ([]Uncovered, error
 	}
 	named, err := all.names(paths)
 	if err != nil || len(named) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	kept, err := e.names(slices.Sorted(maps.Keys(named)))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	maps.DeleteFunc(named, func(p string, _ bool) bool { return kept[p] })
 	left := slices.Sorted(maps.Keys(named))
-	found := map[string]Uncovered{}
+	held, freed := map[string]Uncovered{}, map[string]Uncovered{}
 	err = others.eachRule(left, func(r ExcludeRule, n *nameSet) error {
 		whole := func(p string) string {
 			if w, ok := r.Meant[p]; ok {
@@ -276,9 +285,9 @@ func (e Excludes) Uncovered(others Excludes, paths []string) ([]Uncovered, error
 			}
 			return p
 		}
-		back := func(p string) bool { return e.TakesBack(r.Prefix, whole(p)) }
-		// look takes in the files that patterns name, by those of them that by has.
-		look := func(patterns []string, by func(p string) bool, back bool) error {
+		taken := func(p string) bool { return e.TakesBack(r.Prefix, whole(p)) }
+		// look adds the files that patterns name, by those of them that by has.
+		look := func(found map[string]Uncovered, patterns []string, by func(p string) bool) error {
 			hit, err := n.match(patterns)
 			if err != nil || len(hit) == 0 {
 				return err
@@ -292,26 +301,27 @@ func (e Excludes) Uncovered(others Excludes, paths []string) ([]Uncovered, error
 					return err
 				}
 				for _, f := range left {
-					if was, ok := found[f]; one[f] && hit[f] && (!ok || was.Back && !back) {
-						found[f] = Uncovered{Path: f, Pattern: whole(p), Rule: r, Part: whole(p) != p, Back: back}
+					if _, ok := found[f]; one[f] && hit[f] && !ok {
+						found[f] = Uncovered{Path: f, Pattern: whole(p), Rule: r, Part: whole(p) != p}
 					}
 				}
 			}
 			return nil
 		}
-		holds := slices.DeleteFunc(slices.Clone(r.Patterns), back)
-		if err := look(holds, func(string) bool { return true }, false); err != nil || len(holds) == len(r.Patterns) {
+		holds := slices.DeleteFunc(slices.Clone(r.Patterns), taken)
+		if err := look(held, holds, func(string) bool { return true }); err != nil || len(holds) == len(r.Patterns) {
 			return err
 		}
-		return look(r.Patterns, back, true)
+		return look(freed, r.Patterns, taken)
 	})
-	var out []Uncovered
 	for _, f := range left {
-		if u, ok := found[f]; ok {
-			out = append(out, u)
+		if u, ok := held[f]; ok {
+			open = append(open, u)
+		} else if u, ok := freed[f]; ok {
+			back = append(back, u)
 		}
 	}
-	return out, err
+	return open, back, err
 }
 
 // names are those of paths that e keeps out: Match without the patterns.
@@ -636,18 +646,7 @@ func (e Excludes) pastContent(repoRoot string, hit map[string]bool, entries []in
 			}
 		}
 	}
-	// {} and the like are stand-ins, and no secret.
-	blobs := slices.Sorted(maps.Keys(out))
-	data, err := readBlobs(repoRoot, blobs)
-	if err != nil {
-		return nil, err
-	}
-	for i, b := range blobs {
-		if slices.Contains([]string{"", "{}", "[]", "null"}, string(bytes.TrimSpace(data[i]))) {
-			delete(out, b)
-		}
-	}
-	return out, nil
+	return out, dropStandIns(repoRoot, out)
 }
 
 func splitZ(s string) []string {

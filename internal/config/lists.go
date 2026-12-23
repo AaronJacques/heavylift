@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -66,26 +67,34 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, sha string) (sent []stri
 			return nil, err
 		}
 	}
-	if len(others) == 0 {
+	root := l[0].root
+	if len(others) == 0 && len(s.others[root]) == 0 {
 		return nil, nil
 	}
-	root := l[0].root
 	files, err := gitship.Files(root, sha)
 	if err != nil {
 		return nil, err
 	}
-	open, err := ex.Uncovered(others, files)
+	open, back, err := ex.Uncovered(others, gitship.Paths(files))
 	if err != nil {
 		return nil, err
 	}
-	for _, u := range open {
-		if u.Back {
+	history := ""
+	if len(open) == 0 {
+		for _, u := range back {
 			sent = append(sent, u.Path)
 		}
-	}
-	open = slices.DeleteFunc(open, func(u gitship.Uncovered) bool { return u.Back })
-	history := ""
-	if len(open) == 0 && len(ex) == 0 && !gitship.Shallow(root) {
+		more, err := s.renamed(l[0], ex, sha, files, history)
+		if err != nil {
+			return nil, err
+		}
+		sent = append(sent, more...)
+		slices.Sort(sent)
+		sent = slices.Compact(sent)
+		if len(others) == 0 || len(ex) > 0 || gitship.Shallow(root) {
+			return sent, nil
+		}
+		// Without a list the history goes along.
 		revs := []string{sha}
 		if branch, base := gitship.DefaultBranch(root); branch != "" {
 			revs = append(revs, base)
@@ -93,13 +102,14 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, sha string) (sent []stri
 		if files, err = gitship.PastFiles(root, revs...); err != nil {
 			return nil, err
 		}
-		if open, err = ex.Uncovered(others, files); err != nil {
+		if open, _, err = ex.Uncovered(others, gitship.Paths(files)); err != nil {
 			return nil, err
 		}
 		history = " in the git history"
-	}
-	if len(open) == 0 {
-		return sent, nil
+		if len(open) == 0 {
+			_, err := s.renamed(l[0], ex, sha, files, history)
+			return nil, err
+		}
 	}
 	first := open[0]
 	own := l[slices.IndexFunc(l, func(l level) bool { return l.prefix == first.Rule.Prefix })]
@@ -111,14 +121,52 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, sha string) (sent []stri
 	if first.Part {
 		return nil, fmt.Errorf("%s, which matches no file there and reads like several patterns in one. Write them there one a line, and bring that exclude into %s", msg, own.file())
 	}
-	back := "!" + first.Pattern
+	takeBack := "!" + first.Pattern
 	switch {
 	case len(own.patterns) == 0:
-		return nil, fmt.Errorf("%s. Bring that exclude into %s. Only if the project's owner decides to end it: remove it from every branch and worktree, or, for one nobody can change, write %q under exclude there", msg, own.file(), back)
+		return nil, fmt.Errorf("%s. Bring that exclude into %s. Only if the project's owner decides to end it: remove it from every branch and worktree, or, for one nobody can change, write %q under exclude there", msg, own.file(), takeBack)
 	case slices.Contains(own.patterns, first.Pattern):
-		return nil, fmt.Errorf("%s. An entry with ! in %s lets it go, and may be older than that list. Name the file there too. Only if the project's owner decides that jobs may have it: write %q as the first entry there", msg, own.file(), back)
+		return nil, fmt.Errorf("%s. An entry with ! in %s lets it go, and may be older than that list. Name the file there too. Only if the project's owner decides that jobs may have it: write %q as the first entry there", msg, own.file(), takeBack)
 	}
-	return nil, fmt.Errorf("%s. Add %q to exclude in %s, or bring in the branch that has it. Only if the project's owner decides that jobs may have it: write %q as the first entry there instead", msg, first.Pattern, own.file(), back)
+	return nil, fmt.Errorf("%s. Add %q to exclude in %s, or bring in the branch that has it. Only if the project's owner decides that jobs may have it: write %q as the first entry there instead", msg, first.Pattern, own.file(), takeBack)
+}
+
+// renamed refuses files of commit sha that have the content of one that a
+// list keeps here in another state of l's repository, where it has another
+// name: from before it moved to where the list looks for it. l's own list
+// may be that one too. It names those that l's list takes back.
+func (s *Lists) renamed(l level, ex gitship.Excludes, sha string, files []gitship.File, history string) (sent []string, err error) {
+	var lists gitship.Excludes
+	var commits []string
+	for _, o := range s.others[l.root] {
+		lists = append(lists, o.rule(""))
+		commits = append(commits, o.state.Commits...)
+	}
+	slices.Sort(commits)
+	same, err := gitship.SameContent(l.root, sha, slices.Compact(commits), files)
+	if err != nil {
+		s.warn(fmt.Sprintf("the files that stay on this machine can't be compared with those of other branches, so one that has another name there may be sent: %v", err))
+		return nil, nil
+	}
+	// By what l's list takes back only: that it keeps the other name is no help.
+	open, back, err := ex.OnlyBack().Uncovered(lists, slices.Sorted(maps.Keys(same)))
+	if err != nil {
+		return nil, err
+	}
+	if len(open) > 0 {
+		first, here := open[0], same[open[0].Path][0]
+		return nil, fmt.Errorf("%s%s has the content of %s, which must stay on this machine by exclude %q in %s. Add %q to exclude in %s, or give it other content", here, history, first.Path, first.Pattern, first.Rule.File, here, l.file())
+	}
+	for _, u := range back {
+		sent = append(sent, same[u.Path]...)
+	}
+	return sent, nil
+}
+
+func (s *Lists) warn(w string) {
+	if !slices.Contains(s.Warnings, w) {
+		s.Warnings = append(s.Warnings, w)
+	}
 }
 
 // onlyBack refuses a list with nothing but entries that take files back,
@@ -155,9 +203,7 @@ func (s *Lists) elsewhere(l []level) gitship.Excludes {
 			}
 			s.others[l.root] = lists
 			for _, w := range unread {
-				if !slices.Contains(s.Warnings, w) {
-					s.Warnings = append(s.Warnings, w)
-				}
+				s.warn(w)
 			}
 		}
 		for _, o := range lists {
@@ -397,11 +443,9 @@ func (s *Lists) Keeps(root string, paths []string) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	open, err := ex.Uncovered(s.elsewhere(l), paths)
+	open, _, err := ex.Uncovered(s.elsewhere(l), paths)
 	for _, u := range open {
-		if !u.Back {
-			keeps[u.Path] = true
-		}
+		keeps[u.Path] = true
 	}
 	return keeps, err
 }
