@@ -34,7 +34,7 @@ func gitRepoAt(t *testing.T, dir string, files map[string]string) {
 // An app and the library it patches in by a relative path, side by side,
 // the library unpushed with an uncommitted change.
 func withFixture(t *testing.T) (app, lib string) {
-	base := t.TempDir()
+	base := realTempDir(t)
 	app, lib = filepath.Join(base, "app"), filepath.Join(base, "lib")
 	gitRepoAt(t, app, map[string]string{"Dockerfile": "FROM alpine\n", "run.sh": "cat ../lib/version\n"})
 	gitRepoAt(t, lib, map[string]string{"version": "committed\n"})
@@ -81,7 +81,7 @@ func TestShipProjectShipsWithReposAndTheirUncommittedChanges(t *testing.T) {
 // ship under a ref of its own: the job's checkout gets its own commit and
 // changes, and the --with checkout gets the other worktree's.
 func TestShipProjectWithAnotherWorktreeOfTheSameRepository(t *testing.T) {
-	base := t.TempDir()
+	base := realTempDir(t)
 	app, other := filepath.Join(base, "app"), filepath.Join(base, "app-before")
 	gitRepoAt(t, app, map[string]string{"Dockerfile": "FROM alpine\n", "version": "first\n"})
 	git := func(dir string, args ...string) {
@@ -247,7 +247,7 @@ func TestArtifactsOfAWithJobAreFromItsOwnCheckout(t *testing.T) {
 // uncommitted change: the job's checkout holds the library's files, not only
 // the commit the app points to.
 func TestShipProjectShipsCheckedOutSubmodulesInsideTheCheckout(t *testing.T) {
-	base := t.TempDir()
+	base := realTempDir(t)
 	app, lib := filepath.Join(base, "app"), filepath.Join(base, "lib")
 	gitRepoAt(t, lib, map[string]string{"version": "committed\n"})
 	gitRepoAt(t, app, map[string]string{"Dockerfile": "FROM alpine\n"})
@@ -326,4 +326,15 @@ func TestCheckWithKeepsSubmodulesInsideTheCheckout(t *testing.T) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
+}
+
+// realTempDir is a temporary folder under its real path, as git names it:
+// macOS's own is behind a link (/var is /private/var).
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
