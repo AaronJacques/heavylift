@@ -28,7 +28,12 @@ import (
 // within reach, not its record, which a drop reaches a moment later. Once
 // held, j stays so until host is linked again.
 func (c *Coordinator) staysPut(j model.Job, host model.Machine, now time.Time) bool {
-	if !j.CommandEndedAt.IsZero() || c.hub.Connected(host.Name) || !host.ShutDownAt.IsZero() || host.Asleep() {
+	return !c.hub.Connected(host.Name) && c.mayGoOnThere(j, host, now)
+}
+
+// mayGoOnThere is staysPut whatever host's link says.
+func (c *Coordinator) mayGoOnThere(j model.Job, host model.Machine, now time.Time) bool {
+	if !j.CommandEndedAt.IsZero() || !host.ShutDownAt.IsZero() || host.Asleep() {
 		return false
 	}
 	if j.Here || j.Held || host.Fallback {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
 )
 
@@ -182,24 +183,33 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 // awaitStop holds j, back in the queue, while its last run old may go on on
 // m: the stop didn't get through, since m's link, which looks up for a while
 // after its network went, was gone. It returns once m is linked again and
-// told, or once nothing holds j there (staysPut).
+// told, or once nothing holds j there (mayGoOnThere). A worker that is linked
+// and doesn't answer is asked for RequeueStopWait, as any other.
 func (c *Coordinator) awaitStop(j, old model.Job, m model.Machine) {
-	for said := false; !c.isStopping(); {
+	said, asked := false, time.Time{}
+	for ; !c.isStopping(); time.Sleep(200 * time.Millisecond) {
 		cur, ok, _ := c.store.GetJob(j.ID)
 		host, joined, _ := c.store.GetMachine(m.Name)
 		if !ok || !joined || cur.State != model.StateQueued || cur.Attempt() != j.Attempt() {
 			return // cancelled, or m removed
 		}
-		if c.hub.Connected(m.Name) {
-			ctx, cancel := context.WithTimeout(context.Background(), LidStopWait)
-			c.stopAttemptOn(ctx, m, old)
-			cancel()
-			return
-		}
-		if !c.staysPut(old, host, time.Now()) {
+		if !c.mayGoOnThere(old, host, time.Now()) {
 			return
 		}
 		old.Held = true
+		if c.hub.Connected(m.Name) {
+			if asked.IsZero() {
+				asked = time.Now()
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), LidStopWait)
+			reached := c.stopAttemptOn(ctx, m, old)
+			cancel()
+			if reached || time.Since(asked) > RequeueStopWait {
+				return
+			}
+			continue
+		}
+		asked = time.Time{}
 		if !said {
 			said = true
 			why := heldWords(j, host, time.Now())
@@ -210,7 +220,6 @@ func (c *Coordinator) awaitStop(j, old model.Job, m model.Machine) {
 			c.mu.Unlock()
 			c.triggerTick()
 		}
-		c.waitLinked(context.Background(), m.Name, time.Second)
 	}
 }
 
@@ -238,7 +247,7 @@ func forgetResult(j *model.Job) {
 
 // stopAttemptOn stops a job's run on m for real (its scope, container or
 // VM), as cancelling it does, and waits for the worker to answer. It says
-// whether it did.
+// whether it did, be it with an error.
 func (c *Coordinator) stopAttemptOn(ctx context.Context, m model.Machine, j model.Job) bool {
 	if c.stopFn != nil {
 		c.stopFn(m, j.ID)
@@ -248,7 +257,7 @@ func (c *Coordinator) stopAttemptOn(ctx context.Context, m model.Machine, j mode
 		// The reaper stops it once the worker answers: the job no longer
 		// runs on m, so nothing keeps its attempt there.
 		fmt.Fprintf(os.Stderr, "takt: stopping job %s on %s: %v\n", j.ID, m.Name, err)
-		return false
+		return !link.LinkFailed(err)
 	}
 	return true
 }
