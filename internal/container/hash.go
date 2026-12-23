@@ -19,7 +19,8 @@ import (
 // coordinator's registry as <repo>:<hash>-<arch>. The client works it out
 // when it submits a job too, so the registry keeps that tag while the job
 // waits or runs. It is "" when c isn't built from a Dockerfile.
-func ImageHash(repoRoot string, c *model.Container) string {
+// without are the inputs (HashInputs) the worker's checkout won't have.
+func ImageHash(repoRoot string, c *model.Container, without ...string) string {
 	if c == nil || c.Dockerfile == "" {
 		return ""
 	}
@@ -36,7 +37,13 @@ func ImageHash(repoRoot string, c *model.Container) string {
 	for _, id := range slices.Sorted(maps.Keys(c.BuildSecrets)) {
 		fmt.Fprintf(h, "secret %s=%s\n", id, c.BuildSecrets[id])
 	}
+	if c.Excludes != "" {
+		fmt.Fprintf(h, "excludes=%s\n", c.Excludes)
+	}
 	for _, rel := range HashInputs(repoRoot, c) {
+		if slices.Contains(without, rel) {
+			continue
+		}
 		data, _ := os.ReadFile(filepath.Join(repoRoot, rel))
 		fmt.Fprintf(h, "file %s %d\n", rel, len(data))
 		h.Write(data)
@@ -52,6 +59,10 @@ func CacheKey(c *model.Container) string {
 	if c == nil || c.Dockerfile == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("dockerfile=%s\ncontext=%s\ntarget=%s\n", c.Dockerfile, c.Context, c.Target)))
+	key := fmt.Sprintf("dockerfile=%s\ncontext=%s\ntarget=%s\n", c.Dockerfile, c.Context, c.Target)
+	if c.Excludes != "" {
+		key += "excludes=" + c.Excludes + "\n"
+	}
+	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])[:12]
 }

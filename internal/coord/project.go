@@ -181,7 +181,19 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 		}
 		spec.Project = gitship.ProjectKey(repoRoot)
 		container.MeasureSidecars(repoRoot, spec)
-		spec.ImageHash = container.ImageHash(repoRoot, spec)
+		for _, s := range ships.list {
+			if s.filtered && s.inside {
+				spec.Excludes += s.repoID[len(s.repoID)-8:] // its list's hash (Excludes.StoreID)
+			}
+		}
+		var missing []string
+		for _, p := range container.HashInputs(repoRoot, spec) {
+			if ships.keptBack(p) {
+				missing = append(missing, p)
+				note(ctx, "the image needs %s, which exclude keeps on this machine: its build fails unless the Dockerfile makes one", p)
+			}
+		}
+		spec.ImageHash = container.ImageHash(repoRoot, spec, missing...)
 		j.Container = spec
 	}
 	// [prepare] runs before the job, in its container or on macOS. It is

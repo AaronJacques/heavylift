@@ -114,6 +114,9 @@ type Container struct {
 	// BuildSecrets maps a build secret's id to the takt.yml secret it reads,
 	// including aliases for the compose service. Never contains values.
 	BuildSecrets map[string]string `json:"build_secrets,omitempty"`
+	// Excludes names the takt.yml exclude: lists the checkout was made
+	// under: an image built before them may hold the files (COPY . .).
+	Excludes string `json:"excludes,omitempty"`
 }
 
 // DockerEngine is what a machine's Docker daemon offers. On a Mac it is the

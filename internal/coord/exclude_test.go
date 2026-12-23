@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"takt.now/takt/internal/container"
 	"takt.now/takt/internal/gitship"
 	"takt.now/takt/internal/model"
 )
@@ -331,5 +332,36 @@ func TestExcludeSaysWhatStaysAndWhatMatchesNothing(t *testing.T) {
 	j, said = ship("prdo.json")
 	if j.Excluded != 0 || !strings.Contains(said, "warning") || j.RepoID == gitship.RepoID(app) {
 		t.Errorf("%d files, store %s: %s", j.Excluded, j.RepoID, said)
+	}
+}
+
+// An image built before exclude can hold the files (COPY . .): the list is
+// part of its name, and a file that stays here is no part of its inputs.
+func TestExcludeNamesAnotherImage(t *testing.T) {
+	app := gitRepo(t, map[string]string{"prod.json": "secret\n", "Dockerfile": "FROM scratch\nCOPY . .\n"})
+	ship := func() (*model.Container, []string) {
+		ctx, notes := WithNotes(context.Background())
+		j := model.Job{ID: "j", Command: "true", WorkDir: app}
+		if _, err := ShipProject(ctx, NewClient(t.TempDir()), nil, &j); err != nil {
+			t.Fatal(err)
+		}
+		return j.Container, notes.Lines()
+	}
+	before, _ := ship()
+	write(t, app, map[string]string{"takt.yml": "exclude: prod.json\n"})
+	after, _ := ship()
+	if before.ImageHash == after.ImageHash || container.CacheKey(before) == container.CacheKey(after) {
+		t.Fatalf("the image from before exclude is used again: %s", after.ImageHash)
+	}
+	write(t, app, map[string]string{"Dockerfile": "FROM scratch\nCOPY . .\nCOPY Prod.json /\n", "Prod.json": "secret\n"})
+	after, notes := ship()
+	if !strings.Contains(strings.Join(notes, "\n"), "needs Prod.json") {
+		t.Errorf("no word that the build misses Prod.json: %q", notes)
+	}
+	// The worker, whose checkout lacks the file, comes to the same name.
+	_ = os.Remove(filepath.Join(app, "Prod.json"))
+	_ = os.Remove(filepath.Join(app, "prod.json"))
+	if got := container.ImageHash(app, after); got != after.ImageHash {
+		t.Errorf("the worker names it %s, the client %s", got, after.ImageHash)
 	}
 }
