@@ -342,6 +342,33 @@ func TestCapabilityFromTheDashboardAndTheMachineItself(t *testing.T) {
 	}
 }
 
+// A Mac from before the settings ran its jobs in VMs. A coordinator that was
+// updated decides so for good at its start: undecided, the Mac's jobs would
+// run on the Mac itself once a probe of it says nothing of its VMs.
+func TestAnUpdatedCoordinatorKeepsAMacsVMs(t *testing.T) {
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	for name, features := range map[string][]string{"old-mac": {"darwin", "macos-vm", "linux-vm"}, "new-mac": {"darwin", "macos-native"}} {
+		if err := c.store.UpsertMachine(model.Machine{Name: name, OS: "darwin", Arch: "arm64", Features: features}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.migrateCapabilities()
+	m, _, _ := c.store.GetMachine("old-mac")
+	if m.MacOSVMs == nil || !*m.MacOSVMs || m.LinuxVM == nil || !*m.LinuxVM {
+		t.Fatalf("macOS VMs %v, Linux VM %v; want both on", m.MacOSVMs, m.LinuxVM)
+	}
+	if told := workerCapabilities(m); told.MacOSVMs == nil || !*told.MacOSVMs {
+		t.Fatalf("its worker is told %+v", told)
+	}
+	if m, _, _ := c.store.GetMachine("new-mac"); m.MacOSVMs != nil || m.LinuxVM != nil {
+		t.Fatalf("decided for a Mac without VMs: macOS VMs %v, Linux VM %v", m.MacOSVMs, m.LinuxVM)
+	}
+}
+
 func TestMacModesPreserveIsolation(t *testing.T) {
 	old := model.Machine{OS: "darwin", Features: []string{"macos-vm"}}
 	if !preserveMacVMs(&old) || old.MacOSVMs == nil || !*old.MacOSVMs {

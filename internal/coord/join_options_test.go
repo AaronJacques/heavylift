@@ -114,6 +114,39 @@ func TestAMachineJoinsNotUsed(t *testing.T) {
 	}
 }
 
+// A machine that the fleet already knows, joined again with its jobs off, runs
+// none either: what the link writes of a machine it knows changes none of its
+// settings, so the join line's goes in by itself.
+func TestAKnownMachineJoinsNotUsed(t *testing.T) {
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.probeFn = idleProbe
+	serveLink(t, c)
+	if err := c.AddMachine(model.Machine{Name: "old-box", OS: "linux", Arch: "amd64", Cores: 8, MemTotalMB: 16384, Features: []string{"linux", "amd64"}}); err != nil {
+		t.Fatal(err)
+	}
+	c.StartLoops()
+	_, tok, err := c.joinLine(JoinOptions{NotUsed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joinWith(t, c, "old-box", tok)
+	queued, err := c.Submit(shippedJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // several scheduler ticks
+	if m, _, _ := c.store.GetMachine("old-box"); !m.Online || !m.Paused() {
+		t.Fatalf("online %v, jobs off %v", m.Online, m.Paused())
+	}
+	if j, _, _ := c.store.GetJob(queued.ID); j.State != model.StateQueued || j.Machine != "" {
+		t.Fatalf("a fleet job landed on it: %+v", j)
+	}
+}
+
 // Someone turns jobs off, or on again, just as the machine connects. Its
 // link's write of the record it read before put back what was there: jobs
 // went to a machine someone had just stopped, or never to one in use again.
