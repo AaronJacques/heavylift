@@ -148,3 +148,37 @@ func TestASilentHereRunIsNeverRunAgain(t *testing.T) {
 		lostOnce(t, c, f, j.ID)
 	})
 }
+
+// A run that puts nothing out is a started one as soon as its machine says
+// it has it. When that machine goes away later, a --here job ends as lost
+// instead of waiting a day to hear whether it started, and another job
+// whose machine restarted counts that restart.
+func TestASilentRunItsMachineHasIsStarted(t *testing.T) {
+	setFor(t, &LinkReattachWait, 2*time.Second)
+	begin := func(t *testing.T, job model.Job) (*Coordinator, *fakeWorker, context.CancelFunc, model.Job) {
+		f := newFakeWorker()
+		c, j := brokenStart(t, f, true, job)
+		drop := linkWorkerCalls(t, c, "win-pc", false, f.calls("win-pc"))
+		waitFor(t, "the start to be noted", 10*time.Second, func() bool {
+			got, _, _ := c.store.GetJob(j.ID)
+			return got.State == model.StateRunning && !got.Starting
+		})
+		return c, f, drop, j
+	}
+	t.Run("here, its machine goes away", func(t *testing.T) {
+		c, f, drop, j := begin(t, hereDeploy())
+		drop()
+		if got := jobIn(t, c, j.ID, model.StateLost, 20*time.Second); len(f.starts()) != 1 || !strings.Contains(got.Reason, "not rerun") {
+			t.Fatalf("started %v: %+v", f.starts(), got)
+		}
+	})
+	t.Run("shipped, its machine restarts", func(t *testing.T) {
+		c, f, drop, j := begin(t, shippedJob())
+		f.end(j.ID+"#1", worker.ExecResult{})
+		restartMachine(t, c, "win-pc", f, drop)
+		done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second)
+		if log, _ := os.ReadFile(done.LogPath); done.RunnerLost != 1 || strings.Contains(string(log), "never started") {
+			t.Fatalf("got %+v, log:\n%s", done, log)
+		}
+	})
+}

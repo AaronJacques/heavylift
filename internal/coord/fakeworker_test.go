@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"slices"
 	"strconv"
@@ -26,7 +27,7 @@ type fakeWorker struct {
 	started  []string
 	stopped  []string
 	collects int
-	old      bool // from before a worker says that it never took a start
+	old      bool // from before a worker says whether it took a start
 	// onStart and onStarted run before and after a start is taken; an
 	// error of onStart's is a start that never got there.
 	onStart   func(ctx context.Context) error
@@ -100,6 +101,23 @@ func (f *fakeWorker) calls(name string) map[string]link.Command {
 			case <-time.After(5 * time.Millisecond):
 			}
 		}
+	}
+	calls["run-state"] = func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		key := args[0] + "#" + args[1]
+		_, ended := f.results[key]
+		switch {
+		case f.old:
+			return nil, errors.New("this worker doesn't run run-state")
+		case f.running[key] && ended:
+			return worker.RunEnded, nil
+		case f.running[key]:
+			return worker.RunGoing, nil
+		case slices.Contains(f.started, key):
+			return worker.RunLost, nil
+		}
+		return worker.RunNone, nil
 	}
 	calls["stop"] = func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
 		f.mu.Lock()

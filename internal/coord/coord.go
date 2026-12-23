@@ -1558,6 +1558,12 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		attached = time.Now()
 		cw := &countingWriter{w: logFile, base: offset, path: attachOffsetPath(j.LogPath)}
 		actx, done := untilLimit(ctx, j, unseen)
+		if j.Starting {
+			// An older worker can't say: there its first output does.
+			if state, err := c.remoteFor(m).RunState(actx, j.ID, j.Attempt()); err == nil && state != worker.RunNone {
+				j = c.noteStarted(j)
+			}
+		}
 		res = c.remoteFor(m).AttachJob(actx, j.ID, j.Attempt(), offset, cw)
 		dropped = strings.HasPrefix(res.InfraError, "link:")
 		timedOut = dropped && actx.Err() == context.DeadlineExceeded

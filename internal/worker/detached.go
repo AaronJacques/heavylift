@@ -118,6 +118,33 @@ func tookStart(dir string) bool {
 	return false
 }
 
+// RunState is what a machine knows of a job attempt.
+type RunState string
+
+const (
+	RunNone  RunState = "none"    // it never took a start of it
+	RunGoing RunState = "running" // its runner is alive
+	RunEnded RunState = "ended"   // it has the attempt's result
+	RunLost  RunState = "lost"    // it took the start, and has neither
+)
+
+// StateOfRun is what this machine knows of the attempt, at once: Attach
+// answers only when the attempt has ended.
+func StateOfRun(jobID string, attempt int) RunState {
+	dir := JobRuntimeDir(jobID, attempt)
+	// The runner first: it writes its result before it ends.
+	alive := isDetachedRunnerAlive(dir, jobID, attempt)
+	switch {
+	case fileExists(filepath.Join(dir, "result.json")):
+		return RunEnded
+	case alive:
+		return RunGoing
+	case tookStart(dir):
+		return RunLost
+	}
+	return RunNone
+}
+
 // removeRecord removes an ended attempt's runtime directory and leaves its
 // mark: without it, a coordinator that never heard the answer to its start
 // would take the run for one that never was, and start it again.

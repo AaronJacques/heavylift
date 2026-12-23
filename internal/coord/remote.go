@@ -55,6 +55,14 @@ func (r remote) AttachJob(ctx context.Context, jobID string, attempt int, offset
 	return res
 }
 
+// RunState asks at once what the worker knows of an attempt. A worker from
+// before the call refuses it.
+func (r remote) RunState(ctx context.Context, jobID string, attempt int) (worker.RunState, error) {
+	var state worker.RunState
+	err := r.hub.Call(ctx, r.name, []string{"run-state", jobID, strconv.Itoa(attempt)}, nil, nil, &state)
+	return state, err
+}
+
 func (r remote) StopJob(ctx context.Context, jobID string) error {
 	return r.hub.Call(ctx, r.name, []string{"stop", jobID}, nil, nil, nil)
 }

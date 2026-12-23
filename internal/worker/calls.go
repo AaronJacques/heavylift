@@ -61,6 +61,15 @@ func Calls(name string) map[string]link.Command {
 			res.PeakGPUMemMB = max(res.PeakGPUMemMB, gpuPeakMB(sanitizeUnit(args[0])))
 			return res, nil
 		},
+		// run-state <job> <attempt>: whether the attempt was ever started
+		// here, still runs or has ended.
+		"run-state": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+			if len(args) != 2 {
+				return nil, errArgs
+			}
+			attempt, _ := strconv.Atoi(args[1])
+			return StateOfRun(args[0], attempt), nil
+		},
 		"stop": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
 			if len(args) != 1 {
 				return nil, errArgs

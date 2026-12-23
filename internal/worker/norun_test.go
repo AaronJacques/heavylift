@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -25,6 +27,9 @@ func TestAttachSaysWhetherTheRunEverStarted(t *testing.T) {
 		if !ok || res.InfraError != RunnerGone || res.NoRun != never {
 			t.Errorf("attempt %d: %v %+v, want NoRun %v", attempt, ok, res, never)
 		}
+		if state := StateOfRun(id, attempt); (state == RunNone) != never || state != RunNone && state != RunLost {
+			t.Errorf("attempt %d is %s", attempt, state)
+		}
 	}
 }
 
@@ -42,7 +47,20 @@ func TestATidiedRunIsNotOneThatNeverStarted(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "pid"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// On Windows only a process named takt counts as a runner.
+	if state := StateOfRun(id, 0); state != RunGoing && runtime.GOOS != "windows" {
+		t.Errorf("a run with a live runner is %s", state)
+	}
 	writeResultFile(dir, ExecResult{})
+	if state := StateOfRun(id, 0); state != RunEnded {
+		t.Errorf("a run with its result is %s", state)
+	}
+	if err := os.Remove(filepath.Join(dir, "pid")); err != nil {
+		t.Fatal(err)
+	}
 	ask := func() ExecResult {
 		t.Helper()
 		res, ok := Attach(context.Background(), id, 0, 0, io.Discard)
