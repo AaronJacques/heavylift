@@ -953,3 +953,57 @@ func TestDamageFoundWhileAFolderIsMade(t *testing.T) {
 		wantFiles(t, "the next job's copy", dst, files)
 	})
 }
+
+// Who waits to add to a large file while its last piece comes in must not
+// hold a lock nobody else sees once it is stored: two would write to one
+// part then, and only what each received is checked.
+func TestStoredFileLeavesNoLockBehind(t *testing.T) {
+	big := strings.Repeat("x", largeFile+1)
+	for range 20 {
+		s := Open(t.TempDir())
+		lock := s.incoming(sha(big)) + ".lock"
+		if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		stored := make(chan bool)
+		var once sync.Once
+		waits := make(chan func(), 1)
+		var body bytes.Buffer
+		body.Write(pack(t, big).Bytes())
+		cut := body.Len() - 100
+		head, rest := bytes.NewReader(body.Bytes()[:cut]), bytes.NewReader(body.Bytes()[cut:])
+		in := io.MultiReader(head, readerFunc(func(p []byte) (int, error) {
+			once.Do(func() { // Put holds the lock now
+				go func() {
+					release, err := filelock.Lock(lock)
+					if err != nil {
+						t.Error(err)
+					}
+					waits <- release
+				}()
+				time.Sleep(10 * time.Millisecond)
+			})
+			return rest.Read(p)
+		}))
+		go func() {
+			if _, err := s.Put(in); err != nil {
+				t.Error(err)
+			}
+			close(stored)
+		}()
+		release := <-waits
+		<-stored
+		other, ok := filelock.TryLock(lock)
+		if ok {
+			other()
+		}
+		release()
+		if ok {
+			t.Fatal("two hold the lock of one file")
+		}
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }

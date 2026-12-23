@@ -26,3 +26,10 @@ func unlock(f *os.File) error {
 	ol := new(windows.Overlapped)
 	return windows.UnlockFileEx(windows.Handle(f.Fd()), 0, allBytes, allBytes, ol)
 }
+
+// remove deletes the file once it is released: Windows deletes none that is
+// open, so when someone waits for it already it stays, and is theirs.
+func remove(path string, unlock func()) {
+	unlock()
+	_ = os.Remove(path)
+}

@@ -269,11 +269,10 @@ func (s *Store) putPiece(p piece, content io.Reader) (got int64, whole bool, err
 		return 0, false, ErrInUse
 	}
 	defer func() {
-		unlock()
 		if whole {
-			// Another pack may have opened it by now and hold a lock nobody
-			// sees: the file's hash is checked either way.
-			_ = os.Remove(lock)
+			filelock.Remove(lock, unlock)
+		} else {
+			unlock()
 		}
 	}()
 	f, err := os.OpenFile(s.incoming(p.sha)+".part", os.O_RDWR|os.O_CREATE, 0o600)
@@ -730,15 +729,14 @@ func (s *Store) Remove(id string, before time.Time, keep map[string]bool) (int64
 	return freed, s.removeRest(id, release)
 }
 
-// removeRest removes what is left of a set once its entry is gone. Its lock
-// goes last, released first, as Windows removes no open file.
+// removeRest removes what is left of a set once its entry is gone, last the
+// lock that release lets go of.
 func (s *Store) removeRest(id string, release func()) error {
 	if err := errors.Join(removeTree(s.tree(id)), removeTree(s.tree(id)+".tmp"), removeFile(s.tree(id)+".lock"),
 		removeFile(s.used(id)), removeFile(s.recheck(id))); err != nil {
 		return err
 	}
-	release()
-	_ = os.Remove(s.set(id) + ".lock")
+	filelock.Remove(s.set(id)+".lock", release)
 	return nil
 }
 
@@ -853,8 +851,7 @@ func (s *Store) RemoveLeftovers(left []Leftover) (int64, error) {
 					continue // more of it is coming in
 				}
 				err = removeFile(s.incoming(sha) + ".part")
-				release()
-				_ = os.Remove(s.incoming(sha) + ".lock")
+				filelock.Remove(s.incoming(sha)+".lock", release)
 			} else {
 				err = removeFile(l.path)
 			}

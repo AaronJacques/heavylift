@@ -3,6 +3,8 @@
 package filelock
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -22,20 +24,48 @@ func TryLock(path string) (func(), bool) {
 	return unlock, err == nil
 }
 
+// Remove deletes the lock file at path, which the caller holds and unlock
+// releases. Whoever waits for it then takes a new one: a lock on the deleted
+// file would keep nobody out.
+func Remove(path string, unlock func()) { remove(path, unlock) }
+
 func take(path string, how func(*os.File) error) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return func() {}, err
+	for {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return func() {}, err
+		}
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+		if err != nil {
+			return func() {}, err
+		}
+		if err := how(f); err != nil {
+			_ = f.Close()
+			return func() {}, err
+		}
+		release := func() {
+			_ = unlock(f)
+			_ = f.Close()
+		}
+		// Someone may have removed the file since it was opened.
+		if still, err := isAt(f, path); err != nil {
+			release()
+			return func() {}, err
+		} else if still {
+			return release, nil
+		}
+		release()
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+}
+
+// isAt says whether f is the file at path.
+func isAt(f *os.File, path string) (bool, error) {
+	held, err := f.Stat()
 	if err != nil {
-		return func() {}, err
+		return false, err
 	}
-	if err := how(f); err != nil {
-		_ = f.Close()
-		return func() {}, err
+	there, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
 	}
-	return func() {
-		_ = unlock(f)
-		_ = f.Close()
-	}, nil
+	return err == nil && os.SameFile(held, there), err
 }

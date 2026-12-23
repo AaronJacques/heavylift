@@ -1,6 +1,7 @@
 package filelock
 
 import (
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -73,4 +74,33 @@ func TestTryLockOnlyWhenNobodyHoldsIt(t *testing.T) {
 	}
 	unlock()
 	<-got
+}
+
+// Who waits for a lock whose file goes meanwhile must not end up with a lock
+// on a file nobody else finds.
+func TestRemovedLockKeepsOthersOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.lock")
+	unlock, err := Lock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan func())
+	go func() {
+		release, err := Lock(path)
+		if err != nil {
+			t.Error(err)
+		}
+		got <- release
+	}()
+	time.Sleep(50 * time.Millisecond) // until it waits with the file open
+	Remove(path, unlock)
+	release := <-got
+	if other, ok := TryLock(path); ok {
+		other()
+		t.Error("two hold the lock at once")
+	}
+	Remove(path, release)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("the lock file is left: %v", err)
+	}
 }
