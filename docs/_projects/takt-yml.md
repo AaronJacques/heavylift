@@ -57,6 +57,7 @@ Over MCP, `run` takes `job` instead of `command`: `{"job": "test", "work_dir": "
 | `secrets` | Secrets every job gets. See [Secrets](#secrets). |
 | `windows` | What the project's Windows jobs need. See [Windows jobs](#windows-jobs). |
 | `with` | Other local git repositories every job builds against, one or a list, relative to `takt.yml`'s folder or absolute. See [Build against another local repository](#build-against-another-local-repository). |
+| `exclude` | Versioned files that never leave the submitting machine, one or a list, as in `.gitignore`. See [Files that stay on your machine](#files-that-stay-on-your-machine). |
 | `move` | Project commands the hook should move into a Takt job. Uses the same patterns as `local`. |
 | `local` | Commands the agents' hook lets run in the agent's session, one or a list. See [Commands that stay local](#commands-that-stay-local). |
 | `hook` | What the agents' hook does with heavy work started in an agent's session: `rewrite` (the default) runs it as a Takt job in place, `deny` refuses it with the `takt run` line to use. `TAKT_HOOK=deny` in the environment does the same for every project. See [the hook](/hook/). |
@@ -111,6 +112,47 @@ Point the dependency at the folder by a relative path:
 - Go: an untracked `go.work` with `use ( . ../fastlib )`, or a `replace` in `go.mod`.
 
 Takt refuses a folder that isn't in a git repository, repositories that share no folder below the filesystem's root, one repository inside another, and two with the same folder name. An identical job attaches to a running one only when every `--with` snapshot matches too. The image is built from the job's own repository only, so a library change never rebuilds it. A `--here` job ships nothing and still gets `TAKT_WITH_<NAME>`.
+
+## Files that stay on your machine
+
+A job gets every file git tracks, and the repository's history with it. When production credentials are in there, list them under `exclude`, and no other machine gets them, the coordinator included:
+
+```yaml
+exclude:
+  - prod.json            # in any folder
+  - config/prod/         # a whole folder
+  - "*.p12"              # quote a pattern that starts with * or !
+```
+
+Patterns read as in `.gitignore`, from the repository's top. Upper and lower case are the same on every system. What counts is the path, so new, edited and uncommitted files stay behind too. `takt doctor` in the project lists what stays, before anything is sent, and `takt run` says how many files do.
+
+With a list, a job gets the working tree as a single commit, because old commits could still hold the files. `git status`, `git ls-files` and `git describe --always` work in the job. There is no `origin/main`, no tag and no earlier commit: pass a version, or the list of changed files, with `--env`.
+
+| Case | What Takt does |
+| :--- | :--- |
+| A list it can't read or apply | Sends nothing, and the job doesn't start. That includes `../` paths, `exclude` under a job, in `takt.toml` or in a `takt.yml` below the top, and a misspelled `excludes`. |
+| A pattern that matches no file | Warns, in `takt run`, the MCP result, the job's log and `takt doctor`. The job runs, as a file can be missing on some branches. |
+| A copy of an excluded file under another name | Sends nothing and names both files. A copy that was edited, or a build output with the content in it, isn't recognized: list it too. |
+| Submodules | The list of the repository around them holds (`vendor/lib/keys/`), and so does their own. |
+| `with` repositories | Each one's own `takt.yml` holds. |
+| `--here`, or no coordinator to reach | The job runs in your checkout, where the files are. |
+
+When a build needs an excluded file to exist, make a stand-in in `prepare`. Keep the test, or a `--here` run would overwrite the real file:
+
+```yaml
+exclude: prod.json
+prepare: '[ -e prod.json ] || echo "{}" > prod.json'
+```
+
+`prepare` doesn't run in Windows jobs, so put that line in their own script. Never list such a file under `artifacts`: the stand-in would come back over the real one. A job that needs the real content gets it as a [secret](#secrets) with `from_file`.
+
+`exclude` protects from the first job sent with it. Bring it in this order:
+
+1. Update Takt on the coordinator, the workers and every machine that submits jobs, then restart running agents. An older Takt ignores the key with a warning and sends everything.
+2. Add `exclude`, check it with `takt doctor`, then run `takt run -- true` once.
+3. From then on the coordinator refuses a snapshot of that clone without a list, from a branch that lacks `exclude` or an older Takt. Another clone, a colleague's for example, is protected once it has sent its own first job with the list.
+
+If the project was sent before, see [Files you already sent](/secrets/#files-you-already-sent).
 
 ## Secrets
 

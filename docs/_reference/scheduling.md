@@ -18,7 +18,7 @@ This page uses the usual cluster-scheduling words. If you only want to build wit
 
 ## A job's life
 
-1. **Submit.** `takt run` snapshots the working tree as a git commit, uncommitted changes included, and pushes it to the coordinator. The coordinator keeps one store per repository, which its linked worktrees (`git worktree add`) share, so a new worktree's first job sends only the commits the coordinator doesn't have yet, not the repository's whole history.
+1. **Submit.** `takt run` snapshots the working tree as a git commit, uncommitted changes included, and pushes it to the coordinator. The coordinator keeps one store per repository, which its linked worktrees (`git worktree add`) share, so a new worktree's first job sends only the commits the coordinator doesn't have yet, not the repository's whole history. Under [`exclude`](/takt-yml/#files-that-stay-on-your-machine) in `takt.yml` the commit has no history, and each list has a store of its own.
 2. **Size.** The scheduler forecasts the job's size from its history, and from what it asked ([learned sizing](#learned-sizing)).
 3. **Place.** The job is filtered, scored and bound to a machine, or stays queued with a reason.
 4. **Run.** The worker fetches the commit (only what its copy of the repository lacks), starts the job in the selected container, VM or native checkout, and streams the log.
@@ -204,7 +204,7 @@ After a restart or a dropped link, a `--here` job starts again only when its mac
 ## Not wasting work
 
 - **Fail-fast groups.** When a job in a `--group` fails, the group's other jobs are cancelled on every machine, except one whose command has already ended.
-- **In-flight deduplication.** An identical job already queued or running is joined instead of run twice: the same snapshot (uncommitted and untracked files included), command, subdirectory, features, environment, artifact patterns and `--with` snapshots. The joined job names the run it joined, gets its result, and gets its artifacts in its own checkout. If that run is cancelled, it runs on its own. `--no-cache` opts out.
+- **In-flight deduplication.** An identical job already queued or running is joined instead of run twice: the same snapshot (uncommitted and untracked files included), command, subdirectory, features, environment, artifact patterns and `--with` snapshots. Files under `exclude` don't count, as the job doesn't get them. The joined job names the run it joined, gets its result, and gets its artifacts in its own checkout. If that run is cancelled, it runs on its own. `--no-cache` opts out.
 
 `takt status` reports wasted machine-hours by cause, and submit-to-result latency at p50 and p90.
 

@@ -19,7 +19,7 @@ You can then connect other computers, a Mac mini, a home server, a Windows lapto
 
 Yes. Suppose your agent edits a file on Linux and starts an Xcode build on a Mac. It can keep editing while the Mac builds the version it received. You don't need to push a branch or clone the project on the Mac first.
 
-1. **At submission**, Takt uses a temporary Git index to snapshot the working tree. That includes uncommitted edits and new files that Git doesn't ignore. Your branch and staging area stay untouched.
+1. **At submission**, Takt uses a temporary Git index to snapshot the working tree. That includes uncommitted edits and new files that Git doesn't ignore, but not the files [`exclude`](/takt-yml/#files-that-stay-on-your-machine) in `takt.yml` names. Your branch and staging area stay untouched.
 2. **On the worker**, Git fetches only the objects the worker lacks. Each shipped job gets its own checkout. If your app depends on an unpublished change in a neighboring repository, add `--with ../lib` to ship that checkout alongside it.
 3. **When the job finishes**, you get the exit code and any requested [artifacts]({{ '/cli/' | relative_url }}#takt-artifacts). For example, `--artifact 'out/*.zip'` brings back the archives. Other edits the build made to source files stay in the job's checkout.
 

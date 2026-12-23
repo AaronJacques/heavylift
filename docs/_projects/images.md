@@ -30,6 +30,8 @@ One machine builds the image and pushes it to the coordinator. The others pull i
 
 When a lockfile or the Dockerfile changes, the machine that builds the new image takes the steps that didn't change from the last image of that Dockerfile and target in the coordinator's registry, so it runs only the steps from the first change on, even when its own build cache is empty. Docker reads the step cache from the image itself (`--cache-to type=inline`), so only the final stage's steps are reused in a multi-stage build. Build secrets aren't in the image or its cache.
 
+Files under [`exclude`](/takt-yml/#files-that-stay-on-your-machine) in `takt.yml` aren't there when the image is built. `COPY . .` leaves them out, and `COPY prod.json /` fails, which `takt run` says as it sends the job: make a stand-in in the Dockerfile, or mount the content as a [build secret](#secrets-in-the-build). An image built before the list, or under another one, isn't used again. A Dockerfile, compose file or devcontainer that is itself excluded stops the job.
+
 Package and build caches (cargo, Gradle, npm, Go and others) persist per project on each machine. A Rust project's jobs that run at once each get a cargo target dir of their own, so they neither wait for cargo's lock nor overwrite each other's crates.
 
 ## Secrets in the build
