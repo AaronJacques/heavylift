@@ -376,6 +376,12 @@ function drawer(cards, width, t) {
   return body;
 }
 
+// What a machine is, on hover.
+function machineTitle(name, host, open) {
+  return [name, host?.os, host?.coordinator && "Coordinator", host?.overflow && "Overflow worker", host?.fallback && "Fallback worker",
+    open ? "Hide details" : "Show details"].filter(Boolean).join(" · ");
+}
+
 // Older hosts send the update reason and command in a single readiness line.
 function machineNotes(host, open) {
   const notes = [];
@@ -402,7 +408,7 @@ function lane(panel, machine, jobs, width, t) {
   const header = h_flex().items_center().gap(6).h(28)
     .on_hover((over,cx) => { panel.hovered = over ? machine.title : null; cx.notify(); });
   const title = h_flex().flex_1().min_w(0).items_center().gap(6).id("stats-"+machine.title).cursor_pointer()
-    .tooltip([machine.title, h?.os, h?.coordinator && "Coordinator", h?.overflow && "Overflow worker", open ? "Hide details" : "Show details"].filter(Boolean).join(" · "))
+    .tooltip(machineTitle(machine.title, h, open))
     .on_click((_,cx) => {
       if (open) panel.drawers.delete(machine.title);
       else panel.drawers.add(machine.title);

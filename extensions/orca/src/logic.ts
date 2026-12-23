@@ -259,6 +259,12 @@ export function allowedTab(argv: unknown): argv is string[] {
   )
 }
 
+// What a machine is, on hover.
+export function machineTitle(name: string, host: any, open: boolean): string {
+  return [name, host?.os, host?.coordinator && 'Coordinator', host?.overflow && 'Overflow worker', host?.fallback && 'Fallback worker',
+    open ? 'Hide details' : 'Show details'].filter(Boolean).join(' · ')
+}
+
 // Older hosts send the update reason and command in a single readiness line.
 export function machineNotes(host: any, open: boolean) {
   const notes = []

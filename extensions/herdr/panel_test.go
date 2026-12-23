@@ -421,6 +421,16 @@ func TestStorageCardIncludesMeasuredZero(t *testing.T) {
 	t.Fatal("missing storage card")
 }
 
+func TestMachinePanelNamesAFallbackMachine(t *testing.T) {
+	p := machinePanelFor(model.MachineStatus{Machine: model.Machine{Name: "laptop", Fallback: true}})
+	if raw, err := json.Marshal(p); err != nil || !strings.Contains(string(raw), `"fallback":true`) {
+		t.Fatalf("%v: %s", err, raw)
+	}
+	if raw, _ := json.Marshal(machinePanelFor(model.MachineStatus{})); strings.Contains(string(raw), "fallback") {
+		t.Fatalf("any other machine says it too: %s", raw)
+	}
+}
+
 func TestMachinePanelDrainingAndCommandWake(t *testing.T) {
 	m := model.MachineStatus{Machine: model.Machine{CommandPower: true}}
 	if p := machinePanelFor(m); !p.CanWake || !p.Overflow {

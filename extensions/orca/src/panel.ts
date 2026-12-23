@@ -4,7 +4,7 @@
 // with Orca's surfaces, text and borders. Change both together.
 import {
   accountName, profileName, allocationCaption, clock, filterLog, jobColumns, jobFields, jobInfo, liveState, logSummary,
-  machineName, machineNotes, memory, pairCode, priorityColor, providerIcon, providers, queueLabel, reasonWidth, shares, sparkSize, statSpace,
+  machineName, machineNotes, machineTitle, memory, pairCode, priorityColor, providerIcon, providers, queueLabel, reasonWidth, shares, sparkSize, statSpace,
   summaryStats, thousands, tints, views
 } from './logic.ts'
 
@@ -565,7 +565,7 @@ function lane(machine: any, jobs: any[], width: number) {
   const header = h('div', { class: 'row gap6 head' })
   const title = h('div', {
     class: 'row grow shrink gap6 click', 'data-id': 'stats-' + machine.title,
-    title: [machine.title, host?.os, host?.coordinator && 'Coordinator', host?.overflow && 'Overflow worker', open ? 'Hide details' : 'Show details'].filter(Boolean).join(' · '),
+    title: machineTitle(machine.title, host, open),
     onclick: () => {
       if (open) p.drawers.delete(machine.title)
       else p.drawers.add(machine.title)

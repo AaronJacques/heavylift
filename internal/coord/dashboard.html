@@ -2212,7 +2212,7 @@ function gpuCapTags(g) {
 // belongs to GPU 0, so never draw it against a different GPU's load.
 function fleetFigures(m) {
   const {st, off, asleep, paused, offLabel} = machineState(m);
-  const title = [machineLabel(m), osLabel(m), m.command_power ? 'Overflow worker' : ''];
+  const title = [machineLabel(m), osLabel(m), m.command_power ? 'Overflow worker' : '', m.fallback ? 'Fallback worker' : ''];
   if (offLabel) title.push(offLabel);
   if (asleep) title.push('asleep since ' + fmtHHMM(m.asleep_since) + (m.lid_closed ? ' (lid closed)' : m.wake_failures >= 3 ? " · won't wake" : ''));
   const status = off ? 'Off' : asleep || st === 'asleep' ? 'Asleep' : paused ? 'jobs off' : st !== 'ready' ? st : '';

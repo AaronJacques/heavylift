@@ -40,6 +40,7 @@ type machinePanel struct {
 	Coordinator bool               `json:"coordinator"`
 	Paused      bool               `json:"paused"`
 	Overflow    bool               `json:"overflow,omitempty"`
+	Fallback    bool               `json:"fallback,omitempty"`
 	Interactive bool               `json:"interactive"`
 	AutoSleep   bool               `json:"auto_sleep"`
 	Submit      bool               `json:"submit"`
@@ -58,7 +59,7 @@ type machinePanel struct {
 func machinePanelFor(m model.MachineStatus) *machinePanel {
 	off := !m.Online && !m.ShutDownAt.IsZero() && m.Power != nil && m.Power.Wakeable && m.Power.MAC != ""
 	p := &machinePanel{
-		Upgrade: clean(m.Upgrade), Online: m.Online, Coordinator: m.Coordinator, Paused: m.Paused() || m.Draining(), Overflow: m.CommandPower,
+		Upgrade: clean(m.Upgrade), Online: m.Online, Coordinator: m.Coordinator, Paused: m.Paused() || m.Draining(), Overflow: m.CommandPower, Fallback: m.Fallback,
 		Interactive: m.InteractiveOn, AutoSleep: m.AutoSleep, Submit: !m.SubmitOff,
 		SleepBlock: clean(m.SleepWhyNot), CanWake: !m.Coordinator && !m.Online &&
 			(m.CommandPower || m.MachineState() == model.StateAsleep || off) && !m.LidClosed && !m.WontWake(),

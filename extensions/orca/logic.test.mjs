@@ -8,7 +8,7 @@ import { createContext, SourceTextModule, SyntheticModule } from "node:vm";
 import * as orca from "./src/logic.ts";
 import { takt } from "./src/worker.ts";
 
-const names = ["machineNotes", "priorityColor", "shares", "logSummary", "summaryStats", "statSpace", "jobColumns", "queueLabel", "jobInfo", "jobFields", "memory", "reasonWidth", "thousands"];
+const names = ["machineTitle", "machineNotes", "priorityColor", "shares", "logSummary", "summaryStats", "statSpace", "jobColumns", "queueLabel", "jobInfo", "jobFields", "memory", "reasonWidth", "thousands"];
 const source = await readFile(new URL("../herdr/desktop/mods/takt/main.js", import.meta.url), "utf8");
 const context = createContext();
 const mod = new SourceTextModule(source + "\nexport { " + names.join(", ") + ", liveState };", { context });
@@ -155,4 +155,14 @@ test("updates stay under the machine and blocking fixes appear only once", () =>
     same(panel.machineNotes({...host, upgrade: "Upgrading… 42%"}, true), ["Other"]);
     same(panel.machineNotes({readiness:[update]}, false), ["Couldn’t update to 0.4.0"]);
   }
+});
+
+test("a machine's tooltip names its role in the fleet", () => {
+  const roles = [[{}, ""], [{coordinator: true}, "Coordinator · "], [{overflow: true}, "Overflow worker · "], [{fallback: true}, "Fallback worker · "]];
+  for (const [role, want] of roles) {
+    for (const [open, action] of [[false, "Show details"], [true, "Hide details"]]) {
+      for (const panel of [herdr, orca]) assert.equal(panel.machineTitle("laptop", {os: "macOS", ...role}, open), `laptop · macOS · ${want}${action}`);
+    }
+  }
+  same(orca.machineTitle("laptop", null, false), herdr.machineTitle("laptop", null, false));
 });
