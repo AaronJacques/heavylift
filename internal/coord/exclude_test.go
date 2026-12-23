@@ -2,7 +2,9 @@ package coord
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -41,7 +43,7 @@ func write(t *testing.T, dir string, files map[string]string) {
 
 // holding says where below dir each needle is: every file as it is, and
 // every object of every git repository there, reachable or not, packed or
-// not, borrowed ones included.
+// not, borrowed ones included. A file it can't look into counts as found.
 func holding(t *testing.T, dir string, needles []string) (found map[string]string, objects int) {
 	t.Helper()
 	found = map[string]string{}
@@ -72,7 +74,11 @@ func holding(t *testing.T, dir string, needles []string) (found map[string]strin
 			if err != nil {
 				return err
 			}
+			b, closed := unpacked(p, b)
 			look(p, b)
+			if closed {
+				found["a pack or bundle left over"] = p
+			}
 		}
 		return nil
 	})
@@ -80,6 +86,55 @@ func holding(t *testing.T, dir string, needles []string) (found map[string]strin
 		t.Fatal(err)
 	}
 	return found, objects
+}
+
+// unpacked is b, the file p, as the search can read it: what is in a gzipped
+// tar too. closed says it can't be, a pack or a bundle: git reads the objects
+// of the packs it knows, and any other is left over from a transfer.
+func unpacked(p string, b []byte) (text []byte, closed bool) {
+	if bytes.HasPrefix(b, []byte{0x1f, 0x8b}) {
+		gz, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return b, true
+		}
+		all, err := io.ReadAll(gz)
+		return append(all, b...), err != nil
+	}
+	known, _ := filepath.Match("pack-*.pack", filepath.Base(p))
+	known = known && filepath.Base(filepath.Dir(p)) == "pack"
+	return b, bytes.HasPrefix(b, []byte("PACK")) && !known || bytes.HasPrefix(b, []byte("# v2 git bundle")) || bytes.HasPrefix(b, []byte("# v3 git bundle"))
+}
+
+func TestTheSearchLooksIntoWhatIsLeftOver(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"prod.json": "MARK\n"})
+	gitIn(t, repo, "gc", "-q")
+	packs, _ := filepath.Glob(filepath.Join(repo, ".git", "objects", "pack", "*.pack"))
+	if len(packs) != 1 {
+		t.Fatal(packs)
+	}
+	pack, err := os.ReadFile(packs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(t.TempDir(), "b")
+	gitIn(t, repo, "bundle", "create", "-q", bundle, "HEAD")
+	bundled, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"artifacts/j.tar.gz":                         string(artifactsTar(t, map[string]string{"a/prod.json": "MARK\n"})),
+		"repos/upload-1.bundle":                      string(bundled),
+		"repos/w.git/objects/pack/tmp_pack_x1":       string(pack),
+		"repos/w.git/objects/pack/tmp_x/pack-1.pack": string(pack),
+	} {
+		dir := t.TempDir()
+		gitIn(t, dir, "init", "-q", "--bare", "repos/w.git")
+		write(t, dir, map[string]string{name: body})
+		if found, _ := holding(t, dir, []string{"MARK"}); len(found) == 0 {
+			t.Errorf("nothing found in %s", name)
+		}
+	}
 }
 
 // The promise of exclude: once a job is shipped, neither the coordinator

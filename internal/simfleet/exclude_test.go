@@ -4,7 +4,9 @@ package simfleet
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -15,7 +17,8 @@ import (
 )
 
 // holds says where below dir mark is: in a file as it is, or in any object
-// of a git repository there, packed and unreachable ones included.
+// of a git repository there, packed and unreachable ones included. A file it
+// can't look into counts too.
 func holds(t testing.TB, dir, mark string) (where []string) {
 	t.Helper()
 	must(t, filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -26,6 +29,7 @@ func holds(t testing.TB, dir, mark string) (where []string) {
 			return err
 		}
 		var b []byte
+		closed := false
 		if d.IsDir() {
 			if st, err := os.Stat(filepath.Join(p, "objects")); err != nil || !st.IsDir() {
 				return nil
@@ -38,13 +42,45 @@ func holds(t testing.TB, dir, mark string) (where []string) {
 			if b, err = os.ReadFile(p); err != nil && !os.IsNotExist(err) {
 				return err
 			}
+			b, closed = unpacked(p, b)
 		}
-		if bytes.Contains(b, []byte(mark)) {
+		if closed || bytes.Contains(b, []byte(mark)) {
 			where = append(where, p)
 		}
 		return nil
 	}))
 	return where
+}
+
+// unpacked is b, the file p, as the search can read it: what is in a gzipped
+// tar too. closed says it can't be, a pack or a bundle: git reads the objects
+// of the packs it knows, and any other is left over from a transfer.
+func unpacked(p string, b []byte) (text []byte, closed bool) {
+	if bytes.HasPrefix(b, []byte{0x1f, 0x8b}) {
+		gz, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return b, true
+		}
+		all, err := io.ReadAll(gz)
+		return append(all, b...), err != nil
+	}
+	known, _ := filepath.Match("pack-*.pack", filepath.Base(p))
+	known = known && filepath.Base(filepath.Dir(p)) == "pack"
+	return b, bytes.HasPrefix(b, []byte("PACK")) && !known || bytes.HasPrefix(b, []byte("# v2 git bundle")) || bytes.HasPrefix(b, []byte("# v3 git bundle"))
+}
+
+func TestTheSearchLooksIntoWhatIsLeftOver(t *testing.T) {
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	_, _ = w.Write([]byte("MARK\n"))
+	must(t, w.Close())
+	for name, body := range map[string]string{"j.tar.gz": gz.String(), "upload-1.bundle": "# v2 git bundle\n", "tmp_pack_x1": "PACK...."} {
+		dir := t.TempDir()
+		must(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
+		if len(holds(t, dir, "MARK")) == 0 {
+			t.Errorf("nothing found in %s", name)
+		}
+	}
 }
 
 // What takt.yml's exclude names stays on the laptop however a job is sent:
