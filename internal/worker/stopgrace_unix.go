@@ -24,6 +24,10 @@ func termThenKillAfter(pid int, grace time.Duration) error {
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
+		if pid < 0 {
+			killGroup(-pid)
+			return
+		}
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}()
 	return err

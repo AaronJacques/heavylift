@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Stopping a job must take everything it started with it, including
@@ -22,8 +24,10 @@ import (
 //     whole list when one unit is not loaded, which left every cancelled job
 //     running), then any cgroup still holding processes is killed with
 //     cgroup.kill.
-//   - Elsewhere (macOS, where jobs run in VMs): the runner's process group
-//     and the current descendants of the runner.
+//   - Elsewhere (macOS): the runner, its descendants, their process groups,
+//     and whatever is or comes to be in the runner's session until nothing
+//     is left. Only a daemon that left that session, and whose parent had
+//     ended before the stop, isn't found: macOS doesn't say where it is from.
 
 // Stop terminates every attempt of a job and everything it started.
 func Stop(jobID string) error {
@@ -99,43 +103,119 @@ func cgroupHasProcs(dir string) bool {
 // stopRuntimeDirProcesses signals the runner and every process of its job
 // tree: SIGTERM first, SIGKILL for whatever is left StopGrace later.
 func stopRuntimeDirProcesses(dir string) {
-	targets := runtimeDirTargets(dir)
-	if len(targets.pids) == 0 && len(targets.groups) == 0 {
-		return
+	procs := listProcs()
+	if runner := liveRunnerPID(dir, procs); runner > 0 {
+		treeTargets(procs, runner).stop(stopGrace)
 	}
-	signalAll := func(sig syscall.Signal) {
-		var refused []int
-		for _, g := range targets.groups {
-			if errors.Is(syscall.Kill(-g, sig), syscall.EPERM) {
-				refused = append(refused, -g)
+}
+
+// stopGrace is StopGrace; tests shorten it.
+var stopGrace = StopGrace
+
+// stopTargets are the processes of a job being stopped. The job goes on
+// starting some while it is, and those whose parent goes can't be told by
+// their parent after: more adds them.
+type stopTargets struct {
+	pids    []int
+	groups  []int
+	known   map[int]procInfo // pids, as they were when found
+	grouped map[int]bool     // groups
+	session int              // the runner's, 0 when root is no session's leader
+}
+
+// treeTargets are root, its descendants and the process groups they lead.
+func treeTargets(procs map[int]procInfo, root int) *stopTargets {
+	t := &stopTargets{known: map[int]procInfo{}, grouped: map[int]bool{}}
+	if sid, err := unix.Getsid(root); err == nil && sid == root {
+		t.session = sid
+	}
+	if p, ok := procs[root]; ok {
+		t.add(p)
+		t.more(procs)
+	}
+	return t
+}
+
+func (t *stopTargets) add(p procInfo) {
+	t.known[p.pid] = p
+	t.pids = append(t.pids, p.pid)
+	if p.pgid == p.pid && p.pgid != syscall.Getpgrp() {
+		t.grouped[p.pgid] = true
+		t.groups = append(t.groups, p.pgid)
+	}
+}
+
+// more adds the processes of procs that belong to the job and weren't known,
+// and says whether there were any.
+func (t *stopTargets) more(procs map[int]procInfo) bool {
+	was := len(t.pids)
+	for n := -1; n != len(t.pids); {
+		n = len(t.pids)
+		for _, p := range procs {
+			if _, ok := t.known[p.pid]; ok || p.pid <= 1 || p.pid == os.Getpid() {
+				continue
+			}
+			parent, ok := t.known[p.ppid]
+			ok = ok && parent.start == procs[p.ppid].start // not another's with its number
+			if !ok && !t.grouped[p.pgid] && t.session > 0 {
+				sid, err := unix.Getsid(p.pid)
+				ok = err == nil && sid == t.session
+			}
+			if ok || t.grouped[p.pgid] {
+				t.add(p)
 			}
 		}
-		for _, p := range targets.pids {
-			if errors.Is(syscall.Kill(p, sig), syscall.EPERM) {
-				refused = append(refused, p)
-			}
-		}
-		// A --here job of a system install runs as a person (here_unix.go):
-		// the worker signals it as them.
-		signalAsOwners(refused, sig)
 	}
-	signalAll(syscall.SIGTERM)
-	deadline := time.Now().Add(StopGrace)
-	for time.Now().Before(deadline) {
-		if !targets.anyAlive() {
+	return len(t.pids) > was
+}
+
+// signal sends sig to every target. A process in one of the groups gets
+// TERM once, with its group: a second one makes some programs quit at once,
+// their cleanup undone.
+func (t *stopTargets) signal(sig syscall.Signal) {
+	var refused []int
+	send := func(target int) {
+		if errors.Is(syscall.Kill(target, sig), syscall.EPERM) {
+			refused = append(refused, target)
+		}
+	}
+	for _, g := range t.groups {
+		send(-g)
+	}
+	for _, p := range t.pids {
+		if sig != syscall.SIGTERM || !t.grouped[t.known[p].pgid] {
+			send(p)
+		}
+	}
+	// A --here job of a system install runs as a person (here_unix.go):
+	// the worker signals it as them.
+	signalAsOwners(refused, sig)
+}
+
+// stop sends the job TERM, and KILL for what is left grace later. It
+// returns once nothing of it is left.
+func (t *stopTargets) stop(grace time.Duration) {
+	t.signal(syscall.SIGTERM)
+	for deadline := time.Now().Add(grace); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if t.anyAlive() {
+			continue
+		}
+		if !t.more(listProcs()) {
 			return
 		}
-		time.Sleep(100 * time.Millisecond)
+		t.signal(syscall.SIGTERM) // forked as its parent went, before it had one
 	}
-	signalAll(syscall.SIGKILL)
+	t.more(listProcs())
+	// One KILL of a group misses a child being forked at that moment.
+	for end := time.Now().Add(killGroupWait); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		t.signal(syscall.SIGKILL)
+		if !t.anyAlive() && !t.more(listProcs()) {
+			return
+		}
+	}
 }
 
-type stopTargets struct {
-	pids   []int
-	groups []int
-}
-
-func (t stopTargets) anyAlive() bool {
+func (t *stopTargets) anyAlive() bool {
 	alive := func(err error) bool { return err == nil || errors.Is(err, syscall.EPERM) }
 	for _, p := range t.pids {
 		if alive(syscall.Kill(p, 0)) {
@@ -148,39 +228,6 @@ func (t stopTargets) anyAlive() bool {
 		}
 	}
 	return false
-}
-
-func runtimeDirTargets(dir string) stopTargets {
-	var t stopTargets
-	self := os.Getpid()
-	seen := map[int]bool{self: true, 1: true, 0: true}
-	addPID := func(p int) {
-		if p > 1 && !seen[p] {
-			seen[p] = true
-			t.pids = append(t.pids, p)
-		}
-	}
-	seenGroup := map[int]bool{}
-	addGroup := func(g int) {
-		if g > 1 && !seenGroup[g] && g != syscall.Getpgrp() {
-			seenGroup[g] = true
-			t.groups = append(t.groups, g)
-		}
-	}
-	procs := listProcs()
-	if runner := liveRunnerPID(dir, procs); runner > 0 {
-		addPID(runner)
-		if pg, err := syscall.Getpgid(runner); err == nil && pg == runner {
-			addGroup(runner)
-		}
-		for _, p := range descendants(procs, runner) {
-			addPID(p.pid)
-			if p.pgid == p.pid {
-				addGroup(p.pgid)
-			}
-		}
-	}
-	return t
 }
 
 type procInfo struct {

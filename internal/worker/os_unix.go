@@ -356,6 +356,7 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		req.session, jobEnv = splitSession(req.Env)
 	}
 	var cmd *exec.Cmd
+	var stopped chan struct{} // closed once a stopped job is all gone, where no scope sees to it
 	if scoped {
 		prepareJobSlices(req.Interactive)
 		cmd = exec.CommandContext(ctx, "systemd-run", scopeArgs(req, unit)...)
@@ -366,7 +367,15 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		}
 		argv := append(plainPriorityArgv(req.Interactive), req.processArgs()...)
 		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
-		cmd.Cancel = func() error { return termThenKill(-cmd.Process.Pid) } // the whole group
+		cmd.Cancel = func() error {
+			job := treeTargets(listProcs(), cmd.Process.Pid)
+			if len(job.pids) == 0 { // it just ended, or ps failed
+				return termThenKill(-cmd.Process.Pid)
+			}
+			stopped = make(chan struct{})
+			go func() { defer close(stopped); job.stop(stopGrace) }()
+			return nil
+		}
 	}
 
 	if req.WorkDir != "" && req.runAs == "" { // a person's folder: their shell enters it (here_unix.go)
@@ -529,6 +538,9 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		}
 	}()
 	err = cmd.Wait()
+	if stopped != nil {
+		<-stopped // the runner ends after this, and nobody would kill the rest
+	}
 	close(doneWatch)
 	watchWG.Wait()
 	kills := ooms.stop(readOOMKills(cg))
