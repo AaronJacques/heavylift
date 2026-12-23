@@ -167,6 +167,20 @@ func TestFallbackNeverTakesGPUJobs(t *testing.T) {
 	}
 }
 
+// A PC that hasn't found out yet whether containers reach its GPU is the one
+// a cuda job waits for. One whose check failed for good never runs it.
+func TestAnOpenGPUCheckCountsAsAble(t *testing.T) {
+	now := time.Now()
+	winPC, laptop := fallbackFleet()
+	j := containerJob("cuda", 2, 2048, "cuda")
+	for note, able := range map[string]int{"checking": 1, model.ContainerGPUFailed + "no driver": 0} {
+		winPC.Readiness = []model.ReadyItem{{What: model.ContainerGPUWhat, Detail: note}}
+		if ok, why := FallbackFor([]model.Machine{laptop, winPC}, nil, j, j.Needs, now); ok || len(why.Able) != able {
+			t.Errorf("%s: allowed %v, %d able", note, ok, len(why.Able))
+		}
+	}
+}
+
 // A person's own choice stands: a job sent there by name, or from there
 // with --here, runs whatever the others do.
 func TestAJobSentToTheFallbackMachineRunsThere(t *testing.T) {

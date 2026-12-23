@@ -137,9 +137,10 @@ func givesMore(a, b model.Machine, j model.Job) bool {
 
 // couldRun says whether m runs j once it is awake and idle, whatever keeps
 // it from any job now: asleep, away, stopped, draining, or a failure of j's
-// there a moment ago.
+// there a moment ago. One that hasn't found out yet whether containers reach
+// its GPU counts as able: the job waits for the answer.
 func couldRun(m model.Machine, j model.Job, n model.Needs, now time.Time) bool {
-	m = awakeAs(m)
+	m = OnceGPUChecked(awakeAs(m), now)
 	m.PausedSince, m.DrainingSince, m.ShutDownAt = time.Time{}, time.Time{}, time.Time{}
 	m.LidClosed, m.WakeFailures = false, 0
 	j.TriedMachines = nil
