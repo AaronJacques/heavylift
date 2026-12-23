@@ -3,6 +3,7 @@ package coord
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -190,7 +191,8 @@ func TestAFailedCommandStopsItsGroupBeforeItsArtifactsAreHere(t *testing.T) {
 	j, _, _ = c.store.GetJob(j.ID)
 	j.GroupID = "pr-88"
 	sibling := shippedJob()
-	sibling.ID, sibling.GroupID, sibling.State, sibling.CreatedAt = "20261201-190412-d0c5fd09", "pr-88", model.StateQueued, time.Now()
+	sibling.ID, sibling.GroupID, sibling.State, sibling.CreatedAt = "20261201-190412-d0c5fd09", "pr-88", model.StateQueued, j.CreatedAt
+	sibling.LogPath = filepath.Join(c.logsDir, sibling.ID+".log") // it may start before the group stops
 	for _, j := range []model.Job{j, sibling} {
 		if err := c.store.SaveJob(j); err != nil {
 			t.Fatal(err)
@@ -204,4 +206,53 @@ func TestAFailedCommandStopsItsGroupBeforeItsArtifactsAreHere(t *testing.T) {
 	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateRunning {
 		t.Fatalf("the failed job is %s before its artifacts were given up", got.State)
 	}
+}
+
+// A fix submitted under the same group while the failed job's artifacts
+// come back runs: neither a coordinator that restarts meanwhile nor the
+// failed job's own end cancels it.
+func TestAJobSubmittedAfterItsGroupFailedRuns(t *testing.T) {
+	f := newFakeWorker()
+	release := make(chan struct{})
+	collect := func(ctx context.Context, n int) ([]byte, error) {
+		if n == 1 {
+			return hang(ctx)
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return artifactsTar(t, map[string]string{"out.txt": "x"}), ctx.Err()
+	}
+	stateDir, c, drop, failed := passedRun(t, f, time.Hour, collect, worker.ExecResult{ExitCode: 3})
+	waitFor(t, "the first collection", 20*time.Second, func() bool { return f.collected() == 1 })
+	c.mu.Lock()
+	failed, _, _ = c.store.GetJob(failed.ID)
+	failed.GroupID = "pr-88"
+	err := c.store.SaveJob(failed)
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := shippedJob()
+	asked.GroupID = "pr-88"
+	fix, err := c.Submit(asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedTimes(t, f, 1)
+	c.Close()
+	drop()
+	c, _ = fakeFleet(t, stateDir, "win-pc", f)
+	waitFor(t, "the second collection", 20*time.Second, func() bool { return f.collected() == 2 })
+	if got, _, _ := c.store.GetJob(fix.ID); got.State != model.StateRunning {
+		t.Fatalf("after the restart the fix is %s: %s", got.State, got.Reason)
+	}
+	close(release)
+	jobIn(t, c, failed.ID, model.StateFailed, 20*time.Second)
+	if got, _, _ := c.store.GetJob(fix.ID); got.State != model.StateRunning {
+		t.Fatalf("the fix is %s: %s", got.State, got.Reason)
+	}
+	f.end(fix.ID+"#0", worker.ExecResult{})
+	jobIn(t, c, fix.ID, model.StateDone, 20*time.Second)
 }
