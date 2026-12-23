@@ -2,9 +2,9 @@ package paths
 
 import "golang.org/x/sys/windows"
 
-// DiskSpace is the free and total bytes of the disk dir is on; ok is false
+// realDiskSpace is the free and total bytes of the disk dir is on; ok is false
 // when dir can't be read.
-func DiskSpace(dir string) (free, size uint64, ok bool) {
+func realDiskSpace(dir string) (free, size uint64, ok bool) {
 	p, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return 0, 0, false

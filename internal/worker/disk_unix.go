@@ -69,6 +69,10 @@ func checkoutRunnerAlive(dir, id string, attempt int) bool {
 	return isDetachedRunnerAlive(dir, id, attempt)
 }
 
+// diskSpace is paths.DiskSpace; tests replace it, so what they check doesn't
+// depend on how full the disk of the machine running them is.
+var diskSpace = paths.DiskSpace
+
 // statDisk is the free and total bytes of the disk path is on, and that
 // disk's device number.
 func statDisk(path string) (free, size uint64, dev string, ok bool) {
@@ -76,7 +80,7 @@ func statDisk(path string) (free, size uint64, dev string, ok bool) {
 	if syscall.Stat(path, &s) != nil {
 		return 0, 0, "", false
 	}
-	free, size, ok = paths.DiskSpace(path)
+	free, size, ok = diskSpace(path)
 	return free, size, strconv.FormatUint(uint64(s.Dev), 10), ok
 }
 

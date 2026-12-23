@@ -98,6 +98,10 @@ func TestFleet(t *testing.T) {
 		if !strings.Contains(r.out.String(), "in Linux VM on win-pc") {
 			t.Fatalf("it ran elsewhere:\n%s", &r.out)
 		}
+		// Its runner looks at the PC's disk, however full this computer's is.
+		if got := refused(t, f.nodes["win-pc"].dir); strings.Contains(got, "--source oci") {
+			t.Fatalf("a job tidied a PC with 60%% of its disk free:\n%s", got)
+		}
 	})
 	t.Run("ProbeValuesReachStatus", func(t *testing.T) {
 		must(t, f.Set("win-pc", func(m *Machine) {

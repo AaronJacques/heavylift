@@ -10,7 +10,9 @@ import (
 )
 
 // built are the programs every fleet of a test binary runs.
-var built struct {
+var built = &builds{}
+
+type builds struct {
 	sync.Once
 	dir, takt, sim string
 	err            error

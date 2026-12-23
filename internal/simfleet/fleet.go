@@ -22,7 +22,6 @@ import (
 
 	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
-	"takt.now/takt/internal/paths"
 )
 
 // Config is where a fleet lives and what it runs.
@@ -102,6 +101,9 @@ func Run(ctx context.Context, cfg Config, machines ...Machine) (f *Fleet, err er
 	if err = f.furnish(f.coord.dir); err != nil {
 		return f, err
 	}
+	if err = writeDisk(f.coord.dir, disk(300, 500)); err != nil {
+		return f, err
+	}
 	if err = f.startCoordinator(ctx); err != nil {
 		return f, err
 	}
@@ -116,9 +118,12 @@ func Run(ctx context.Context, cfg Config, machines ...Machine) (f *Fleet, err er
 // ErrUntried is Run's answer where no fleet has run yet.
 var ErrUntried = errors.New("a simulated fleet has only been run on macOS so far; TAKT_SIMFLEET=on tries it here")
 
+// hostOS is this computer's; tests replace it.
+var hostOS = runtime.GOOS
+
 // untried is ErrUntried where that holds, unless someone asked to try.
 func untried() error {
-	if runtime.GOOS != "darwin" && os.Getenv("TAKT_SIMFLEET") != "on" {
+	if hostOS != "darwin" && os.Getenv("TAKT_SIMFLEET") != "on" {
 		return ErrUntried
 	}
 	return nil
@@ -139,10 +144,6 @@ func prepareDir(dir string) (string, *os.File, error) {
 	}
 	if sock := filepath.Join(dir, "c", "state", "coord.sock"); len(sock) > maxSocketPath {
 		return "", nil, fmt.Errorf("%s is too long a path for the coordinator's socket: use a folder at most %d bytes long", dir, maxSocketPath-len("/c/state/coord.sock"))
-	}
-	// The runner looks at the real disk, whatever the simulated one says.
-	if free, size, ok := paths.DiskSpace(dir); ok && free*100 < size*paths.MinFreePercent {
-		return "", nil, fmt.Errorf("the disk of %s has less than %d%% free: Takt starts no job on it, simulated or not", dir, paths.MinFreePercent)
 	}
 	if err := removeFleet(dir); err != nil {
 		return "", nil, err
@@ -321,6 +322,7 @@ func environ(dir string) []string {
 		"TMPDIR=" + filepath.Join(dir, "tmp"),
 		"TAKT_SYSTEM_MARKER=none", // never this computer's own Takt
 		"TAKT_WINDOWS_VMS=off",
+		"TAKT_SIM_DISK=" + filepath.Join(dir, diskFile),
 		"DOCKER_HOST=unix:///nonexistent/docker.sock", // nor its Docker, which a runner tidies
 		"TART_HOME=" + filepath.Join(home, ".tart"),   // nor its VMs: Tart goes by the user, not by HOME
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",

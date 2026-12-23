@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"takt.now/takt/internal/link"
+	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/secrets"
 	"takt.now/takt/internal/worker"
 )
@@ -36,7 +37,21 @@ func writeMachine(dir string, m Machine) error {
 	if err != nil {
 		return err
 	}
+	if err := writeDisk(dir, m.Probe.WorkDisk); err != nil {
+		return err
+	}
 	return writeFile(filepath.Join(dir, machineFile), raw)
+}
+
+// diskFile is the disk takt sees on a computer (paths.DiskSpace, built with
+// the taktsim tag). Without a disk it can't tell how full that is.
+const diskFile = "disk"
+
+func writeDisk(dir string, d *model.VMDisk) error {
+	if d == nil {
+		d = &model.VMDisk{}
+	}
+	return writeFile(filepath.Join(dir, diskFile), fmt.Appendf(nil, "%d %d\n", d.FreeBytes, d.SizeBytes))
 }
 
 // linkConfig is where the takt of a machine with this home keeps how it
