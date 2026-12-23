@@ -294,7 +294,7 @@ func (c *Coordinator) reattachRunningJobs(machine string) {
 		if !ok {
 			continue
 		}
-		go c.attachAndFinish(j, m, readAttachOffset(j.LogPath), jobCapMem(j))
+		go c.attachAndFinish(j, m, readAttachOffset(j.LogPath), jobCapMem(j), true)
 	}
 }
 
@@ -707,7 +707,7 @@ func (c *Coordinator) CheckAgain(name string) (model.MachineStatus, error) {
 // under its own id returns the job it made the first time (submitid.go).
 func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
-	j.SubmitHash, j.Starting = "", false // the coordinator's own, never the request's
+	j.SubmitHash, j.Starting, j.RunnerLost = "", false, 0 // the coordinator's own, never the request's
 	if j.ID == "" {
 		j.ID = newJobID()
 	} else {
@@ -1280,7 +1280,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 	}
 	j = c.noteStarted(j)
 	_ = logFile.Close()
-	c.attachAndFinish(j, m, 0, capMem)
+	c.attachAndFinish(j, m, 0, capMem, false)
 }
 
 // noteStarted records that j's machine took its start.
@@ -1420,7 +1420,10 @@ func readAttachOffset(logPath string) int64 {
 	return 0
 }
 
-func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64, capMem int) {
+// attachAndFinish follows j's run on m from offset until it ends, and ends
+// the job as it did. unseen says there was a time nobody followed the run
+// (a coordinator restart), in which m may have restarted.
+func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64, capMem int, unseen bool) {
 	defer c.trackRun(j)()
 	var ctx context.Context
 	var cancel context.CancelFunc
@@ -1454,7 +1457,9 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 	defer logFile.Close()
 
 	var res worker.ExecResult
+	var attached time.Time
 	for {
+		attached = time.Now()
 		cw := &countingWriter{w: logFile, base: offset, path: attachOffsetPath(j.LogPath)}
 		res = c.remoteFor(m).AttachJob(ctx, j.ID, j.Attempt(), offset, cw)
 		offset += cw.n
@@ -1464,6 +1469,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		if !strings.HasPrefix(res.InfraError, "link:") || ctx.Err() != nil || c.isStopping() {
 			break
 		}
+		unseen = true
 		fmt.Fprintf(logFile, "\ntakt: the link to %s dropped (its worker may be restarting to update); the job keeps running there, and its output follows once it reconnects\n", c.hostOf(m).Name)
 		if !c.waitLinked(ctx, m.Name, LinkReattachWait) {
 			if ctx.Err() == nil && !c.isStopping() && !j.Here {
@@ -1488,7 +1494,37 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		c.finishJob(j.ID, model.StateFailed, 124, 0, 0, 0, fmt.Sprintf("timeout after %ds", j.TimeoutSec), "timeout", m)
 		return
 	}
+	// A run found gone on attaching went while it was out of sight; one that
+	// ends later ended under a machine that was there.
+	if unseen && time.Since(attached) < 30*time.Second && res.InfraError == worker.RunnerGone && res.OOMKills == 0 && c.requeueRunnerLost(j, m) {
+		return
+	}
 	c.completeJobExecution(ctx, j, m, res, capMem, logFile)
+}
+
+// RunnerLostRequeues caps how often a job goes back to the queue because
+// its machine restarted under it: one that brings its machine down must not
+// do so forever.
+const RunnerLostRequeues = 2
+
+// requeueRunnerLost sends j back to the queue after m lost its run while it
+// was out of sight: m restarted (a system update, a power cut), which is no
+// failure of the job's or of m's. It says false when that isn't so, or not
+// for this job: a --here job is never run again by itself
+// (handleInfraFailure says why).
+func (c *Coordinator) requeueRunnerLost(j model.Job, m model.Machine) bool {
+	m = c.hostOf(m)
+	c.mu.Lock()
+	cur, ok, _ := c.store.GetJob(j.ID)
+	if !ok || cur.State != model.StateRunning || cur.Attempt() != j.Attempt() || cur.Here ||
+		cur.RunnerLost >= RunnerLostRequeues || neverStarted(cur, worker.RunnerGone) {
+		c.mu.Unlock()
+		return false
+	}
+	cur.RunnerLost++
+	err := c.store.SaveJob(cur)
+	c.mu.Unlock()
+	return err == nil && c.requeue(j.ID, m, m.Name+" restarted and lost this job's run; back to the queue", RequeueStopWait)
 }
 
 func (c *Coordinator) stopOnWorker(m model.Machine, jobID string) {

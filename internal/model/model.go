@@ -1074,6 +1074,10 @@ type Job struct {
 	// that may never have run.
 	Starting bool `json:"starting,omitempty"`
 
+	// RunnerLost counts the times it went back to the queue because its
+	// machine restarted under it and lost its run.
+	RunnerLost int `json:"runner_lost,omitempty"`
+
 	// SubmitHash fingerprints the submit that made the job, when its client
 	// named the job itself: the same one sent again is this job, not another.
 	SubmitHash string `json:"submit_hash,omitempty"`

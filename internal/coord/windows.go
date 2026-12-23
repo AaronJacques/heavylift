@@ -315,7 +315,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 	c.tokens.markStarted(name)
 	j = c.noteStarted(j)
 	_ = logFile.Close()
-	c.attachAndFinish(j, vm, 0, capMem)
+	c.attachAndFinish(j, vm, 0, capMem, false)
 	return true
 }
 
@@ -522,7 +522,7 @@ func (c *Coordinator) reattachWindowsVM(j model.Job, capMem int) {
 			c.endWindowsVM(name, j.Machine, j.ID, j.Attempt())
 		}
 	}()
-	c.attachAndFinish(j, vm, readAttachOffset(j.LogPath), capMem)
+	c.attachAndFinish(j, vm, readAttachOffset(j.LogPath), capMem, true)
 }
 
 // lostWindowsVMAttempt ends the attempt of j that ran in a Windows VM when
