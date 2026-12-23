@@ -187,27 +187,76 @@ func standInFleet(t *testing.T, job model.Job) (c *Coordinator, winPC, laptop *f
 	return c, winPC, laptop, func() { cut(); offline("laptop") }, j
 }
 
-// One that said its system was shutting down runs nothing any more: its job
-// goes back to the queue, and the fallback machine may take it.
+// One that said its system was shutting down, or that it was going to sleep,
+// runs nothing any more: its job goes back to the queue, and the fallback
+// machine may take it.
 func TestAMachineThatSaidGoodbyeGivesItsJobBack(t *testing.T) {
 	shortReattachWait(t)
-	c, winPC, laptop, drop, j := heldFleet(t, shippedJob(), "laptop", true)
+	for name, say := range map[string]func(m *model.Machine){
+		"shutting down":  func(m *model.Machine) { m.ShutDownAt = time.Now() },
+		"going to sleep": func(m *model.Machine) { m.AsleepSince = time.Now() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, winPC, laptop, drop, j := heldFleet(t, shippedJob(), "laptop", true)
+			drop()
+			c.mu.Lock()
+			m, _, _ := c.store.GetMachine("win-pc")
+			say(&m)
+			err := c.store.UpsertMachine(m)
+			c.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			startedTimes(t, laptop, 1)
+			laptop.end(j.ID+"#1", worker.ExecResult{})
+			if done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second); done.Machine != "laptop" || done.Retries != 0 || done.Requeues != 1 {
+				t.Fatalf("got %+v", done)
+			}
+			if s := winPC.starts(); len(s) != 1 {
+				t.Fatalf("win-pc started %v", s)
+			}
+		})
+	}
+}
+
+// A --here job runs nowhere else, so it is held even with another regular
+// machine idle, and goes on once its machine is back.
+func TestAHereJobIsHeldWithItsMachine(t *testing.T) {
+	shortReattachWait(t)
+	job := shippedJob()
+	job.Here, job.WorkDir, job.Submitter = true, t.TempDir(), "win-pc"
+	c, winPC, server, drop, j := heldFleet(t, job, "server", false)
 	drop()
-	c.mu.Lock()
-	m, _, _ := c.store.GetMachine("win-pc")
-	m.ShutDownAt = time.Now()
-	err := c.store.UpsertMachine(m)
-	c.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
+	waitFor(t, "status to say the job is held", 20*time.Second, func() bool {
+		st, err := c.Status()
+		return err == nil && len(st.Running) == 1 && strings.Contains(st.Running[0].WaitReason, "Takt doesn't start it twice")
+	})
+	time.Sleep(5 * LinkReattachWait)
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateRunning || got.Machine != "win-pc" {
+		t.Fatalf("%s on %q: %s", got.State, got.Machine, got.Reason)
 	}
-	startedTimes(t, laptop, 1)
-	laptop.end(j.ID+"#1", worker.ExecResult{})
-	if done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second); done.Machine != "laptop" || done.Retries != 0 || done.Requeues != 1 {
-		t.Fatalf("got %+v", done)
+	linkWorkerCalls(t, c, "win-pc", false, winPC.calls("win-pc"))
+	winPC.end(j.ID+"#0", worker.ExecResult{})
+	jobIn(t, c, j.ID, model.StateDone, 20*time.Second)
+	if a, b := winPC.starts(), server.starts(); len(a) != 1 || len(b) != 0 {
+		t.Fatalf("win-pc started %v, server %v; want one start", a, b)
 	}
-	if s := winPC.starts(); len(s) != 1 {
-		t.Fatalf("win-pc started %v", s)
+}
+
+// Nor does it go to a machine whose hostname happens to be the name of the
+// one it runs on, which counts as that one elsewhere.
+func TestAHereJobStaysBesideAMachineWithItsHostname(t *testing.T) {
+	c, _, _ := powerCoord(t)
+	winPC := model.Machine{Name: "win-pc", OS: "linux", Coordinator: true, Cores: 8, MemTotalMB: 16384, Features: []string{"linux"}, OfflineSince: time.Now().Add(-time.Hour)}
+	server := model.Machine{Name: "server", Hostname: "win-pc", OS: "linux", Online: true, Cores: 8, MemTotalMB: 16384, MemAvailMB: 16000, Features: []string{"linux"}}
+	for _, m := range []model.Machine{winPC, server} {
+		if err := c.store.UpsertMachine(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j := model.Job{ID: "j", State: model.StateRunning, Machine: "win-pc", Here: true, WorkDir: "/w", Needs: model.Needs{Cores: 1, MemMB: 128, Features: []string{"on:win-pc"}}}
+	if !c.staysPut(j, winPC, time.Now()) {
+		t.Fatal("a --here job would leave its machine")
 	}
 }
 

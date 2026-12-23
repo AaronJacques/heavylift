@@ -270,3 +270,26 @@ func TestAJobBiggerThanEveryMachineWakesOnlyTheBiggest(t *testing.T) {
 		})
 	}
 }
+
+// A job too big for every regular machine is refused, though the fallback
+// one has the size: taken, it would wait until the others are away.
+func TestAJobOnlyTheFallbackMachineIsBigEnoughForIsRefused(t *testing.T) {
+	nas := model.Machine{Name: "nas", OS: "linux", Online: true, Cores: 4, MemTotalMB: 8192, MemAvailMB: 8000, Features: []string{"linux", "on:nas"}}
+	laptop := model.Machine{Name: "laptop", OS: "linux", Online: true, Fallback: true, Cores: 10, MemTotalMB: 32768, MemAvailMB: 30000, Features: []string{"linux", "on:laptop"}}
+	machines := []model.Machine{laptop, nas}
+	job := model.Job{SnapshotRef: "s", Needs: model.Needs{Cores: 2, MemMB: 16384}}
+	if why := RefuseOversized(machines, job); !strings.HasPrefix(why, "16 GB asked") || !strings.Contains(why, " on nas") {
+		t.Fatalf("got %q", why)
+	}
+	pinned, here := job, job
+	pinned.PinMachine, pinned.Needs.Features = "laptop", []string{"on:laptop"}
+	here.Here, here.Needs.Features = true, []string{"on:laptop"}
+	for name, j := range map[string]model.Job{"--machine": pinned, "--here": here} {
+		if why := RefuseOversized(machines, j); why != "" {
+			t.Errorf("%s: %q", name, why)
+		}
+	}
+	if why := RefuseOversized([]model.Machine{laptop}, job); why != "" {
+		t.Errorf("with no regular machine that could run it: %q", why)
+	}
+}
