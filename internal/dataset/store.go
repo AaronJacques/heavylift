@@ -36,6 +36,7 @@ import (
 //	trees/<id>/        the set as a folder, for containers, made at its first use
 //	used/<id>          what a listing says of the set; its time is the set's last use
 //	pins.json          the sets of waiting jobs, as coordinators said
+//	pins.lock          held to change it: several coordinators may at once
 //	lock               held shared to enter a set, exclusively to remove files
 //
 // A file gets its place only once its content was checked and is on the
@@ -1141,14 +1142,21 @@ func (s *Store) readPins() (map[string]pins, error) {
 // SetPins replaces the sets the coordinator owner keeps for its waiting and
 // running jobs. It comes every minute, so it writes only news.
 func (s *Store) SetPins(owner string, sets []string) error {
-	all, err := s.readPins()
-	damaged := errors.Is(err, errPins)
-	if err != nil && !damaged {
+	known := func(all map[string]pins, err error) bool {
+		old, had := all[owner]
+		return err == nil && (!had && len(sets) == 0 || had && slices.Equal(old.Sets, sets) && s.now().Sub(old.At) < time.Hour)
+	}
+	if known(s.readPins()) {
+		return nil
+	}
+	unlock, err := filelock.Lock(filepath.Join(s.dir, "pins.lock"))
+	if err != nil {
 		return err
 	}
-	old, had := all[owner]
-	if !damaged && (!had && len(sets) == 0 || had && slices.Equal(old.Sets, sets) && s.now().Sub(old.At) < time.Hour) {
-		return nil
+	defer unlock()
+	all, err := s.readPins()
+	if err != nil && !errors.Is(err, errPins) {
+		return err
 	}
 	maps.DeleteFunc(all, func(_ string, p pins) bool { return s.now().Sub(p.At) > pinsLast })
 	if all[owner] = (pins{At: s.now(), Sets: sets}); len(sets) == 0 {

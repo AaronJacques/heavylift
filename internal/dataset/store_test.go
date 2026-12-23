@@ -1481,3 +1481,22 @@ func TestLeftoversStayWhileATransferGoesOn(t *testing.T) {
 		t.Errorf("once nothing comes any more, %d bytes went: %v", n, err)
 	}
 }
+
+// Several coordinators may say at one moment what their jobs wait for.
+func TestPinsOfTwoCoordinatorsAtOnce(t *testing.T) {
+	s := Open(t.TempDir())
+	for round := range 20 {
+		var wg sync.WaitGroup
+		for _, owner := range []string{"one", "two", "three"} {
+			wg.Go(func() {
+				if err := s.SetPins(owner, []string{owner, strings.Repeat("x", round)}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if pins, err := s.Pins(); err != nil || !pins["one"] || !pins["two"] || !pins["three"] {
+			t.Fatalf("round %d: pinned %v, %v", round, pins, err)
+		}
+	}
+}
