@@ -455,7 +455,7 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	// whole scope at once, else its process group.
 	killJob := func() {
 		if cg == "" || writeExisting(filepath.Join(cg, "cgroup.kill"), "1") != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			killGroup(cmd.Process.Pid)
 		}
 	}
 	stall := newCapStall(req, killJob)

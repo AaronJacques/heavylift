@@ -28,3 +28,15 @@ func termThenKillAfter(pid int, grace time.Duration) error {
 	}()
 	return err
 }
+
+// killGroupWait is how long killGroup goes on killing a group.
+const killGroupWait = time.Second
+
+// killGroup kills the process group pgid until none of it is left: on macOS
+// one kill of a group misses a child being forked at that moment, which then
+// runs on in the group.
+func killGroup(pgid int) {
+	for end := time.Now().Add(killGroupWait); syscall.Kill(-pgid, syscall.SIGKILL) != syscall.ESRCH && time.Now().Before(end); {
+		time.Sleep(2 * time.Millisecond)
+	}
+}
