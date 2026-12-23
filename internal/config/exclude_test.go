@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"takt.now/takt/internal/gitship"
 )
@@ -85,17 +86,31 @@ func TestExcludeInTheWrongPlace(t *testing.T) {
 		files map[string]string
 		want  string // "" for no error
 	}{
-		"in a folder":             {map[string]string{"apps/web/takt.yml": "exclude: prod.json\n"}, "at the repository's top"},
-		"in a folder, broken":     {map[string]string{"apps/web/takt.yml": "exclude: [prod.json\n"}, "at the repository's top"},
-		"in a folder's takt.toml": {map[string]string{"apps/takt.toml": "exclude = [\"prod.json\"]\n"}, "at the repository's top"},
-		"in takt.toml":            {map[string]string{"takt.toml": "exclude = [\"prod.json\"]\n"}, "takt.yml only"},
-		"beside a takt.toml":      {map[string]string{"takt.yml": "exclude: prod.json\n", "takt.toml": "exclude = \"x\"\n"}, "takt.yml only"},
-		"in takt.yaml":            {map[string]string{"takt.yaml": "exclude: prod.json\n"}, "Takt reads takt.yml only"},
-		"in .takt.yml":            {map[string]string{".takt.yml": "exclude: [prod.json\n", "takt.yml": "image: x\n"}, "Takt reads takt.yml only"},
-		"in .Takt.yaml":           {map[string]string{".Takt.yaml": "jobs: {t: {exlude: prod.json}}\n"}, "Takt reads takt.yml only"},
-		"takt.yaml without one":   {map[string]string{"takt.yaml": "image: x\nexclusive: true\n"}, ""},
-		"a folder without a list": {map[string]string{"apps/web/takt.yml": "prepare: echo excluded\n"}, ""},
-		"a folder kept back":      {map[string]string{"takt.yml": "exclude: third_party/\n", "third_party/x/takt.yml": "exclude: y\n"}, ""},
+		"in a folder":                         {map[string]string{"apps/web/takt.yml": "exclude: prod.json\n"}, "at the repository's top"},
+		"in a folder, broken":                 {map[string]string{"apps/web/takt.yml": "exclude: [prod.json\n"}, "at the repository's top"},
+		"in a folder's takt.toml":             {map[string]string{"apps/takt.toml": "exclude = [\"prod.json\"]\n"}, "at the repository's top"},
+		"in takt.toml":                        {map[string]string{"takt.toml": "exclude = [\"prod.json\"]\n"}, "takt.yml only"},
+		"beside a takt.toml":                  {map[string]string{"takt.yml": "exclude: prod.json\n", "takt.toml": "exclude = \"x\"\n"}, "takt.yml only"},
+		"in takt.yaml":                        {map[string]string{"takt.yaml": "exclude: prod.json\n"}, "Takt reads takt.yml only"},
+		"in .takt.yml":                        {map[string]string{".takt.yml": "exclude: [prod.json\n", "takt.yml": "image: x\n"}, "Takt reads takt.yml only"},
+		"in takt.yaml, no } at the end":       {map[string]string{"takt.yaml": "{image: x, exclude: [prod.json]\n"}, "Takt reads takt.yml only"},
+		"in takt.yaml, no ]":                  {map[string]string{"takt.yaml": "{image: x, 'exclude': [prod.json}\n"}, "Takt reads takt.yml only"},
+		"in takt.yaml, misspelled, no }":      {map[string]string{"takt.yaml": "{image: x, exlude: [prod.json]\n"}, "Takt reads takt.yml only"},
+		"in takt.yaml, no colon":              {map[string]string{"takt.yaml": "image: x\nexclude\n  - prod.json\n"}, "Takt reads takt.yml only"},
+		"in takt.yaml, no line break":         {map[string]string{"takt.yaml": "image: x exclude: [prod.json]\n"}, "Takt reads takt.yml only"},
+		"in takt.yaml, ? before it, broken":   {map[string]string{"takt.yaml": "? exclude\n: [prod.json\n"}, "Takt reads takt.yml only"},
+		"in takt.yaml, UTF-16, broken":        {map[string]string{"takt.yaml": utf16LE("exclude: [prod.json\n")}, "Takt reads takt.yml only"},
+		"in a folder, no } at the end":        {map[string]string{"apps/takt.yml": "{image: x, exclude: [prod.json]\n"}, "at the repository's top"},
+		"in a folder, a BOM, broken below":    {map[string]string{"apps/takt.yml": "\ufeffexclude: [prod.json]\nimage: [\n"}, "at the repository's top"},
+		"in a folder's takt.toml, in a table": {map[string]string{"apps/takt.toml": "windows = { exclude = [\"prod.json\"] }\n"}, "at the repository's top"},
+		"in a folder's takt.toml, in quotes":  {map[string]string{"apps/takt.toml": "windows.\"exclude\" = [\"prod.json\"]\n"}, "at the repository's top"},
+		"in a folder's takt.toml, broken":     {map[string]string{"apps/takt.toml": "windows = { exclude = [\"prod.json\" }\n"}, "at the repository's top"},
+		"broken without one":                  {map[string]string{"takt.yaml": "{image: x, prepare: [exclusive, include: a\n", "apps/takt.yml": "image: [\n# exclude: prod.json\n", "apps/takt.toml": "image = [\n"}, ""},
+		"broken, with a command's option":     {map[string]string{"apps/takt.yml": "{image: x, prepare: [rsync, --exclude=dist, --exclude, tmp]\n"}, ""},
+		"in .Takt.yaml":                       {map[string]string{".Takt.yaml": "jobs: {t: {exlude: prod.json}}\n"}, "Takt reads takt.yml only"},
+		"takt.yaml without one":               {map[string]string{"takt.yaml": "image: x\nexclusive: true\n"}, ""},
+		"a folder without a list":             {map[string]string{"apps/web/takt.yml": "prepare: echo excluded\n"}, ""},
+		"a folder kept back":                  {map[string]string{"takt.yml": "exclude: third_party/\n", "third_party/x/takt.yml": "exclude: y\n"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := realDir(t)
@@ -106,6 +121,15 @@ func TestExcludeInTheWrongPlace(t *testing.T) {
 			}
 		})
 	}
+}
+
+// utf16LE is s as PowerShell writes it to a file.
+func utf16LE(s string) string {
+	out := "\xff\xfe"
+	for _, u := range utf16.Encode([]rune(s)) {
+		out += string([]byte{byte(u), byte(u >> 8)})
+	}
+	return out
 }
 
 // Quoted, an entry keeps the spaces around it: a file's name can end in one.

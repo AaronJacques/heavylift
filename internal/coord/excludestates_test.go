@@ -287,6 +287,17 @@ func TestWhatCannotBeReadElsewhereStopsNothing(t *testing.T) {
 		main, old, state := noList(t, "<<<<<<< HEAD\nexclude: [prod.json]\n=======\n")
 		warned(t, old, state, "takt.yml of "+main, "What only that list names is sent")
 	})
+	for name, yml := range map[string]string{
+		"no } at the end":   "{image: x, exclude: [prod.json]\n",
+		"a BOM, broken":     "\ufeffexclude: [prod.json]\nimage: [\n",
+		"a table, broken":   "windows = { exclude = [\"prod.json\"] }\nimage: [\n",
+		"no colon after it": "image: x\nexclude\n  - prod.json\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			main, old, state := noList(t, yml)
+			warned(t, old, state, "takt.yml of "+main, "What only that list names is sent")
+		})
+	}
 	t.Run("a misspelled key", func(t *testing.T) {
 		main, old, state := noList(t, "excludes: [prod.json]\n")
 		warned(t, old, state, "takt.yml of "+main, "excludes")

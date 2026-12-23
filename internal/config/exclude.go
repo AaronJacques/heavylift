@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
 
 	"takt.now/takt/internal/gitship"
@@ -99,18 +101,38 @@ func oneEdit(a, b string) bool {
 	return false
 }
 
-var lineKey = regexp.MustCompile(`(?m)^[ \t]*[{\[]?[ \t]*["']?([\w. -]+?)["']?[ \t]*[:=\]]`)
+// entryKey is a key as it may stand in a file nobody can parse: first in a
+// line, or after what opens, parts or marks an entry in one.
+var entryKey = regexp.MustCompile(`(?m)(?:^|[{\[,?])[ \t]*["']?([\w. -]+?)["']?\s*[:=\]]`)
+
+// entryWord is the word exclude where an entry starts, whatever is missing
+// after it, or anywhere with a : or = after it.
+var entryWord = regexp.MustCompile(`(?im)(?:^|[{\[,?])[ \t]*(?:-[ \t]+)*["']?exclude|[^\w-]exclude["']?\s*[:=]`)
 
 // mentionsExclude says whether data, which can't be read as YAML or TOML,
-// may have a list: a line in it starts with such a key. A command with
-// --exclude in it is none.
+// may have a list. It would rather see one too many: what it misses is sent
+// without a word. A command with --exclude in it is none, nor is a comment.
 func mentionsExclude(data []byte) bool {
-	for _, m := range lineKey.FindAllSubmatch(data, -1) {
-		if meantExclude(string(m[1])) {
+	data = plainText(data)
+	for _, m := range entryKey.FindAllSubmatch(data, -1) {
+		if key := strings.TrimSpace(string(m[1])); !strings.HasPrefix(key, "--") && meantExclude(key) {
 			return true
 		}
 	}
-	return false
+	return entryWord.Match(data)
+}
+
+var commentLine = regexp.MustCompile(`(?m)^[ \t]*#.*$`)
+
+// plainText is data for a search: without the mark an editor puts first, the
+// zeros of UTF-16 (what PowerShell writes) and the lines that are comments.
+func plainText(data []byte) []byte {
+	for _, mark := range []string{"\ufeff", "\xff\xfe", "\xfe\xff"} {
+		data = bytes.TrimPrefix(data, []byte(mark))
+	}
+	data = bytes.ReplaceAll(data, []byte{0}, nil)
+	data = bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
+	return commentLine.ReplaceAll(data, nil)
 }
 
 // excludeKey finds a key in n that is exclude or was meant to be: at the
@@ -172,6 +194,15 @@ func hasExclude(data []byte) bool {
 		return mentionsExclude(data)
 	}
 	return root != nil && excludeKey(root, "", 0) != nil
+}
+
+// tomlHasExclude is hasExclude for a takt.toml.
+func tomlHasExclude(data []byte) bool {
+	md, err := toml.Decode(string(data), &tomlConfig{})
+	if err != nil {
+		return mentionsExclude(data)
+	}
+	return slices.ContainsFunc(md.Undecoded(), func(k toml.Key) bool { return meantExclude(k.String()) })
 }
 
 // misnamed refuses a list in a file at root that looks like takt.yml and
@@ -301,14 +332,11 @@ func excludeBelow(repoRoot string, ex gitship.Excludes) error {
 		if err != nil {
 			return err
 		}
-		has := false
-		if strings.EqualFold(filepath.Ext(p), ".yml") {
-			has = hasExclude(data)
-		} else if mentionsExclude(data) {
-			_, err := LoadTOML(p)
-			has = err != nil
+		has := hasExclude
+		if strings.EqualFold(filepath.Ext(p), ".toml") {
+			has = tomlHasExclude
 		}
-		if has {
+		if has(data) {
 			found = append(found, f)
 		}
 	}
