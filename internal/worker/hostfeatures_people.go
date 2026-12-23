@@ -29,7 +29,9 @@ if command -v pg_ctl >/dev/null 2>&1 || command -v postgres >/dev/null 2>&1 || l
 for b in chromium google-chrome google-chrome-stable chrome-headless-shell chromium-browser; do
   if command -v "$b" >/dev/null 2>&1; then echo browser; break; fi
 done
-if ls -d "$HOME"/.cache/ms-playwright/chromium* "$HOME"/Library/Caches/ms-playwright/chromium* >/dev/null 2>&1; then echo browser; fi
+for d in "$HOME"/.cache/ms-playwright/chromium* "$HOME"/Library/Caches/ms-playwright/chromium*; do
+  if [ -d "$d" ]; then echo browser; break; fi
+done
 true`
 
 var peopleTools struct {

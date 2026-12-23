@@ -11,8 +11,15 @@ import (
 )
 
 // The probe a system install's worker runs as each person finds the tools
-// in their own home: mise's shims, a browser Playwright downloaded.
+// in their own home: mise's shims, a browser Playwright downloaded, which it
+// keeps in another folder on macOS than on Linux.
 func TestPeopleToolsProbe(t *testing.T) {
+	for _, cache := range []string{".cache", "Library/Caches"} {
+		t.Run(cache, func(t *testing.T) { testPeopleToolsProbe(t, cache) })
+	}
+}
+
+func testPeopleToolsProbe(t *testing.T, cache string) {
 	home := t.TempDir()
 	shims := filepath.Join(home, ".local", "share", "mise", "shims")
 	if err := os.MkdirAll(shims, 0o755); err != nil {
@@ -21,7 +28,7 @@ func TestPeopleToolsProbe(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(shims, "ruby"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(home, ".cache", "ms-playwright", "chromium-1200"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, cache, "ms-playwright", "chromium-1200"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("sh", "-c", peopleToolsProbe)
