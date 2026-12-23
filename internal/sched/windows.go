@@ -215,10 +215,43 @@ func InWindowsVM(m model.Machine, j model.Job) bool {
 	return m.HasFeature("windows-vm") && wantsWindowsVM(j)
 }
 
-// wslGPUJob says whether container job j wants a GPU, which a Windows
-// machine's GPU features (Windows' own) don't give its WSL 2 distro.
-func wslGPUJob(j model.Job, n model.Needs) bool {
-	return j.Container != nil && (j.Container.GPU || slices.ContainsFunc(n.Features, model.IsGPUCapability))
+// WSLGPURefusal is why container job j, sized n, can't use the GPU it asks
+// for in Windows machine m's Linux VM (WSL 2), or the zero Refusal. m's own
+// GPU features are Windows': a container gets only what one there has
+// proven to use (DockerEngine.GPUCaps).
+func WSLGPURefusal(m model.Machine, j model.Job, n model.Needs) Refusal {
+	if !NativeWindows(m) || j.Container == nil || j.Here {
+		return Refusal{}
+	}
+	var asked []string
+	for _, f := range n.Features {
+		if f = model.GPUCapability(f); model.IsGPUCapability(f) {
+			asked = append(asked, f)
+		}
+	}
+	if j.Container.GPU && !slices.Contains(asked, "cuda") && !slices.Contains(asked, "nvenc") {
+		asked = append(asked, "cuda")
+	}
+	asked = slices.DeleteFunc(asked, m.Docker.HasGPUCap)
+	if len(asked) == 0 {
+		return Refusal{}
+	}
+	const vm = "its Linux VM (WSL 2) gives containers "
+	for _, c := range asked {
+		if c != "cuda" {
+			return Refusal{State: vm + "only cuda; its " + c + " serves Windows jobs (--feature windows)"}
+		}
+	}
+	for _, r := range m.Readiness {
+		if r.What != model.ContainerGPUWhat {
+			continue
+		}
+		if why, failed := strings.CutPrefix(r.Detail, model.ContainerGPUFailed); failed {
+			return Refusal{State: vm + "no GPU: " + why}
+		}
+		return Refusal{State: vm + "no GPU yet: " + r.Detail, Busy: true}
+	}
+	return Refusal{State: vm + "no GPU: its worker is older than the coordinator and can't check it; it takes the job once it updates"}
 }
 
 // windowsLinuxVMState is why Windows machine m, with no Linux VM running,
@@ -268,9 +301,6 @@ func nativeWindowsRefusal(m model.Machine, j model.Job) string {
 		return ""
 	}
 	if j.Container != nil {
-		if wslGPUJob(j, j.Needs) {
-			return "its Linux VM (WSL 2) gives containers no GPU; its GPUs serve Windows jobs"
-		}
 		if !m.HasFeature("git") {
 			return "needs Git for Windows to receive jobs' code (see the note on " + m.Name + ")"
 		}

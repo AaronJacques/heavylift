@@ -165,3 +165,114 @@ func TestInteractiveModeHoldsForAWindowsLaptopsLinuxVM(t *testing.T) {
 		t.Fatalf("%q", why)
 	}
 }
+
+// windowsWithGPU is windowsWithWSL with an NVIDIA card, which its worker
+// advertises for Windows jobs; caps are what containers proved to use.
+func windowsWithGPU(name string, caps ...string) model.Machine {
+	m := windowsWithWSL(name)
+	native := []string{"cuda", "nvenc", "vulkan", "opengl"}
+	m.Features = append(m.Features, native...)
+	m.GPUs = []model.GPU{{Vendor: "nvidia", Driver: "nvidia", Model: "NVIDIA GeForce RTX 4070", MemMB: 12288, Caps: native}}
+	m.Docker.GPUCaps = caps
+	return m
+}
+
+func devcontainerGPUJob(id string) model.Job {
+	j := containerJob(id, 2, 2048)
+	j.Container.GPU = true
+	return j
+}
+
+// Once a container computed with CUDA in its Linux VM, a Windows machine
+// takes container jobs that ask for cuda, a devcontainer's GPU included.
+func TestAGPUContainerJobRunsInAWindowsLinuxVMThatProvedCuda(t *testing.T) {
+	now := time.Now()
+	for _, j := range []model.Job{containerJob("cuda", 2, 2048, "cuda"), containerJob("alias", 2, 2048, "gpu"), devcontainerGPUJob("dev")} {
+		proved := windowsWithGPU("win-pc", "cuda")
+		if !MachineFitsStatic(proved, j, j.Needs, now) || !RunsKind(proved, j, j.Needs) {
+			t.Errorf("%s refused: %s", j.ID, explainRefusal(proved, Usage{}, j, j.Needs, now))
+		}
+		acts := Plan(Snapshot{Now: now, Machines: []model.Machine{proved}, Queued: []model.Job{j}})
+		if len(acts) != 1 || acts[0].Kind != ActionStart || acts[0].Machine != "win-pc" {
+			t.Errorf("%s: %+v", j.ID, acts)
+		}
+		unproved := windowsWithGPU("win-pc")
+		if MachineFitsStatic(unproved, j, j.Needs, now) || RunsKind(unproved, j, j.Needs) {
+			t.Errorf("%s placed where no container reached the GPU", j.ID)
+		}
+		// The proof is about a card that is there: without it, no job.
+		gone := windowsWithWSL("win-pc")
+		gone.Docker.GPUCaps = []string{"cuda"}
+		if MachineFitsStatic(gone, j, j.Needs, now) || RunsKind(gone, j, j.Needs) {
+			t.Errorf("%s placed on a machine whose card is gone", j.ID)
+		}
+	}
+}
+
+// Why a Windows machine's Linux VM can't give a container job the GPU it
+// asks for, and whether waiting helps.
+func TestWSLGPURefusalNamesTheReason(t *testing.T) {
+	now := time.Now()
+	note := func(detail string) []model.ReadyItem {
+		return []model.ReadyItem{{What: model.ContainerGPUWhat, Detail: detail}}
+	}
+	for _, tc := range []struct {
+		name, feature string
+		readiness     []model.ReadyItem
+		want          string
+		busy          bool
+	}{
+		{"not cuda", "nvenc", nil, "its Linux VM (WSL 2) gives containers only cuda; its nvenc serves Windows jobs (--feature windows)", false},
+		{"checking", "cuda", note("checking that a container computes with CUDA"), "its Linux VM (WSL 2) gives containers no GPU yet: checking that a container computes with CUDA", true},
+		{"failed", "cuda", note(model.ContainerGPUFailed + "Windows blocks the GPU in WSL"), "its Linux VM (WSL 2) gives containers no GPU: Windows blocks the GPU in WSL", false},
+		{"older worker", "cuda", nil, "its Linux VM (WSL 2) gives containers no GPU: its worker is older than the coordinator and can't check it; it takes the job once it updates", false},
+	} {
+		m := windowsWithGPU("win-pc")
+		m.Readiness = tc.readiness
+		j := containerJob("j", 2, 2048, tc.feature)
+		if got := Refuse(m, Usage{}, j, j.Needs, now); got.State != tc.want || got.Busy != tc.busy {
+			t.Errorf("%s: %q (busy %v), want %q (busy %v)", tc.name, got.State, got.Busy, tc.want, tc.busy)
+		}
+	}
+	dev := devcontainerGPUJob("dev")
+	if got := Refuse(windowsWithGPU("win-pc"), Usage{}, dev, dev.Needs, now); !strings.Contains(got.State, "older than the coordinator") {
+		t.Errorf("a devcontainer's GPU: %q", got.State)
+	}
+}
+
+// Containers in WSL get CUDA only: the video encoder, Vulkan and OpenGL
+// that Windows jobs use there don't count for them, cuda beside or not.
+func TestWSLGivesContainersOnlyCuda(t *testing.T) {
+	now := time.Now()
+	m := windowsWithGPU("win-pc", "cuda")
+	for _, f := range []string{"nvenc", "vulkan", "opengl"} {
+		for _, features := range [][]string{{f}, {"cuda", f}} {
+			j := containerJob("j", 2, 2048, features...)
+			if MachineFitsStatic(m, j, j.Needs, now) || RunsKind(m, j, j.Needs) {
+				t.Errorf("%v placed in WSL", features)
+			}
+			if why := explainRefusal(m, Usage{}, j, j.Needs, now); !strings.Contains(why, "its "+f+" serves Windows jobs (--feature windows)") {
+				t.Errorf("%v: %q", features, why)
+			}
+		}
+	}
+	// A devcontainer's GPU with nvenc named: nvenc is what it lacks.
+	dev := devcontainerGPUJob("dev")
+	dev.Needs.Features = []string{"nvenc"}
+	if why := explainRefusal(m, Usage{}, dev, dev.Needs, now); !strings.Contains(why, "gives containers only cuda") {
+		t.Errorf("%q", why)
+	}
+}
+
+// Windows jobs use the card natively, whatever containers can do.
+func TestNativeGPUJobsIgnoreContainerCaps(t *testing.T) {
+	now := time.Now()
+	for _, features := range [][]string{{"windows", "cuda"}, {"windows", "nvenc"}, {"windows", "vulkan"}} {
+		j := model.Job{ID: "w", SnapshotRef: "x", WorkDir: "/w", Needs: model.Needs{Cores: 2, MemMB: 2048, Features: features}}
+		for _, m := range []model.Machine{windowsWithGPU("win-pc"), windowsWithGPU("win-pc", "cuda")} {
+			if !MachineFitsStatic(m, j, j.Needs, now) || !RunsKind(m, j, j.Needs) {
+				t.Errorf("%v: %s", features, explainRefusal(m, Usage{}, j, j.Needs, now))
+			}
+		}
+	}
+}

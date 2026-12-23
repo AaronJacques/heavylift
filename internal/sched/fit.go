@@ -328,6 +328,9 @@ func refuseStatic(m model.Machine, j model.Job, n model.Needs, now time.Time) Re
 	case j.WindowsJob() && !m.HasFeature("windows-vm") && !NativeWindows(m):
 		return Refusal{State: "runs no Windows VMs"}
 	}
+	if r := WSLGPURefusal(m, j, n); r != (Refusal{}) {
+		return r
+	}
 	if why := nativeWindowsRefusal(m, j); why != "" {
 		return Refusal{State: why}
 	}
@@ -649,8 +652,8 @@ func RunsKind(m model.Machine, j model.Job, n model.Needs) bool {
 		return false // a Windows machine runs Windows jobs, and container jobs in its Linux VM
 	case NativeWindows(m) && j.Container == nil && slices.Contains(n.Features, "linux"):
 		return false // its Linux is the VM containers run in, never the machine itself
-	case NativeWindows(m) && wslGPUJob(j, n):
-		return false // its GPUs are Windows', not its Linux VM's
+	case WSLGPURefusal(m, j, n) != (Refusal{}):
+		return false // its GPUs are Windows', until a container proved it reaches them
 	case windowsPlacementRefusal(m, j) != "":
 		return false // a declared project's jobs in VMs, windows-native on Windows machines
 	case j.Container != nil && (m.Docker == nil || (j.Container.GPU && !m.HasFeature("cuda"))):

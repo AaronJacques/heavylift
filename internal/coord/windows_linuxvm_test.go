@@ -127,3 +127,93 @@ func TestFleetCapabilitiesOfferAWindowsMachinesLinuxVM(t *testing.T) {
 		t.Error("no em dashes in what people read")
 	}
 }
+
+// takt capabilities says what stands between a Windows machine's NVIDIA
+// card and the containers in its Linux VM, and never that no machine has
+// an NVIDIA GPU when one is right there.
+func TestFleetCapabilitiesSayWhyAWindowsGPUServesNoContainers(t *testing.T) {
+	native := []string{"cuda", "nvenc", "vulkan", "opengl"}
+	pc := func(set func(m *model.Machine)) []model.Machine {
+		on := true
+		m := model.Machine{Name: "win-pc", OS: "windows", Arch: "amd64", Online: true, Cores: 8, MemTotalMB: 32768,
+			LinuxVM: &on, LinuxVMHost: &model.HostCheck{},
+			Features: append([]string{"windows", "amd64", "git", "linux-vm", "linux", "docker"}, native...),
+			GPUs:     []model.GPU{{Vendor: "nvidia", Driver: "nvidia", Model: "NVIDIA GeForce RTX 4070", MemMB: 12288, Caps: native}},
+			Docker:   &model.DockerEngine{Platform: "linux/amd64", CPUs: 8, MemMB: 16384}}
+		set(&m)
+		return []model.Machine{m}
+	}
+	note := func(detail, fix string) func(m *model.Machine) {
+		return func(m *model.Machine) {
+			m.Readiness = []model.ReadyItem{{What: model.ContainerGPUWhat, Detail: detail, Fix: fix}}
+		}
+	}
+	const gives = "its Linux VM (WSL 2) gives containers no GPU"
+
+	for _, tc := range []struct {
+		name string
+		set  func(m *model.Machine)
+		want CapabilityRoute
+	}{
+		{"VM off", func(m *model.Machine) {
+			off := false
+			m.LinuxVM, m.Docker = &off, nil
+			m.Features = append([]string{"windows", "amd64", "git"}, native...)
+		}, CapabilityRoute{Reason: "its Linux VM for containers is off", Command: "takt machine set win-pc --linux-vm on", Setting: "linux_vm", AskUser: true}},
+		{"VM getting ready", func(m *model.Machine) {
+			m.Docker = nil
+			m.Features = append([]string{"windows", "amd64", "git"}, native...)
+		}, CapabilityRoute{Reason: "its Linux VM is getting ready", Soon: true}},
+		{"checking", note("checking that a container computes with CUDA", ""),
+			CapabilityRoute{Reason: gives + " yet: checking that a container computes with CUDA", Soon: true}},
+		{"failed", note(model.ContainerGPUFailed+"the Windows NVIDIA driver brings no CUDA for WSL", "update the NVIDIA driver on Windows"),
+			CapabilityRoute{Reason: gives + ": the Windows NVIDIA driver brings no CUDA for WSL", Command: "update the NVIDIA driver on Windows", AskUser: true}},
+		{"failed, no known fix", note(model.ContainerGPUFailed+"exit 1", ""),
+			CapabilityRoute{Reason: gives + ": exit 1", Command: "takt doctor on win-pc", AskUser: true}},
+	} {
+		ms := pc(tc.set)
+		fc := Capabilities(ms)
+		cuda := capNamed(t, fc, "cuda")
+		tc.want.Machine = "win-pc"
+		if r := routeOn(cuda, "win-pc"); len(cuda.Available) > 0 || r == nil || *r != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.name, r, tc.want)
+		}
+		text := FormatCapabilities(fc)
+		if strings.Contains(text, "NVIDIA GPU") || strings.Contains(text, "\u2014") {
+			t.Errorf("%s:\n%s", tc.name, text)
+		}
+		if ms[0].Docker != nil && ms[0].Docker.GPUCaps != nil {
+			t.Errorf("%s: asking changed the machine", tc.name)
+		}
+		// A job that only has to wait isn't refused.
+		job := model.Job{Command: "true", SnapshotRef: "x", Container: &model.Container{}, Needs: model.Needs{Features: []string{"cuda"}}}
+		if why := RefuseImpossible(ms, job); why != "" {
+			t.Errorf("%s: refused: %s", tc.name, why)
+		}
+	}
+
+	proved := pc(func(m *model.Machine) { m.Docker.GPUCaps = []string{"cuda"} })
+	fc := Capabilities(proved)
+	if c := capNamed(t, fc, "cuda"); availableNames(c) != "win-pc" || c.MaxGPUMemMB != 12288 {
+		t.Errorf("passed: %+v", c)
+	}
+	const only = "only Windows jobs can use it, on win-pc (--feature windows)"
+	for _, f := range []string{"nvenc", "vulkan", "opengl"} {
+		if c := capNamed(t, fc, f); c.Unavailable != only {
+			t.Errorf("%s: %+v", f, c)
+		}
+		job := model.Job{Command: "true", SnapshotRef: "x", Container: &model.Container{}, Needs: model.Needs{Features: []string{f}}}
+		if why := RefuseImpossible(proved, job); !strings.Contains(why, only) {
+			t.Errorf("%s refused with %q", f, why)
+		}
+	}
+	// What no machine has at all still says so, and a Windows job that
+	// can't run is never told to become one.
+	if c := capNamed(t, fc, "rocm"); c.Unavailable != "no machine has an AMD GPU that ROCm supports" {
+		t.Errorf("rocm: %q", c.Unavailable)
+	}
+	winJob := model.Job{Command: "true", SnapshotRef: "x", Needs: model.Needs{Features: []string{"windows", "nvenc", "rocm"}}}
+	if why := RefuseImpossible(proved, winJob); !strings.Contains(why, "ROCm") {
+		t.Errorf("a Windows job: %q", why)
+	}
+}

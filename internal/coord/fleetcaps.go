@@ -155,7 +155,19 @@ func withSetting(m model.Machine, key string) model.Machine {
 		if m.Docker == nil {
 			m.Docker = &model.DockerEngine{Platform: "linux/" + m.Arch}
 		}
+		if m.OS == "windows" && m.HasFeature("cuda") {
+			m = withContainerCuda(m)
+		}
 	}
+	return m
+}
+
+// withContainerCuda is m, a Windows machine with an NVIDIA card, as it
+// would be once a container in its Linux VM computed with CUDA.
+func withContainerCuda(m model.Machine) model.Machine {
+	d := *m.Docker
+	d.GPUCaps = []string{"cuda"}
+	m.Docker = &d
 	return m
 }
 
@@ -188,6 +200,7 @@ func machineRoute(m model.Machine, j model.Job) (available *CapabilityMachine, r
 	case sched.RunsKind(m, j, n):
 	case nativeMacSetup(m, j, &r):
 	case gpuSetupRoute(m, n.Features, &r):
+	case wslGPURoute(m, j, &r):
 	case dockerSetupRoute(m, j, &r):
 	default:
 		// What turning one of its settings on would bring. One that is on
@@ -360,6 +373,29 @@ func gpuSetupRoute(m model.Machine, features []string, r *CapabilityRoute) bool 
 	return false
 }
 
+// wslGPURoute is a Windows machine with an NVIDIA card that no container in
+// its Linux VM has proven to use: its worker is still checking, or the
+// check failed and its note says why.
+func wslGPURoute(m model.Machine, j model.Job, r *CapabilityRoute) bool {
+	if m.Docker == nil || !m.HasFeature("cuda") {
+		return false
+	}
+	why := sched.WSLGPURefusal(m, j, j.Needs)
+	if why == (sched.Refusal{}) || !sched.RunsKind(withContainerCuda(m), j, j.Needs) {
+		return false
+	}
+	if why.Busy {
+		*r = CapabilityRoute{Reason: why.State, Soon: true}
+		return true
+	}
+	fix := setupFix(m, model.ContainerGPUWhat)
+	if fix == "" {
+		fix = "takt doctor on " + machineLabelFor(m)
+	}
+	*r = CapabilityRoute{Reason: why.State, Command: fix, AskUser: true}
+	return true
+}
+
 // dockerSetupRoute is a Linux machine whose Docker isn't usable yet: its
 // container jobs run there once someone runs the fix its note gives.
 func dockerSetupRoute(m model.Machine, j model.Job, r *CapabilityRoute) bool {
@@ -482,7 +518,7 @@ func Capabilities(machines []model.Machine) FleetCapabilities {
 			fc.OnHost = machinesWith(machines, f.name)
 		}
 		if len(fc.Available)+len(fc.Possible) == 0 {
-			fc.Unavailable = f.never
+			fc.Unavailable = neverWhy(machines, f.name)
 		}
 		out.Capabilities = append(out.Capabilities, fc)
 	}
@@ -549,8 +585,12 @@ func RefuseImpossible(machines []model.Machine, j model.Job) string {
 	// Name the first need nothing has on its own; else it is the mix.
 	why := ""
 	for _, f := range asked {
-		if one := fleetCapability(machines, probeJob([]string{f})); len(one.Available)+len(one.Possible) == 0 {
-			why = neverWhy(f)
+		alone := []string{f}
+		if j.WindowsJob() && model.IsGPUCapability(f) {
+			alone = append(alone, "windows") // a Windows machine's own GPU, not its containers'
+		}
+		if one := fleetCapability(machines, probeJob(alone)); len(one.Available)+len(one.Possible) == 0 {
+			why = neverWhy(machines, f)
 			break
 		}
 	}
@@ -638,7 +678,21 @@ func sessionLabel(s string) string {
 	return s
 }
 
-func neverWhy(f string) string {
+// neverWhy says why no machine runs a job that asks for f alone, in its
+// project's container: no machine has it, or only Windows jobs reach it on
+// a Windows machine whose Linux VM doesn't pass it on.
+func neverWhy(machines []model.Machine, f string) string {
+	if model.IsGPUCapability(f) {
+		var windows []string
+		for _, m := range machines {
+			if sched.NativeWindows(m) && m.HasFeature(f) {
+				windows = append(windows, machineLabelFor(m))
+			}
+		}
+		if len(windows) > 0 {
+			return "only Windows jobs can use it, on " + joinOr(windows) + " (--feature windows)"
+		}
+	}
 	for _, ff := range fleetFeatures {
 		if ff.name == f {
 			return ff.never

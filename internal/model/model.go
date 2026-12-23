@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,6 +129,17 @@ type DockerEngine struct {
 	// systemd driver can start containers in takt-containers.slice.
 	CgroupDriver string `json:"cgroup_driver,omitempty"`
 	Rootless     bool   `json:"rootless,omitempty"`
+	// GPUCaps are the GPU capabilities a container of this engine has proven
+	// to use, where they differ from the machine's own: a Windows machine's
+	// WSL 2 distro. Machine.Features are Windows' own there. Empty: none yet,
+	// or a worker from before this field.
+	GPUCaps []string `json:"gpu_caps,omitempty"`
+}
+
+// HasGPUCap says whether a container of d has proven to use the GPU
+// capability c.
+func (d *DockerEngine) HasGPUCap(c string) bool {
+	return d != nil && slices.Contains(d.GPUCaps, GPUCapability(c))
 }
 
 // Machine is a worker host: every machine, the coordinator's own too,
@@ -504,6 +516,15 @@ type ReadyItem struct {
 // failed and which Takt tries again by itself (a Windows machine's Linux
 // VM): there is no command to run, but it is a problem, not progress.
 const SetupFailed = "couldn't set itself up: "
+
+// ContainerGPUWhat names the readiness item of a Windows machine whose
+// NVIDIA card no container in its Linux VM has proven to use yet. It never
+// blocks: other jobs run meanwhile.
+const ContainerGPUWhat = "Container GPU"
+
+// ContainerGPUFailed starts that item's Detail once the check failed;
+// without it the check runs or waits.
+const ContainerGPUFailed = "containers can't use it: "
 
 // GitReadyWhat names the readiness item of a Linux or macOS machine without
 // git. (A Windows machine says it by not advertising the "git" feature.)
