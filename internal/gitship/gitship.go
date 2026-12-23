@@ -436,11 +436,14 @@ func ownRepoArgs(dir string) []string {
 // at one repository, index or folder, and Takt's commands name their own
 // with -C. A takt run started inside a pre-commit hook would otherwise
 // snapshot, or initialize its bare store in, the repository being committed.
+//
+// Git then shows every object as it is, not what git replace put in its
+// place: that is what a push or a bundle sends, so exclude must see it too.
 func OwnEnv() []string {
-	var env []string
+	env := []string{"GIT_NO_REPLACE_OBJECTS=1"}
 	for _, v := range os.Environ() {
 		switch name, _, _ := strings.Cut(v, "="); name {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES":
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NO_REPLACE_OBJECTS":
 		default:
 			env = append(env, v)
 		}

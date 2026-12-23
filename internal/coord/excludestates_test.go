@@ -179,6 +179,26 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 		gitIn(t, old, "commit", "-qm", "gone")
 		refused(t, old, state, nil, "in the git history")
 	})
+	t.Run("git replace hides the history that has the file", func(t *testing.T) {
+		_, old, state := cloneWithAnOldBranch(t)
+		gitIn(t, old, "rm", "-rq", "prod.json", "keys")
+		gitIn(t, old, "commit", "-qm", "gone")
+		gitIn(t, old, "replace", "--graft", "HEAD")
+		if log := gitIn(t, old, "log", "--format=%s"); log != "gone" {
+			t.Fatalf("git still shows %q", log)
+		}
+		refused(t, old, state, nil, "in the git history")
+	})
+	t.Run("git replace shows another folder in place of the one with the file", func(t *testing.T) {
+		main, old, state := cloneWithAnOldBranch(t)
+		write(t, main, map[string]string{"empty/a": "a\n"})
+		gitIn(t, main, "add", "empty")
+		gitIn(t, main, "commit", "-qm", "empty")
+		gitIn(t, old, "rm", "-q", "prod.json")
+		gitIn(t, old, "commit", "-qm", "keys only")
+		gitIn(t, old, "replace", "HEAD:keys", "main:empty")
+		refused(t, old, state, nil, "keys/live.pem")
+	})
 	// moved has prod.json in config/prod/ on main, which keeps that folder.
 	moved := func(t *testing.T, list string) (main, old, state string) {
 		main, old, state = cloneWithAnOldBranch(t)
