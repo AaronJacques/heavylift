@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -116,6 +117,29 @@ func TestDataForTheDistroHeedsWindowsDisk(t *testing.T) {
 	disk.free = 50 * gb
 	if _, out, err := call[any](t, bytes.NewReader(m.Encode()), "data-missing", "vm"); err != nil || out == "" {
 		t.Errorf("with room: %q %v", out, err)
+	}
+}
+
+// A call that answers without reading all that is sent to it is over then,
+// however slowly the rest comes.
+func TestAnswerDoesntWaitForTheRestOfAPack(t *testing.T) {
+	var out bytes.Buffer
+	cmd := exec.Command("git", "hash-object", "--stdin")
+	cmd.Stdout = &out
+	if err := runFed(cmd, strings.NewReader("hello\n")); err != nil || strings.TrimSpace(out.String()) != "ce013625030ba8dba906f756967f9e9ca394464a" {
+		t.Errorf("it read %q: %v", out.String(), err)
+	}
+	quiet, end := io.Pipe()
+	defer end.Close()
+	done := make(chan error, 1)
+	go func() { done <- runFed(exec.Command("git", "version"), quiet) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("it still waits for a submitter that went quiet")
 	}
 }
 

@@ -429,13 +429,10 @@ func wslData(ctx context.Context, start bool, args []string, in io.Reader, out i
 		return errVMNotRunning
 	}
 	cmd := wslCmd(ctx, wslDataArgs(args...)...)
-	cmd.Stdin, cmd.Stdout = in, out
+	cmd.Stdout = out
 	said := &tailBuffer{max: 4096}
 	cmd.Stderr = said
-	// A call may answer without reading all of a pack, whose rest may be slow
-	// to come.
-	cmd.WaitDelay = 5 * time.Second
-	err := cmd.Run()
+	err := runFed(cmd, in)
 	if err != nil {
 		wslDataReady.Lock()
 		wslDataReady.at = time.Time{}

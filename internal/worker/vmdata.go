@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -124,6 +125,24 @@ func vmData(ctx context.Context, start bool, args []string, in io.Reader, out io
 		return nil
 	}
 	return json.Unmarshal(a.Result, result)
+}
+
+// runFed runs cmd, with in as its stdin, until it ends: a call may answer
+// without reading all of a pack, whose rest may be slow to come. (Given in
+// as cmd.Stdin, Run would wait for it, whatever cmd.WaitDelay says.)
+func runFed(cmd *exec.Cmd, in io.Reader) error {
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_, _ = io.Copy(stdin, in)
+		_ = stdin.Close()
+	}()
+	return cmd.Wait()
 }
 
 // runDataCLI is `takt worker data <call>` in the distro.
