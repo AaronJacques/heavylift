@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -26,8 +28,9 @@ import (
 //     cgroup.kill.
 //   - Elsewhere (macOS): the runner, its descendants, their process groups,
 //     and whatever is or comes to be in the runner's session until nothing
-//     is left. Only a daemon that left that session, and whose parent had
-//     ended before the stop, isn't found: macOS doesn't say where it is from.
+//     is left, also when the runner itself is gone (leftSession). Only a
+//     daemon that left that session, and whose parent had ended before the
+//     stop, isn't found: macOS doesn't say where it is from.
 
 // Stop terminates every attempt of a job and everything it started.
 func Stop(jobID string) error {
@@ -101,11 +104,14 @@ func cgroupHasProcs(dir string) bool {
 }
 
 // stopRuntimeDirProcesses signals the runner and every process of its job
-// tree: SIGTERM first, SIGKILL for whatever is left StopGrace later.
+// tree: SIGTERM first, SIGKILL for whatever is left StopGrace later. Without
+// a runner it does so to what is left of the job.
 func stopRuntimeDirProcesses(dir string) {
 	procs := listProcs()
 	if runner := liveRunnerPID(dir, procs); runner > 0 {
-		treeTargets(procs, runner).stop(stopGrace)
+		treeTargets(procs, runner, 0).stop(stopGrace)
+	} else if session := leftSession(dir, procs); session > 0 {
+		treeTargets(procs, 0, session).stop(stopGrace)
 	}
 }
 
@@ -120,19 +126,21 @@ type stopTargets struct {
 	groups  []int
 	known   map[int]procInfo // pids, as they were when found
 	grouped map[int]bool     // groups
-	session int              // the runner's, 0 when root is no session's leader
+	session int              // the runner's, 0 when there is none to look in
 }
 
-// treeTargets are root, its descendants and the process groups they lead.
-func treeTargets(procs map[int]procInfo, root int) *stopTargets {
-	t := &stopTargets{known: map[int]procInfo{}, grouped: map[int]bool{}}
-	if sid, err := unix.Getsid(root); err == nil && sid == root {
-		t.session = sid
-	}
-	if p, ok := procs[root]; ok {
+// treeTargets are root, its descendants, the process groups they lead and
+// all that is in session, or in root's when it leads one. root is 0 when
+// only the session is left.
+func treeTargets(procs map[int]procInfo, root, session int) *stopTargets {
+	t := &stopTargets{known: map[int]procInfo{}, grouped: map[int]bool{}, session: session}
+	if p, ok := procs[root]; ok && root > 0 {
+		if sid, err := unix.Getsid(root); err == nil && sid == root {
+			t.session = sid
+		}
 		t.add(p)
-		t.more(procs)
 	}
+	t.more(procs)
 	return t
 }
 
@@ -145,9 +153,34 @@ func (t *stopTargets) add(p procInfo) {
 	}
 }
 
+// forget drops the numbers that are another process's now: the job's ended,
+// and its number went to someone who must not be signalled. The system gives
+// out the number of a group or a session again only once nobody is in it, so
+// one whose number leads a new process is over as well.
+func (t *stopTargets) forget(procs map[int]procInfo) {
+	t.pids = slices.DeleteFunc(t.pids, func(pid int) bool {
+		p, ok := procs[pid]
+		if !ok || sameStart(p.start, t.known[pid].start) {
+			return false
+		}
+		delete(t.known, pid)
+		if t.grouped[pid] {
+			delete(t.grouped, pid)
+			t.groups = slices.DeleteFunc(t.groups, func(g int) bool { return g == pid })
+		}
+		return true
+	})
+	if _, ok := procs[t.session]; ok && t.session != os.Getpid() {
+		if _, ours := t.known[t.session]; !ours {
+			t.session = 0
+		}
+	}
+}
+
 // more adds the processes of procs that belong to the job and weren't known,
-// and says whether there were any.
+// and says whether there were any. Those that are no longer the job's go.
 func (t *stopTargets) more(procs map[int]procInfo) bool {
+	t.forget(procs)
 	was := len(t.pids)
 	for n := -1; n != len(t.pids); {
 		n = len(t.pids)
@@ -155,9 +188,9 @@ func (t *stopTargets) more(procs map[int]procInfo) bool {
 			if _, ok := t.known[p.pid]; ok || p.pid <= 1 || p.pid == os.Getpid() {
 				continue
 			}
-			parent, ok := t.known[p.ppid]
-			ok = ok && parent.start == procs[p.ppid].start // not another's with its number
-			if !ok && !t.grouped[p.pgid] && t.session > 0 {
+			_, ok := t.known[p.ppid]
+			// In the runner's own session are its helpers too, such as ps.
+			if !ok && !t.grouped[p.pgid] && t.session > 0 && p.ppid != os.Getpid() {
 				sid, err := unix.Getsid(p.pid)
 				ok = err == nil && sid == t.session
 			}
@@ -205,13 +238,15 @@ func (t *stopTargets) stop(grace time.Duration) {
 		}
 		t.signal(syscall.SIGTERM) // forked as its parent went, before it had one
 	}
-	t.more(listProcs())
-	// One KILL of a group misses a child being forked at that moment.
+	// One KILL of a group misses a child being forked at that moment. Each
+	// looks first who has the numbers now: the grace is time enough for one
+	// to be another's.
 	for end := time.Now().Add(killGroupWait); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-		t.signal(syscall.SIGKILL)
-		if !t.anyAlive() && !t.more(listProcs()) {
+		gone := !t.anyAlive()
+		if !t.more(listProcs()) && gone {
 			return
 		}
+		t.signal(syscall.SIGKILL)
 	}
 }
 
@@ -351,7 +386,7 @@ func Reap(keep map[string]bool, grace time.Duration, owner string) ReapResult {
 
 // localJobAttempts finds every job attempt with live processes on this
 // machine (systemd scopes and runner services, or runtime directories whose
-// runner or tracked processes are alive), keyed "<job>-r<attempt>", with the
+// runner or what it left in its session is alive), keyed "<job>-r<attempt>", with the
 // time it started.
 func localJobAttempts() map[string]time.Time {
 	out := map[string]time.Time{}
@@ -457,6 +492,94 @@ func liveRunnerPID(dir string, procs map[int]procInfo) int {
 	return pid
 }
 
+// aliveFile is in an attempt's runtime directory: its runner lived at the
+// file's time (leadJob).
+const aliveFile = "alive"
+
+// aliveEvery is how often a runner says that it lives.
+const aliveEvery = time.Second
+
+// jobSession is the session this process leads as a job's runner, 0 in any
+// other process: what is in it is the job's.
+var jobSession atomic.Int64
+
+// leadJob makes this process the runner of the attempt in dir, until the
+// function it returns is called.
+func leadJob(dir string) (done func()) {
+	if sid, err := unix.Getsid(0); err == nil && sid == os.Getpid() {
+		jobSession.Store(int64(sid))
+	}
+	mark := filepath.Join(dir, aliveFile)
+	_ = os.WriteFile(mark, nil, 0o600)
+	lives := func() { _ = os.Chtimes(mark, time.Time{}, time.Now()) }
+	lives()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for t := time.NewTicker(aliveEvery); ; {
+			select {
+			case <-stop:
+				t.Stop()
+				return
+			case <-t.C:
+				lives()
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		<-stopped
+		lives()
+		jobSession.Store(0)
+	}
+}
+
+// leftSession is the session of an attempt whose runner is gone, while some
+// of the job is still in it, else 0. A session's number is its runner's. Once
+// all of it has ended that number can go to someone else's session, so it is
+// the job's only with a process in it from when the runner lived.
+func leftSession(dir string, procs map[int]procInfo) int {
+	session := readPIDFile(dir)
+	if session <= 1 {
+		return 0
+	}
+	if _, ok := procs[session]; ok {
+		return 0 // the runner, or another process with its number
+	}
+	from, err := os.Stat(filepath.Join(dir, "pid"))
+	if err != nil {
+		return 0
+	}
+	mark := filepath.Join(dir, aliveFile)
+	to, err := os.Stat(mark)
+	if err != nil {
+		return 0 // a runner from before the mark
+	}
+	for _, p := range procs {
+		started, ok := parsePSStart(p.start)
+		if !ok || started.After(to.ModTime()) || started.Before(from.ModTime().Add(-5*time.Second)) {
+			continue
+		}
+		if sid, err := unix.Getsid(p.pid); err == nil && sid == session {
+			// Still the job's now, so what it has started since is too.
+			_ = os.Chtimes(mark, time.Time{}, time.Now())
+			return session
+		}
+	}
+	return 0
+}
+
+// sameStart says whether two of ps's lstart are of one process. Linux works
+// them out anew each time, and may be a second off.
+func sameStart(a, b string) bool {
+	if a == b {
+		return true
+	}
+	at, ok1 := parsePSStart(a)
+	bt, ok2 := parsePSStart(b)
+	return ok1 && ok2 && at.Sub(bt).Abs() <= time.Second
+}
+
 // parsePSStart parses ps's lstart ("Sun Nov 29 08:00:01 2026") in local time.
 func parsePSStart(s string) (time.Time, bool) {
 	t, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006", strings.Join(strings.Fields(s), " "), time.Local)
@@ -464,5 +587,5 @@ func parsePSStart(s string) (time.Time, bool) {
 }
 
 func runtimeDirAlive(dir string, procs map[int]procInfo) bool {
-	return liveRunnerPID(dir, procs) > 0
+	return liveRunnerPID(dir, procs) > 0 || leftSession(dir, procs) > 0
 }

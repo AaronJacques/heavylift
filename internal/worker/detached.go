@@ -66,6 +66,7 @@ func StartDetached(req ExecRequest) error {
 // RunDetached executes a previously started job directory and writes result.json atomically.
 func RunDetached(dir string) int {
 	_ = os.WriteFile(filepath.Join(dir, "pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+	defer leadJob(dir)()
 	raw, err := os.ReadFile(filepath.Join(dir, "req.json"))
 	if err != nil {
 		writeResultFile(dir, ExecResult{ExitCode: 1, InfraError: "read req.json: " + err.Error()})

@@ -368,7 +368,7 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		argv := append(plainPriorityArgv(req.Interactive), req.processArgs()...)
 		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Cancel = func() error {
-			job := treeTargets(listProcs(), cmd.Process.Pid)
+			job := treeTargets(listProcs(), cmd.Process.Pid, int(jobSession.Load()))
 			if len(job.pids) == 0 { // it just ended, or ps failed
 				return termThenKill(-cmd.Process.Pid)
 			}

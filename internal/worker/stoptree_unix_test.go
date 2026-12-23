@@ -143,3 +143,67 @@ func TestStopEndsTheWholeTree(t *testing.T) {
 		}
 	}
 }
+
+// A process of the job can end at TERM, and its number go to someone else's
+// before KILL is due: that one, its group and its children are left alone.
+func TestStopLeavesAReusedNumberAlone(t *testing.T) {
+	shortStopGrace(t)
+	start := func(script string) (int, string) {
+		t.Helper()
+		dir := t.TempDir()
+		cmd := exec.Command("sh", "-c", daemon+script)
+		cmd.Env = append(os.Environ(), "D="+dir)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = cmd.Wait() }()
+		t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+		return cmd.Process.Pid, dir
+	}
+	job, jobDir := start("trap '' TERM; daemon child; while :; do sleep 1; done")
+	theirs, dir := start("trap '' TERM; daemon member; daemon apart apart; while :; do sleep 1; done")
+	child, member, apart := jobPID(t, jobDir, "child"), jobPID(t, dir, "member"), jobPID(t, dir, "apart")
+	t.Cleanup(func() { _ = syscall.Kill(apart, syscall.SIGKILL) })
+
+	procs := listProcs()
+	targets := treeTargets(procs, job, 0)
+	// What had their number before was the job's, with a group of its own.
+	had := procs[theirs]
+	had.start = "Sun Nov 29 08:00:01 2026"
+	targets.add(had)
+	targets.stop(stopGrace)
+
+	if processRunning(job) || processRunning(child) {
+		t.Error("the job outlived its stop")
+	}
+	for name, pid := range map[string]int{"process": theirs, "group": member, "child": apart} {
+		if !processRunning(pid) {
+			t.Errorf("killed someone else's %s", name)
+		}
+	}
+}
+
+// Linux's ps can say a start a second off from one time to the next.
+func TestSameStart(t *testing.T) {
+	const at = "Sun Nov 29 08:00:01 2026"
+	for other, want := range map[string]bool{at: true, "Sun Nov 29 08:00:02 2026": true, "Sun Nov 29 08:00:04 2026": false, "": false} {
+		if got := sameStart(at, other); got != want {
+			t.Errorf("%q: %v", other, got)
+		}
+	}
+}
+
+// A session is over once its number is another process's.
+func TestStopForgetsASessionThatIsOver(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "sleep 60 & wait")
+	detachProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
+	time.Sleep(300 * time.Millisecond) // its child is there
+	if got := treeTargets(listProcs(), 0, cmd.Process.Pid).pids; len(got) != 0 {
+		t.Fatalf("took %v of someone else's session", got)
+	}
+}

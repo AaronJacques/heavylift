@@ -27,7 +27,12 @@ import (
 func TestMain(m *testing.M) {
 	os.Setenv("TAKT_WINDOWS_VMS", "off")
 	paths.IgnoreSystemInstall()                     // never the machine's real system install (/etc/takt/system.json)
-	if os.Getenv("TAKT_HERE_SHELL_HELPER") == "1" { // a test's here-shell, with the home that test gave it
+	if len(os.Args) > 2 && os.Args[1] == "worker" { // the runner of a job a test started (runner_unix_test.go)
+		actAsTakt()
+	}
+	// A test's helper process: it has the home that test gave it, and is
+	// killed before it could remove one of its own.
+	if os.Getenv("TAKT_HERE_SHELL_HELPER") == "1" || os.Getenv("TAKT_TEST_HOLD_BUILD_LOCK") != "" {
 		os.Exit(m.Run())
 	}
 	dir, err := os.MkdirTemp("", "takt-worker-")

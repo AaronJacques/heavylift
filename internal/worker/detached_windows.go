@@ -55,6 +55,9 @@ func isDetachedRunnerAlive(dir, _ string, _ int) bool {
 	return takt(readPIDFile(dir))
 }
 
+// leadJob does nothing here: a job's Job Object holds all of it.
+func leadJob(string) (done func()) { return func() {} }
+
 // detachProcess starts cmd in a process group of its own, with no window.
 func detachProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNewProcessGroup | createNoWindow}

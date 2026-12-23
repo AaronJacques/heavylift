@@ -93,7 +93,8 @@ func TestWindowsVMsOffDeletesTheImage(t *testing.T) {
 	_ = os.Symlink(filepath.Join("images", stamp), filepath.Join(dir, "current"))
 
 	build := exec.Command(os.Args[0], "-test.run=^TestHelperHoldBuildLock$")
-	build.Env = append(os.Environ(), "TAKT_TEST_HOLD_BUILD_LOCK="+dir)
+	temp := t.TempDir()
+	build.Env = append(os.Environ(), "TAKT_TEST_HOLD_BUILD_LOCK="+dir, "TMPDIR="+temp)
 	if err := build.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +130,9 @@ func TestWindowsVMsOffDeletesTheImage(t *testing.T) {
 	}
 	if winBuildRunning(dir) {
 		t.Fatal("the build lock is still held")
+	}
+	if left, _ := os.ReadDir(temp); len(left) != 0 {
+		t.Errorf("the helper left %v in the folder for temporary files", left)
 	}
 	if lookTool("virsh") && !slices.Equal(destroyed, []string{"takt-winbuild-" + stamp}) {
 		t.Fatalf("destroyed %v: only this directory's build VM", destroyed)
