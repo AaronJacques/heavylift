@@ -442,6 +442,12 @@ func TestSecretFilesAreNoData(t *testing.T) {
 	const copied = "data/images/1/k.txt has the content of config/master.key, from which takt.yml reads the secret RAILS_MASTER_KEY"
 	write(t, dir, map[string]string{"takt.yml": yml + "data: data/images\n", "data/images/1/k.txt": "0123abcd"})
 	refused("a copy", dir, copied)
+	for _, copy := range []string{"0123abcd\n", " 0123abcd\r\n\r\n"} { // the job gets it without
+		write(t, dir, map[string]string{"data/images/1/k.txt": copy})
+		refused(fmt.Sprintf("a copy that is %q", copy), dir, copied)
+	}
+	write(t, dir, map[string]string{"config/master.key": "0123abcd\n", "data/images/1/k.txt": "0123abcd"})
+	refused("a copy without the line's end", dir, copied)
 	gitIn(t, dir, "commit", "-qam", "secrets")
 	tree := filepath.Join(filepath.Dir(dir), "agent")
 	gitIn(t, dir, "worktree", "add", "-q", tree)
@@ -460,6 +466,10 @@ func TestSecretFilesAreNoData(t *testing.T) {
 	write(t, dir, map[string]string{"data/images/1/k.txt": "89abcdef"})
 	if _, _, err := f.ship(t, dir, nil); err != nil {
 		t.Errorf("of the same size: %v", err)
+	}
+	write(t, dir, map[string]string{"config/master.key": "{}\n", "data/images/1/k.txt": "{}"})
+	if _, _, err := f.ship(t, dir, nil); err != nil {
+		t.Errorf("one that says nothing: %v", err)
 	}
 }
 

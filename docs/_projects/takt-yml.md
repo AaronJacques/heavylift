@@ -217,7 +217,7 @@ Put `data` under the jobs that read it. At the top it holds for every job, and a
 | Files in the folder that git neither tracks nor ignores | Sends nothing, and names the line for `.gitignore`: they would travel twice. Versioned files in the folder go with it. |
 | Files that [`exclude`](#files-that-stay-on-your-machine) names | Sends nothing. `exclude` always wins, a list in another branch or worktree included. |
 | Copies of such files under another name | Sends nothing. Takt compares with the excluded files in this checkout, the main checkout, their submodules, other Git repositories inside them, and any commit of these: on a branch, a tag or a stash, and amended or undone ones for as long as Git remembers them. |
-| Files a `takt.yml` reads a secret from (`from_file`), and copies of them | Sends nothing, a `takt.yml` in another branch or worktree included. The job gets the value as a [secret](#secrets) only. |
+| Files a `takt.yml` reads a secret from (`from_file`), and copies of them, with or without a line break at the end | Sends nothing, a `takt.yml` in another branch or worktree included. The job gets the value as a [secret](#secrets) only. |
 | Files that look like keys or passwords (`.env`, `id_rsa`, a private key inside a file) | Sends nothing, and names them. Pass such values as [secrets](#secrets). |
 | Links in the folder | Sends nothing, and names the link: Takt follows none, so nothing from outside the folder can go along. |
 | `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`, empty folders | Leaves them out. |

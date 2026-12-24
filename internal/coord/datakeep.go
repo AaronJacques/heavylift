@@ -1,9 +1,11 @@
 package coord
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -35,17 +37,17 @@ func (d *jobData) checkSecretFiles(f *dataFolder) error {
 // what one that stays here does. Only files of an equal size are compared.
 func (d *jobData) checkContents(f *dataFolder) error {
 	names := map[string]string{} // by content
-	sizes := map[int64]bool{}
+	bySize := map[int64][]string{}
 	for _, file := range f.read.Manifest.Files {
 		if file.Size > 0 {
 			names[file.SHA256] = f.path + "/" + file.Path
-			sizes[file.Size] = true
+			bySize[file.Size] = append(bySize[file.Size], file.Path)
 		}
 	}
 	// same is the file of the folder that holds what the one at file does.
 	same := func(file string) (string, error) {
 		info, err := os.Stat(file)
-		if err != nil || !info.Mode().IsRegular() || !sizes[info.Size()] {
+		if err != nil || !info.Mode().IsRegular() || bySize[info.Size()] == nil {
 			return "", nil
 		}
 		sum, err := contentOf(file)
@@ -61,12 +63,41 @@ func (d *jobData) checkContents(f *dataFolder) error {
 	if main := config.MainWorktreeRoot(d.repoRoot); main != "" && !sameDir(main, d.repoRoot) {
 		roots = append(roots, main)
 	}
+	holds := func(copy string, s config.SecretFile) error {
+		return fmt.Errorf("%s has the content of %s, from which %s reads the secret %s. Takt never sends it as data: take it out of the data folder", copy, s.Path, s.Where, s.Name)
+	}
+	values := map[string]config.SecretFile{}
 	for _, root := range roots {
 		for _, s := range d.secrets {
-			if copy, err := same(filepath.Join(root, filepath.FromSlash(s.Path))); err != nil {
+			file := filepath.Join(root, filepath.FromSlash(s.Path))
+			if copy, err := same(file); err != nil {
 				return err
 			} else if copy != "" {
-				return fmt.Errorf("%s has the content of %s, from which %s reads the secret %s. Takt never sends it as data: take it out of the data folder", copy, s.Path, s.Where, s.Name)
+				return holds(copy, s)
+			}
+			if value, err := secretIn(file); err != nil {
+				return fmt.Errorf("nobody can tell whether the data folder %s holds a copy of %s: %w", f.path, s.Path, err)
+			} else if value != "" {
+				values[value] = s
+			}
+		}
+	}
+	// A job gets the value without the space around it, so a copy with other
+	// space there is one too.
+	for size, files := range bySize {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(values)), func(v string) bool { return int64(len(v)) <= size && size <= int64(len(v))+spaceAround }) {
+			continue
+		}
+		for _, p := range files {
+			data, err := os.ReadFile(filepath.Join(f.root, filepath.FromSlash(f.path), filepath.FromSlash(p)))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // sending it tells
+			}
+			if err != nil {
+				return err
+			}
+			if s, ok := values[string(bytes.TrimSpace(data))]; ok {
+				return holds(f.path+"/"+p, s)
 			}
 		}
 	}
@@ -116,7 +147,7 @@ func (d *jobData) checkContents(f *dataFolder) error {
 						}
 						continue
 					}
-					if info, err = os.Stat(file); err == nil && info.Mode().IsRegular() && sizes[info.Size()] {
+					if info, err = os.Stat(file); err == nil && info.Mode().IsRegular() && bySize[info.Size()] != nil {
 						alike = append(alike, p)
 					}
 				}
@@ -150,7 +181,7 @@ func (d *jobData) checkContents(f *dataFolder) error {
 				}
 				gone := slices.DeleteFunc(ever, func(e gitship.File) bool { return !keeps[e.Path] })
 				// The few old contents are read, not the folder's files of their size.
-				sums, err := gitship.PastSums(repo, gone, func(size int64) bool { return sizes[size] })
+				sums, err := gitship.PastSums(repo, gone, func(size int64) bool { return bySize[size] != nil })
 				if err != nil {
 					return err
 				}
@@ -163,6 +194,28 @@ func (d *jobData) checkContents(f *dataFolder) error {
 		}
 	}
 	return nil
+}
+
+const (
+	// maxSecret is the largest file whose space around it is looked past.
+	maxSecret = 64 << 10
+	// spaceAround is how much more of it a copy may have: with no bound, all
+	// small files of a folder would be read on every run.
+	spaceAround = 64
+)
+
+// secretIn is what a job gets of the secret file at path (ResolveSecrets), ""
+// for no such file, a larger one, and {} and the like.
+func secretIn(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSecret {
+		return "", nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || gitship.StandIn(data) {
+		return "", err
+	}
+	return string(bytes.TrimSpace(data)), nil
 }
 
 // contentOf is the hash of a file's content, "" for {} and the like, which
