@@ -4,19 +4,19 @@ import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { allowed, allowedTab } from './logic.ts'
+import { allowed, allowedTab, patience } from './logic.ts'
 
 // A desktop app can start with a shorter PATH than a terminal has.
 const programs = ['takt', '/usr/bin/takt', '/usr/local/bin/takt', '/opt/homebrew/bin/takt', join(homedir(), '.local/bin/takt')]
 
-type Result = { code: number; stdout: string }
+type Result = { code: number; stdout: string; stderr: string }
 
 function runOne(program: string, args: string[]): Promise<Result | null> {
   return new Promise(resolve => {
-    execFile(program, args, { timeout: 30_000, maxBuffer: 16 * 1024 * 1024, killSignal: 'SIGKILL', encoding: 'utf8' }, (error, stdout) => {
+    execFile(program, args, { timeout: patience(args), maxBuffer: 16 * 1024 * 1024, killSignal: 'SIGKILL', encoding: 'utf8' }, (error, stdout, stderr) => {
       if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') return resolve(null)
       const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0
-      resolve({ code, stdout })
+      resolve({ code, stdout, stderr })
     })
   })
 }
@@ -26,7 +26,7 @@ export async function takt(args: string[], run = runOne): Promise<Result> {
     const result = await run(program, args)
     if (result) return result
   }
-  return { code: 127, stdout: '' }
+  return { code: 127, stdout: '', stderr: '' }
 }
 
 function refuse(): never {

@@ -105,6 +105,13 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .job { position: relative; flex: none; border-radius: 6px; overflow: hidden; }
 .line { display: flex; flex: 1 1 0; min-width: 0; align-items: center; height: 32px; gap: 10px; padding: 0 10px; border-radius: 6px; background: var(--card); }
 .line:hover { background: var(--hover); }
+.any { overflow-wrap: anywhere; }
+.b.pressed { background: var(--hover); border-color: var(--muted); }
+.b.tight { height: 18px; }
+[hidden] { display: none !important; }
+.joblog { max-height: 320px; overflow-y: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg);
+  font-family: var(--monospace); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.joblog:focus-visible { outline: 1px solid var(--accent); }
 .stripe { position: absolute; left: 0; top: 0; width: 3px; height: 32px; border-radius: 2px; }
 .job.open { display: flex; flex-direction: column; gap: 8px; padding: 6px 10px; background: var(--card); }
 .chip { padding: 2px 5px; border-radius: 4px; color: #14171c; }

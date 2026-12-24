@@ -9,7 +9,13 @@ The page (`src/panel.ts`) draws what `takt panel --json VIEW` returns. A
 frame in Orca cannot start a program, so it asks the plugin's worker
 (`src/worker.ts`), which runs `takt` on the computer Orca runs on. The
 worker runs only the commands the Herdr panel runs (`allowed` and
-`allowedTab` in `src/logic.ts`) and refuses anything else.
+`allowedTab` in `src/logic.ts`) and refuses anything else. For jobs these are
+`cancel`, `move ... --past`, and `logs ... --json`, each with a full job ID.
+
+A job's log is read only once someone selects **Log**, a part at a time, and
+goes into the page as text, never as HTML. A command that ends jobs has 90
+seconds (`patience`), more than the 45 a machine's jobs get to stop. The
+panel keeps refreshing meanwhile, and shows what Takt says if it refuses.
 
 ## Try it
 
@@ -80,6 +86,10 @@ Each of these is forced by Orca. Anything else that differs is a bug.
 - **Terminals for tabs.** Account commands open in a terminal of the
   focused workspace. With no workspace focused they do nothing, as in
   Herdr with no active space.
+- **Waking on an older coordinator.** Without `takt wake --no-wait` the
+  command waits for the machine, and Orca lets a page wait two minutes at
+  most. The panel then says it got no answer, though the machine may still
+  wake. Herdr waits longer.
 - **Orca's fonts, tooltips and scrollbar.** Surfaces, text, borders and
   fonts come from Orca's theme, as Herdr's do in its panel. Priority, chart
   and status colors are Takt's, the same in both.

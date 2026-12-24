@@ -8,7 +8,7 @@ import { createContext, SourceTextModule, SyntheticModule } from "node:vm";
 import * as orca from "./src/logic.ts";
 import { takt } from "./src/worker.ts";
 
-const names = ["machineTitle", "machineNotes", "priorityColor", "shares", "logSummary", "summaryStats", "statSpace", "jobColumns", "queueLabel", "jobInfo", "jobFields", "memory", "reasonWidth", "thousands"];
+const names = ["machineTitle", "machineNotes", "priorityColor", "shares", "logSummary", "summaryStats", "statSpace", "jobColumns", "queueLabel", "jobInfo", "jobFields", "memory", "reasonWidth", "thousands", "elapsed", "said", "mergeLog", "logHint", "jobButtons"];
 const source = await readFile(new URL("../herdr/desktop/mods/takt/main.js", import.meta.url), "utf8");
 const context = createContext();
 const mod = new SourceTextModule(source + "\nexport { " + names.join(", ") + ", liveState };", { context });
@@ -34,6 +34,8 @@ const jobs = [
   { kind: "queue", id: "d", title: "Docs", priority: "P3", warning: "room on a machine with xcode" },
   { kind: "recent", id: "e", title: "Package app", priority: "P9", badge: "failed", exit_code: 2, machine: "mini", at: 1e12, hint: "3m00s", facts: ["exit 2"],
     job: { cores: 2, memory: 2048, shares: "a", ended: 1e12 } },
+  { kind: "job", id: "g", title: "Lint", priority: "P1", cpu: 1, memory: 512, machine: "laptop", job: { cores: 1, memory: 512, placed: "on the fallback machine laptop: win-pc is offline" } },
+  { kind: "recent", id: "h", title: "Bundle", priority: "P1", badge: "done", machine: "win-pc", at: 1e12, warning: "its artifacts didn't come back", job: { cores: 1, memory: 512, artifacts: "didn't come back: no file matches dist" } },
   { kind: "recent", id: "f", title: "Old", priority: "P1", badge: "lost", machine: "atlas", at: 1e12 + 1 },
 ];
 
@@ -88,6 +90,9 @@ test("the worker runs the panel's commands and nothing else", () => {
     ["wake", "notebook"], ["sleep", "notebook"], ["approve", "ABC-234"], ["deny", "ABC234"], ["gc", "--dry-run", "--json"], ["gc", "--json"],
     ["accounts", "use", "claude", "work"], ["accounts", "rename", "claude", "work", "Side project (2)"], ["accounts", "auto", "codex", "on"], ["accounts", "skip-permissions", "claude", "off"],
   ];
+  const A = "20260101-000000-0000000a", B = "20260101-000000-0000000b";
+  yes.push(["cancel", A], ["move", A, "up", "--past", B], ["move", A, "down", "--past", B], ["logs", A, "--json"], ["logs", A, "--json", "--offset", "65536"],
+    ["sleep", "win-pc", "--requeue"], ["wake", "win-pc", "--no-wait"]);
   for (const args of yes) assert.equal(orca.allowed(args), true, args.join(" "));
   const no = [
     [], "panel", ["run", "--", "id"], ["panel", "--json", "fleet", "--demo"], ["panel", "--json", "../x"], ["panel", "retry", "0"],
@@ -95,6 +100,11 @@ test("the worker runs the panel's commands and nothing else", () => {
     ["approve", "abc-234"], ["gc"], ["gc", "--all", "--json"], ["accounts", "use", "nope", "work"], ["accounts", "use", "claude", "-x"],
     ["accounts", "manage"], ["accounts", "rename", "claude", "work", "a;id"], ["accounts", "rename", "claude", "work", "$(id)"], ["accounts", "rename", "claude", "work", ""], ["accounts", "rename", "claude", "work", "a", "b"], ["accounts", "auto", "codex", "maybe"], ["leave"], ["agent", "--", "sh"],
   ];
+  no.push(["cancel"], ["cancel", "--help"], ["cancel", "build"], ["cancel", A, B], ["cancel", A + "\n"], ["cancel", A.toUpperCase()],
+    ["move", A, "up"], ["move", A, "left", "--past", B], ["move", A, "up", "--past", "--help"], ["move", A, "up", "--past", B, "x"], ["move", "--past", B, "up", A],
+    ["logs", A], ["logs", A, "-f"], ["logs", A, "--until", "x"], ["logs", A, "--json", "-f"], ["logs", A, "--json", "--until", "x"], ["logs", A, "--json", "--offset", "-1"],
+    ["logs", A, "--json", "--offset", "1e9"], ["logs", A, "--json", "--offset"], ["logs", "../x", "--json"],
+    ["sleep", "win-pc", "--force"], ["sleep", "win-pc", "--requeue", "x"], ["sleep", "--requeue", "win-pc"], ["wake", "win-pc", "--requeue"], ["wake", "--no-wait"]);
   for (const args of no) assert.equal(orca.allowed(args), false, JSON.stringify(args));
 });
 
@@ -114,10 +124,10 @@ test("only account commands open in a terminal, with nothing a shell would read"
 
 test("the worker looks for takt beyond a short PATH and reports a missing one", async () => {
   const tried = [];
-  const found = await takt(["panel", "--json", "fleet"], async program => { tried.push(program); return program === "/usr/local/bin/takt" ? { code: 0, stdout: "{}" } : null; });
-  same(found, { code: 0, stdout: "{}" });
+  const found = await takt(["panel", "--json", "fleet"], async program => { tried.push(program); return program === "/usr/local/bin/takt" ? { code: 0, stdout: "{}", stderr: "" } : null; });
+  same(found, { code: 0, stdout: "{}", stderr: "" });
   same(tried.slice(0, 3), ["takt", "/usr/bin/takt", "/usr/local/bin/takt"]);
-  same(await takt(["panel", "--json", "fleet"], async () => null), { code: 127, stdout: "" });
+  same(await takt(["panel", "--json", "fleet"], async () => null), { code: 127, stdout: "", stderr: "" });
 });
 
 test("every provider has Herdr's icon, and only Codex keeps its colors", async () => {
@@ -165,4 +175,39 @@ test("a machine's tooltip names its role in the fleet", () => {
     }
   }
   same(orca.machineTitle("laptop", null, false), herdr.machineTitle("laptop", null, false));
+});
+
+test("jobs are managed with the Herdr panel's buttons, words and log", () => {
+  const A = "20260101-000000-0000000a", B = "20260101-000000-0000000b";
+  for (const j of [{ kind: "job", id: A }, { kind: "queue", id: A, up: B }, { kind: "queue", id: A, up: B, down: B }, { kind: "queue" }, { kind: "queue", id: "--help" },
+    { kind: "recent", id: A, badge: "done" }, { kind: "recent", id: A, badge: "running" }, { kind: "event", id: "7" }]) same(orca.jobButtons(j), herdr.jobButtons(j));
+  for (const text of ["takt: \u001b[31mthe queue changed\u001b[0m\n", "takt move: no\n\nsuch job", "", undefined, "<img src=x onerror=alert(1)>", "x".repeat(900),
+    "takt: win-pc is going to sleep. takt wake win-pc brings it back."]) assert.equal(orca.said(text), herdr.said(text));
+  for (const ms of [0, 999, 59999, 60000, 185000]) assert.equal(orca.elapsed(ms), herdr.elapsed(ms));
+  const before = { text: "one\n", next: 4, cut: false };
+  for (const [log, part] of [
+    [null, { offset: 0, next: 4, size: 9, state: "running", text: "<img src=x onerror=alert(1)>\n", open: "50%" }],
+    [before, { offset: 4, next: 8, size: 8, state: "running", text: "two\n", open: "51%" }],
+    [before, { offset: 0, next: 2, size: 2, state: "queued", text: "a\n" }],
+    [before, { offset: 4, next: 9000, size: 9000, state: "done", text: "x\n".repeat(3000) }],
+    [before, { offset: 4, next: 300004, size: 300004, state: "failed", text: "y".repeat(299000) + "\nlast\n" }],
+    [null, { offset: 0, next: 0, size: 0, state: "done", text: "" }],
+  ]) {
+    const merged = orca.mergeLog(log, part);
+    same(merged, herdr.mergeLog(log, part));
+    assert.equal(orca.logHint(A, merged), herdr.logHint(A, merged));
+  }
+});
+
+test("a command that ends jobs has time for it, within what a page may wait", () => {
+  assert.equal(orca.patience(["panel", "--json", "fleet"]), 30000);
+  for (const args of [["sleep", "win-pc", "--requeue"], ["machine", "set", "win-pc", "--jobs", "off"]]) assert.ok(orca.patience(args) >= 60000);
+  for (const args of [["wake", "win-pc"], ["sleep", "win-pc"]]) assert.ok(orca.patience(args) + 5000 <= 120000);
+});
+
+test("a log is never drawn as HTML", async () => {
+  const panel = await readFile(new URL("./src/panel.ts", import.meta.url), "utf8");
+  // The one innerHTML that is written holds the panel's own icons.
+  assert.equal(panel.match(/\.innerHTML = /g).length, 1);
+  assert.doesNotMatch(panel, /insertAdjacentHTML|outerHTML/);
 });

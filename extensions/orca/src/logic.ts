@@ -13,6 +13,53 @@ export const thousands = (n: number) => String(Math.floor(n)).replace(/\B(?=(\d{
 export const memory = (n: number) => (n >= 1024 ? (n / 1024).toFixed(n % 1024 ? 1 : 0) + 'G' : n + 'M')
 export const clock = (ms: number, length = 8) => new Date(ms).toTimeString().slice(0, length)
 
+export const elapsed = (ms: number) =>
+  ms < 60000 ? Math.floor(ms / 1000) + 's' : Math.floor(ms / 60000) + 'm' + String(Math.floor(ms / 1000) % 60).padStart(2, '0') + 's'
+
+// What takt printed, as one line of plain text without its own name. Commands
+// for a terminal at the end are left out: the panel has its own buttons.
+export function said(text: any): string {
+  return String(text || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()
+    .replace(/^takt( [a-z]+)?: /, '').replace(/ takt (wake|machine set) \S+ (brings|--jobs on lets) .*$/, '').slice(0, 400)
+}
+
+// The same function as in dashboard.html.
+// mergeLog adds a part of a log to what is shown of it, the last 2000 lines
+// or 256 KB. A part from elsewhere than asked for is another log's: it
+// replaces what is there. The line the job is in the middle of (open) comes
+// with every part, and is never added to the text.
+export function mergeLog(log: any, part: any) {
+  const same = !!log && part.offset === log.next
+  let text: string = (same ? log.text : '') + part.text, cut: boolean = same ? log.cut : part.offset > 0
+  const lines = text.split('\n')
+  if (lines.length > 2001) {
+    text = lines.slice(-2001).join('\n')
+    cut = true
+  }
+  if (text.length > 262144) {
+    text = text.slice(-262144)
+    text = text.slice(text.indexOf('\n') + 1)
+    cut = true
+  }
+  const more = part.next > part.offset && part.next < part.size
+  return { text, open: part.open || '', next: part.next, cut, more, over: !more && part.state !== 'queued' && part.state !== 'running' }
+}
+
+// The line above an open log, "" for none.
+export function logHint(id: string, log: any): string {
+  if (!log.text && !log.open) return log.over ? 'It wrote no output' : 'No output yet'
+  return log.cut ? 'Earlier lines: takt logs ' + id : ''
+}
+
+export const jobID = /^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$/
+
+// A live job in the event log has its buttons on its own row.
+export function jobButtons(j: any): string[] {
+  if (!jobID.test(j.id || '') || (j.kind === 'recent' && ['queued', 'running'].includes(j.badge))) return []
+  if (j.kind === 'recent') return ['log']
+  return ['log', j.up && 'up', j.down && 'down', 'cancel'].filter(Boolean)
+}
+
 // Keep job colors consistent across themes and between cards and allocation bars.
 export const priorityColor = (p: string): string | undefined =>
   ({ P0: '#ff6938', P1: '#63aafa', P2: '#31c9bd', P3: '#939aa8' } as Record<string, string>)[p]
@@ -68,6 +115,7 @@ export function jobFields(j: any): [string, string][] {
   add('Features', d.features?.join(', ') || 'none')
   add('Machine', j.machine ? j.machine + (d.vm ? ' (' + d.vm + ')' : '') : d.pin && 'only ' + d.pin)
   if (d.step) add('Step', 'building its ' + d.step + ' (its timeout starts after)')
+  if (j.machine) add('Placed', d.placed)
   const live = j.measured_cpu || j.measured_mem || d.gpu
   if (!d.shares) {
     const asked = d.asked_cores && d.asked_cores !== d.cores ? ' (asked ' + d.asked_cores + ' cores)' : ''
@@ -97,6 +145,7 @@ export function jobFields(j: any): [string, string][] {
   const at = (name: string, ms: number) => ms && name + ' ' + clock(ms)
   add('Times', [at('queued', d.created), at('started', d.started), at('ended', d.ended)].filter(Boolean).join(' · '))
   if (j.kind === 'recent') add('Exit', j.badge + ' · exit ' + (j.exit_code || 0))
+  add('Artifacts', d.artifacts)
   add('Sizing', d.sizing)
   add('Memory', d.clamp)
   add('Job', j.id)
@@ -226,8 +275,16 @@ export function allowed(args: unknown): args is string[] {
       if (b === 'check') return args.length === 3 && machineName.test(c)
       return b === 'set' && args.length === 5 && machineName.test(c) && /^--[a-z][a-z-]*$/.test(args[3]) && /^[a-z0-9]+[mM]?$/.test(args[4])
     case 'wake':
+      return machineName.test(b) && (args.length === 2 || (args.length === 3 && c === '--no-wait'))
     case 'sleep':
-      return args.length === 2 && machineName.test(b)
+      return machineName.test(b) && (args.length === 2 || (args.length === 3 && c === '--requeue'))
+    case 'cancel':
+      return args.length === 2 && jobID.test(b)
+    case 'move':
+      return args.length === 5 && jobID.test(b) && (c === 'up' || c === 'down') && args[3] === '--past' && jobID.test(args[4])
+    case 'logs':
+      if (!jobID.test(b) || c !== '--json') return false
+      return args.length === 3 || (args.length === 5 && args[3] === '--offset' && /^[0-9]{1,15}$/.test(args[4]))
     case 'approve':
     case 'deny':
       return args.length === 2 && pairCode.test(b)
@@ -240,6 +297,13 @@ export function allowed(args: unknown): args is string[] {
       return b === 'skip-permissions' && args.length === 4 && /^[a-z][a-z0-9-]*$/.test(c) && (args[3] === 'on' || args[3] === 'off')
   }
   return false
+}
+
+/** How long a command may take, in ms. Ending the jobs on a machine takes up to
+ * 45 seconds, an older takt wake up to 3 minutes. A page waits 2 at most. */
+export function patience(args: string[]): number {
+  if (args[0] === 'wake' && args.length === 2) return 110_000
+  return ['wake', 'sleep', 'machine', 'cancel', 'move'].includes(args[0]) ? 90_000 : 30_000
 }
 
 /** The commands the panel may open in a terminal of the focused workspace. */

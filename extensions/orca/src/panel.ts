@@ -3,8 +3,8 @@
 // readings, charts, menus, wording, confirmations and refresh timing, drawn
 // with Orca's surfaces, text and borders. Change both together.
 import {
-  accountName, profileName, allocationCaption, clock, filterLog, jobColumns, jobFields, jobInfo, liveState, logSummary,
-  machineName, machineNotes, machineTitle, memory, pairCode, priorityColor, providerIcon, providers, queueLabel, reasonWidth, shares, sparkSize, statSpace,
+  accountName, profileName, allocationCaption, clock, elapsed, filterLog, jobButtons, jobColumns, jobFields, jobID, jobInfo, liveState, logHint, logSummary,
+  machineName, machineNotes, machineTitle, memory, mergeLog, pairCode, patience, priorityColor, said, providerIcon, providers, queueLabel, reasonWidth, shares, sparkSize, statSpace,
   summaryStats, thousands, tints, views
 } from './logic.ts'
 
@@ -64,13 +64,17 @@ const p = {
   menu: null as string | null, adjustments: new Map<string, string>(), search: null as string | null, code: null as string | null,
   invalidCode: false, filter: 'failed', logOpen: false, logTouched: false, hideIntro: false,
   drawers: new Set<string>(), hardware: new Set<string>(), expanded: new Set<string>(), showPermissions: false,
-  rename: null as any
+  rename: null as any,
+  // What is on its way, and what came of it, by the row it is about: "m:" and
+  // a machine, "j:" and a job, or "" for the top. And the one open job log.
+  acting: null as any, waking: new Map<string, any>(), said: new Map<string, any>(), log: null as any
 }
 let seen = ''
 // True while the page is being redrawn, when a field loses focus to the redraw.
 let drawing = false
 
 function reset(view: string) {
+  p.log = null
   p.code = p.menu = p.search = null
   p.invalidCode = false
   p.adjustments = new Map()
@@ -88,10 +92,12 @@ function reset(view: string) {
   seen = ''
 }
 
-const exec = (args: string[]): Promise<{ code: number; stdout: string }> => orca.plugin.request('takt', { args }, { timeoutMs: 35000 })
+const exec = (args: string[]): Promise<{ code: number; stdout: string; stderr?: string }> =>
+  orca.plugin.request('takt', { args }, { timeoutMs: patience(args) + 5000 })
 const openTab = (name: string, argv: string[]) => { orca.plugin.request('tab', { name, argv }).catch(() => {}) }
 
 async function fetchData(action: any = null) {
+  if (action && p.view === 'fleet') return act(action)
   if (p.busy || p.pending || (!action && p.refreshing)) return
   if (action && action.token !== p.token) return
   // Keep visible controls clickable during a background read. A confirmed
@@ -142,13 +148,13 @@ async function fetchData(action: any = null) {
         }
       }
       if (!p.data.pending_pairs) p.code = null
+      if (view === 'fleet') watchWaking()
     }
   } catch {
     if (p.token !== token || p.pending) return
     p.data = null
     seen = ''
     p.problem = action?.args[0] === 'gc' ? 'Check takt gc --dry-run on this host.'
-      : action && view === 'fleet' ? 'Check takt status on this host before trying again.'
       : action ? 'Check takt accounts on this host before trying again.'
       : 'Can’t load ' + view + '. Check the connection and run takt panel --json ' + view + ' on this host.'
   } finally {
@@ -161,6 +167,152 @@ async function fetchData(action: any = null) {
       render()
     }
   }
+}
+
+// Run a Fleet command beside the refreshes, so the panel stays live while
+// it takes its time, and show it on the row it is about.
+async function act(action: any) {
+  if (p.acting || p.pending || !p.data || p.data.demo || p.view !== 'fleet' || action.token !== p.token) return
+  const { key = '', args } = action
+  const run = p.acting = { key, text: action.doing || 'Working…', since: Date.now() }
+  p.said.delete(key)
+  // A read from before must not overwrite what follows the command.
+  p.token++
+  p.refreshing = p.busy = false
+  render()
+  const result = await exec(args).catch(() => null)
+  p.acting = null
+  if (!result || result.code !== 0) p.said.set(key, { bad: true, text: said(result?.stderr) || 'Takt gave no answer. Check takt status on this host before trying again.' })
+  else if (action.wake) p.waking.set(action.wake, { since: run.since, events: action.events })
+  else if (action.tell && said(result.stdout)) p.said.set(key, { text: said(result.stdout), bad: /can't reach/.test(result.stdout), asleep: args[0] === 'sleep' && 'soon' })
+  p.token++
+  p.refreshing = p.busy = false
+  p.due = 0
+  render()
+  fetchData()
+}
+
+// takt wake --no-wait only starts it. The machine is awake once it is
+// online, and its coordinator says so in an event when it doesn't come.
+function watchWaking() {
+  // "is going to sleep" is over once the machine slept and is back.
+  for (const [key, say] of p.said) if (say.asleep) {
+    const online = p.data.rows.find((r: any) => r.kind === 'machine' && 'm:' + r.title === key)?.host?.online
+    if (!online) say.asleep = 'now'
+    else if (say.asleep === 'now') p.said.delete(key)
+  }
+  for (const [name, wake] of p.waking) {
+    const m = p.data.rows.find((r: any) => r.kind === 'machine' && r.title === name)
+    const event = (p.data.log || []).find((r: any) => r.kind === 'event' && r.machine === name && !wake.events.includes(r.id))
+    const late = Date.now() - wake.since > 200000
+    if (m && !m.host?.online && !event && !late) continue
+    p.waking.delete(name)
+    if (m?.host?.online) p.said.set('m:' + name, { text: name + ' is awake' })
+    else if (m) p.said.set('m:' + name, { bad: true, text: event?.detail || name + " didn't come back yet. Check takt status on this host." })
+  }
+}
+
+// What is on its way or came of it, for one row.
+function note(key: string): HTMLElement[] {
+  const out = []
+  const wake = key.startsWith('m:') && p.waking.get(key.slice(2))
+  if (p.acting?.key === key) out.push(h('div', { class: 'small muted', role: 'status' }, p.acting.text + ' ' + elapsed(Date.now() - p.acting.since)))
+  else if (wake) out.push(h('div', { class: 'small muted', role: 'status' }, 'Waking ' + key.slice(2) + '… ' + elapsed(Date.now() - wake.since)))
+  const say = p.said.get(key)
+  if (say) out.push(h('div', { class: 'row top gap6 small ' + (say.bad ? 'amber' : 'muted'), role: 'status' }, h('div', { class: 'grow shrink any' }, say.text),
+    button('said-' + key, '×', () => { p.said.delete(key); render() }, 'tight muted', { title: 'Dismiss', 'aria-label': 'Dismiss' })))
+  return out
+}
+
+// A row that a click began on may have been read again before it ended.
+const listed = (r: any, rows: any[] = []) => rows.some(x => x === r || (x.kind === r.kind && (r.id ? x.id === r.id : x.title === r.title)))
+
+const managesJobs = () => !!p.data?.job_actions && !p.data.demo && p.view === 'fleet'
+
+// One log at a time, read only once someone opens it. Its element outlives
+// the redraws, which put it back into its job's row.
+function toggleJobLog(j: any) {
+  if (p.log?.id === j.id) {
+    p.log = null
+    render()
+    return
+  }
+  const text = h('span'), open = h('span', { class: 'muted' }), hint = h('div', { class: 'tiny muted any', role: 'status' }, 'Reading the log…')
+  const box = h('div', { class: 'joblog', tabindex: 0, role: 'log', 'aria-label': 'Log of job ' + j.id, hidden: true }, text, open)
+  const view = p.log = { id: j.id, el: h('div', { class: 'col gap8' }, hint, box), box, text, open, hint, log: null as any, end: true, top: 0 }
+  box.addEventListener('scroll', () => {
+    if (!box.isConnected) return
+    view.top = box.scrollTop
+    view.end = box.scrollTop + box.clientHeight >= box.scrollHeight - 4
+  })
+  readLog(view)
+  render()
+}
+
+async function readLog(view: any) {
+  if (p.log !== view) return
+  const again = (ms: number) => setTimeout(() => readLog(view), ms)
+  if (view.log && document.hidden) return again(2000)
+  const result = await exec(['logs', view.id, '--json', ...(view.log ? ['--offset', String(view.log.next)] : [])]).catch(() => null)
+  if (p.log !== view) return
+  let part: any = null
+  try {
+    if (result?.code === 0) part = JSON.parse(result.stdout)
+  } catch {}
+  if (typeof part?.text !== 'string') {
+    // Nothing read yet: say why and leave it at that.
+    showHint(view, view.log ? "Can't read the log now. Trying again…" : said(result?.stderr) || "Can't read the log. Check takt logs " + view.id + ' on this host.')
+    if (view.log) again(5000)
+    return
+  }
+  const was = view.log
+  view.log = mergeLog(was, part)
+  // Text nodes only: a log is whatever a command printed.
+  if (was && view.log.text.startsWith(was.text)) view.text.append(view.log.text.slice(was.text.length))
+  else view.text.textContent = view.log.text
+  view.open.textContent = view.log.open
+  view.box.hidden = !view.log.text && !view.log.open
+  showHint(view, logHint(view.id, view.log))
+  if (view.end) view.box.scrollTop = view.box.scrollHeight
+  if (!view.log.over) again(view.log.more ? 1 : 2000)
+}
+
+function showHint(view: any, text: string) {
+  view.hint.textContent = text
+  view.hint.hidden = !text
+}
+
+function mountLog() {
+  const slot = p.log && root.querySelector('.joblog-slot')
+  if (!slot || p.log.el.parentElement === slot) return
+  const { el, box, end, top } = p.log
+  slot.append(el)
+  box.scrollTop = end ? box.scrollHeight : top
+}
+
+function jobAction(j: any, what: string) {
+  if (!managesJobs() || !jobButtons(j).includes(what)) return
+  if (what === 'log') return toggleJobLog(j)
+  if (p.acting || p.busy || p.pending || !listed(j, p.data.rows)) return
+  const action = { key: 'j:' + j.id, token: p.token }
+  if (what === 'cancel') return confirmFleet('Cancel ' + j.title + '?', ['cancel', j.id],
+    { ...action, note: j.ask, doing: 'Cancelling…', yes: 'Cancel job', no: 'Keep it' })
+  if (jobID.test(j[what])) act({ ...action, args: ['move', j.id, what, '--past', j[what]], doing: 'Moving…' })
+}
+
+// What a person can do with an opened job, what came of it, and its log.
+function jobControls(j: any): HTMLElement[] {
+  const names = managesJobs() ? jobButtons(j) : []
+  if (!names.length) return []
+  const words: Record<string, string> = { log: 'Log', up: '↑', down: '↓', cancel: 'Cancel job' }
+  const open = p.log?.id === j.id
+  return [
+    h('div', { class: 'row wrap gap6' }, names.map(name => button(name + '-' + j.id, words[name], () => jobAction(j, name),
+      'outline' + (name === 'log' && open ? ' pressed' : '') + (name !== 'log' && p.acting ? ' muted' : ''),
+      name === 'log' ? { 'aria-pressed': String(open) } : name === 'cancel' ? {} : { title: 'Move ' + name + ' in the queue', 'aria-label': 'Move ' + name + ' in the queue' }))),
+    ...note('j:' + j.id),
+    ...(open ? [h('div', { class: 'joblog-slot' })] : [])
+  ]
 }
 
 function reviewScratch() {
@@ -273,10 +425,11 @@ function confirmation() {
   return h('div', { class: 'confirm' },
     h('div', { class: 'semibold' }, action.title),
     h('div', { class: 'small muted' }, 'This computer'),
-    action.impact && h('div', { class: 'small' }, action.impact),
+    action.note && h('div', { class: 'small' }, action.note),
+    action.impact && h('div', { class: 'small any' + (action.note ? ' muted' : '') }, action.impact),
     h('div', { class: 'row end gap6' },
-      button('cancel', 'Cancel', () => { p.pending = null; render() }),
-      button('confirm', 'Confirm', () => {
+      button('cancel', action.no || 'Cancel', () => { p.pending = null; render() }),
+      button('confirm', action.yes || 'Confirm', () => {
         if (p.pending !== action) return
         p.pending = null
         if (Date.now() < action.expires) fetchData(action)
@@ -284,21 +437,38 @@ function confirmation() {
       }, 'accent on-bg')))
 }
 
-function machineAction(m: any, title: string, args: string[]) {
-  if (p.data?.demo || p.busy || p.pending || p.view !== 'fleet' || !p.data?.rows.includes(m) || m.kind !== 'machine' ||
+function machineAction(m: any, title: string, args: string[], more: any = {}) {
+  if (p.data?.demo || p.busy || p.pending || p.view !== 'fleet' || !listed(m, p.data?.rows) || m.kind !== 'machine' ||
       !machineName.test(m.title)) return
-  confirmFleet(title + ' on ' + m.title + '?', args)
+  confirmFleet(more.title || title + ' on ' + m.title + '?', args, { key: 'm:' + m.title, doing: 'Changing ' + m.title + '…', ...more })
+}
+
+function wake(m: any) {
+  const doing = 'Waking ' + m.title + '…'
+  if (!p.data?.job_actions) return machineAction(m, 'Wake', ['wake', m.title], { doing, tell: true })
+  machineAction(m, 'Wake', ['wake', m.title, '--no-wait'],
+    { doing, wake: m.title, events: (p.data.log || []).filter((r: any) => r.kind === 'event').map((r: any) => r.id) })
+}
+
+// Under its jobs a machine sleeps only once they are back in the queue.
+function sleep(m: any) {
+  const manage = !!p.data?.job_actions
+  machineAction(m, 'Request sleep', ['sleep', m.title, ...(manage && m.host.requeue ? ['--requeue'] : [])], {
+    title: 'Put ' + m.title + ' to sleep?', note: manage ? m.host.sleep_ask : '', doing: 'Putting ' + m.title + ' to sleep…',
+    yes: 'Sleep', no: 'Leave it awake', tell: true
+  })
 }
 
 function eventAction(r: any, action: string) {
-  if (!p.data?.panel_actions || !p.data.log?.includes(r) || r.kind !== 'event' ||
+  if (!p.data?.panel_actions || !listed(r, p.data.log) || r.kind !== 'event' ||
       !/^[1-9][0-9]*$/.test(r.id) || !(action === 'dismiss' || (action === 'retry' && r.retryable))) return
-  confirmFleet((action === 'retry' ? 'Retry ' : 'Dismiss ') + r.title + '?', ['panel', action, r.id])
+  confirmFleet((action === 'retry' ? 'Retry ' : 'Dismiss ') + r.title + '?', ['panel', action, r.id],
+    { doing: action === 'retry' ? 'Retrying…' : 'Dismissing…' })
 }
 
-function confirmFleet(title: string, args: string[]) {
-  if (!p.data || p.data.demo || p.busy || p.pending || p.view !== 'fleet') return
-  p.pending = { token: p.token, expires: Date.now() + 30000, title, impact: 'takt ' + args.join(' '), args }
+function confirmFleet(title: string, args: string[], more: any = {}) {
+  if (!p.data || p.data.demo || p.busy || p.acting || p.pending || p.view !== 'fleet') return
+  p.pending = { ...more, token: p.token, expires: Date.now() + 30000, title, impact: 'takt ' + args.join(' '), args }
   watchConfirmation(p.pending)
   render()
 }
@@ -319,13 +489,13 @@ function input(key: string, value: string, placeholder: string, change: (value: 
 function settings(m: any) {
   const host = m.host
   const box = h('div', { class: 'menu' })
-  const toggle = (name: string, key: string, on: boolean, reason?: string) => {
+  const toggle = (name: string, key: string, on: boolean, reason?: string, more?: any) => {
     const mode = on ? 'off' : 'on'
     const title = 'Turn ' + name + ' ' + mode
     box.append(h('div', { class: 'row gap6' },
       label(name, 'grow'),
       reason ? label('Unavailable', 'muted')
-        : button(key, on ? 'On' : 'Off', () => machineAction(m, title, ['machine', 'set', m.title, '--' + key, mode]), 'on-bg ' + (on ? 'green' : 'muted'))))
+        : button(key, on ? 'On' : 'Off', () => machineAction(m, title, ['machine', 'set', m.title, '--' + key, mode], more), 'on-bg ' + (on ? 'green' : 'muted'))))
     if (reason) box.append(h('div', { class: 'muted' }, reason))
   }
   const adjust = (key: string, name: string, suffix: string, placeholder: any) => {
@@ -339,7 +509,9 @@ function settings(m: any) {
       }),
       button(key + '-reset', 'Reset', () => machineAction(m, 'Reset ' + name, ['machine', 'set', m.title, '--' + key, 'default']))))
   }
-  toggle('Take jobs', 'jobs', !host.paused)
+  toggle('Run jobs here', 'jobs', !host.paused, '', host.paused ? { title: 'Turn on Run jobs here on ' + m.title + '?', doing: 'Turning jobs on for ' + m.title + '…' }
+    : { title: 'Turn off Run jobs here on ' + m.title + '?', note: host.jobs_off_ask, doing: 'Stopping the jobs on ' + m.title + '…', tell: true })
+  if (host.jobs_note) box.append(h('div', { class: 'muted' }, host.jobs_note))
   if (!host.coordinator) {
     toggle('Auto-sleep', 'auto-sleep', host.auto_sleep, host.sleep_block)
     if (!host.sleep_block) adjust('auto-sleep-after', 'Idle minutes', 'm', Math.round(host.sleep_after / 60))
@@ -356,7 +528,7 @@ function settings(m: any) {
   const actions = h('div', { class: 'row gap6 wrap' })
   if (host.online) actions.append(button('check', 'Check again', () => machineAction(m, 'Check readiness', ['machine', 'check', m.title]), 'on-bg'))
   if (host.online && !host.coordinator && !host.sleep_block)
-    actions.append(button('sleep', 'Sleep', () => machineAction(m, 'Request sleep', ['sleep', m.title]), 'on-bg'))
+    actions.append(button('sleep', 'Sleep now', () => sleep(m), 'on-bg'))
   if (p.data.panel_actions) {
     const group = p.data.rows.filter((r: any) => r.kind === 'machine' && r.group === m.group)
     const idx = group.indexOf(m)
@@ -368,7 +540,9 @@ function settings(m: any) {
   return box
 }
 
-function expandedJob(j: any, width: number) {
+// Selecting the details closes the row again. What is under them, the job's
+// buttons and its log, has clicks of its own.
+function expandedJob(j: any, width: number, close: () => void, under: HTMLElement[]) {
   const line = h('div', { class: 'row wrap gap6' },
     mono(j.priority, 'chip', { style: { background: priority(j.priority) } }),
     h('div', { class: 'shrink semibold' }, j.title))
@@ -387,10 +561,12 @@ function expandedJob(j: any, width: number) {
   for (const [name, value] of jobFields(j)) {
     details.append(h('div', { class: stacked ? 'col gap1' : 'row top gap12' },
       name && h('div', { class: 'field muted' }, name),
-      h('div', { class: 'shrink pre' + (stacked ? '' : ' grow') }, value)))
+      h('div', { class: 'shrink pre any' + (stacked ? '' : ' grow') }, value)))
   }
   return h('div', { class: 'job open' },
-    h('div', { class: stacked ? 'col gap8' : 'row gap10' }, line, meta), details,
+    h('div', { class: 'col gap8 click', 'data-id': 'close-' + j.kind + '-' + j.id, onclick: close },
+      h('div', { class: stacked ? 'col gap8' : 'row gap10' }, line, meta), details),
+    under,
     h('div', { class: 'stripe', style: { background: priority(j.priority) } }))
 }
 
@@ -402,7 +578,7 @@ function jobCard(j: any, width: number) {
   if (recent) line.append(label(j.badge, 'tiny ' + (j.badge === 'done' ? 'green' : 'amber')))
   if (j.kind === 'queue') {
     line.append(label(queueLabel(j), 'fixed tiny muted', { style: { width: reasonWidth(width) } }))
-  } else if (j.warning) line.append(label(width >= 560 ? j.warning : '!', 'amber', { style: { 'max-width': 160 } }))
+  } else if (j.warning) line.append(label(width >= 560 ? j.warning : '!', 'amber', { style: { 'max-width': 200 } }))
   else if (columns.size) {
     line.append(
       mono(j.memory ? +(j.cpu || 0).toFixed(1) + (j.cpu === 1 ? ' core' : ' cores') : 'shared', 'right muted', { style: { width: 65 } }),
@@ -413,16 +589,18 @@ function jobCard(j: any, width: number) {
 }
 
 function job(j: any, width = p.width) {
-  const key = j.kind + '-' + j.id
-  const card = p.expanded.has(key) ? expandedJob(j, width) : jobCard(j, width)
+  // A row stays open when its job leaves the queue and starts.
+  const key = (j.kind === 'recent' ? 'recent-' : 'job-') + j.id
+  if (p.expanded.has(key)) return expandedJob(j, width, () => {
+    p.expanded.delete(key)
+    if (p.log?.id === j.id) p.log = null
+    render()
+  }, jobControls(j))
+  const card = jobCard(j, width)
   if (!j.id) return card
   return h('div', {
     class: 'click fixed', 'data-id': key,
-    onclick: () => {
-      if (p.expanded.has(key)) p.expanded.delete(key)
-      else p.expanded.add(key)
-      render()
-    }
+    onclick: () => { p.expanded.add(key); render() }
   }, card)
 }
 
@@ -591,10 +769,11 @@ function lane(machine: any, jobs: any[], width: number) {
     title.append(label(machine.highlight ? (jobs.length ? 'Running' : 'Idle') : machine.badge, 'small ' + (host?.readiness?.length ? 'amber' : 'muted')))
   }
   header.append(title)
-  if (host?.can_wake) header.append(button('wake-' + machine.title, 'Wake', () => machineAction(machine, 'Wake', ['wake', machine.title]), open ? '' : 'on-hover'))
+  if (host?.can_wake && !p.waking.has(machine.title)) header.append(button('wake-' + machine.title, 'Wake', () => wake(machine), open ? '' : 'on-hover'))
   if (host) header.append(button('settings-' + machine.title, '•••', () => { openMenu(machine); render() }, 'muted', { title: 'Machine settings' }))
   block.append(header)
   if (p.menu === machine.title && host) block.append(settings(machine))
+  block.append(...note('m:' + machine.title))
   if (host?.upgrade) block.append(label(host.upgrade, 'muted small'))
   for (const item of machineNotes(host, open)) block.append(h('div', { class: 'amber small' }, item))
   if (open && host) {
@@ -662,6 +841,11 @@ function fleet(content: HTMLElement) {
   const queue = rows.filter((r: any) => r.kind === 'queue')
   content.append(h('div', { class: 'row wrap between gap4 small fixed' },
     label(running.length + ' running · ' + queue.length + ' queued', 'semibold'), label(p.data.wait || '', 'muted')))
+  for (const problem of p.data.problems || []) content.append(h('div', { class: 'small amber any', style: { 'padding-top': 4 } }, problem))
+  // What came of something whose row is gone, or that has none.
+  const has = (key: string) => !!key && (key.startsWith('m:') ? hosts.some((m: any) => m.title === key.slice(2))
+    : [...running, ...queue, ...(p.data.log || [])].some((r: any) => r.id === key.slice(2) && jobButtons(r).length))
+  for (const key of new Set<string | undefined>([p.acting?.key, ...p.said.keys()])) if (key !== undefined && !has(key)) content.append(...note(key))
   if (p.data.draining) content.append(h('div', { class: 'amber' }, 'Draining · no new jobs start'))
   if (p.data.pending_pairs) {
     const pairs = h('div', { class: 'card gap5' }, label(p.data.pending_pairs + ' waiting to join', 'amber'))
@@ -673,7 +857,7 @@ function fleet(content: HTMLElement) {
         if (!pairCode.test(code)) { p.invalidCode = true; render(); return }
         p.invalidCode = false
         p.code = null
-        confirmFleet(action === 'approve' ? 'Allow the machine with this code to join?' : 'Deny this request?', [action, code])
+        confirmFleet(action === 'approve' ? 'Allow the machine with this code to join?' : 'Deny this request?', [action, code], { doing: 'Answering the request…' })
       }
       pairs.append(h('div', { class: 'small' }, 'Enter the code from the machine you want to join.'),
         input('code', p.code, 'Code on the joining machine', value => { p.code = value }, 'code'),
@@ -820,8 +1004,18 @@ function permissions(content: HTMLElement) {
 
 const root = h('div', { class: 'takt' })
 let drawn = ''
+// A click counts only on the button it began on, so nothing is redrawn while
+// one is pressed.
+let pressed = false
+document.addEventListener('pointerdown', e => { pressed = !!(e.target as Element).closest?.('button') }, true)
+for (const kind of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(kind, () => setTimeout(() => {
+  if (!pressed) return
+  pressed = false
+  render()
+}), true)
 
 function render() {
+  if (pressed) return
   const slim = p.width < 300, wideHeader = p.width > 980
   const [dot, status] = liveState(p)
   const pad = slim ? 8 : wideHeader ? 26 : 14
@@ -883,6 +1077,7 @@ function render() {
   drawing = false
   const list = root.querySelector('.content')
   if (list) list.scrollTop = scroll
+  mountLog()
   if (key) {
     const again = root.querySelector('[data-key="' + key + '"]') as HTMLInputElement | null
     if (again) {
@@ -905,5 +1100,7 @@ p.width = Math.round(root.getBoundingClientRect().width) || p.width
 render()
 fetchData()
 setInterval(() => {
+  // The time that something on its way has taken.
+  if (p.acting || p.waking.size) render()
   if (Date.now() >= p.due && !p.busy && !p.pending) fetchData()
 }, 1000)
