@@ -340,10 +340,39 @@ func TestExcludeWinsOverCopiesInData(t *testing.T) {
 	gitIn(t, dir, "commit", "-qam", "gone")
 	refused("moved there long ago", dir, had)
 
+	// Commits that no branch has any more. Each time, what is on the disk now
+	// is as it was before.
+	for what, commands := range map[string][]string{
+		"only a tag has it": {"commit -qam new", "tag kept", "reset -q --hard HEAD~1", "reflog expire --expire=now --all"},
+		"a stash":           {"stash -q"},
+		"an older stash":    {"stash -q", "stash apply -q", "checkout -q HEAD -- prod.json", "rm -q --cached Dockerfile", "stash -q"},
+		"a commit undone":   {"commit -qam new", "reset -q --hard HEAD~1"},
+	} {
+		dir := project(map[string]string{"prod.json": "a newer secret", "data/images/x.json": "a newer secret"})
+		for _, c := range commands {
+			gitIn(t, dir, strings.Fields(c)...)
+		}
+		refused(what, dir, "data/images/x.json has the content that prod.json had in an earlier commit, which exclude keeps on this machine")
+	}
+
 	lib := gitRepo(t, map[string]string{"takt.yml": "exclude: [cert.txt]\n", "cert.txt": "a certificate"})
 	dir = project(map[string]string{"data/images/c.txt": "a certificate"})
 	gitIn(t, dir, "submodule", "-q", "add", lib, "vendor/lib")
 	refused("a submodule's", dir, "data/images/c.txt has the content of vendor/lib/cert.txt, which exclude keeps")
+
+	// The folder's files are read to hash them, and not again to compare them
+	// with an old content of their size.
+	dir = project(map[string]string{"data/images/x.json": strings.ToUpper(secret)})
+	trace := filepath.Join(t.TempDir(), "git")
+	t.Setenv("GIT_TRACE", trace)
+	if _, _, err := f.ship(t, dir, nil); err != nil {
+		t.Error(err)
+	}
+	t.Setenv("GIT_TRACE", "")
+	if ran, err := os.ReadFile(trace); err != nil || !strings.Contains(string(ran), "git cat-file --batch") || strings.Contains(string(ran), "hash-object --no-filters") {
+		t.Errorf("git read the data folder: %v", err)
+	}
+	f.arrived()
 
 	// Another content of the same size, and one that says nothing.
 	dir = project(map[string]string{"data/images/x.json": strings.ToUpper(secret), "keys/none.json": "{}\n", "data/images/none.json": "{}\n"})

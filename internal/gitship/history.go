@@ -3,6 +3,8 @@ package gitship
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"maps"
@@ -144,8 +146,14 @@ func history(repoRoot string, revs, only []string, fn func(path, blob string)) e
 // rawDiff runs a git command that answers in the form of --raw -z, and calls
 // fn with each path in it and its new content's blob, all 0 for none.
 func rawDiff(repoRoot string, in io.Reader, args []string, fn func(path, blob string)) error {
+	return streamGitEnv(repoRoot, OwnEnv(), in, func(r *bufio.Reader) error { return readHistory(r, fn) }, args...)
+}
+
+// streamGitEnv runs a git command and has read read its answer as it comes.
+func streamGitEnv(repoRoot string, env []string, in io.Reader, read func(*bufio.Reader) error, args ...string) error {
 	FindGit()
 	cmd := gitCmd(append(ownRepoArgs(repoRoot), args...)...)
+	cmd.Env = env
 	cmd.Stdin = in
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -156,7 +164,7 @@ func rawDiff(repoRoot string, in io.Reader, args []string, fn func(path, blob st
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	err = readHistory(bufio.NewReader(out), fn)
+	err = read(bufio.NewReader(out))
 	if err != nil {
 		_ = cmd.Process.Kill()
 	}
@@ -201,18 +209,20 @@ func readHistory(r *bufio.Reader, fn func(path, blob string)) error {
 
 // EveryFile are the paths any branch of repoRoot ever had (PastFiles).
 func EveryFile(repoRoot string) ([]string, error) {
-	files, err := EveryContent(repoRoot)
-	return Paths(files), err
-}
-
-// EveryContent are the files any branch of repoRoot ever had, each with every
-// content it had (PastFiles).
-func EveryContent(repoRoot string) ([]File, error) {
 	revs := []string{"--branches", "--remotes"}
 	if _, err := outputGitEnv(repoRoot, OwnEnv(), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
 		revs = append(revs, "HEAD")
 	}
-	return PastFiles(repoRoot, revs...)
+	files, err := PastFiles(repoRoot, revs...)
+	return Paths(files), err
+}
+
+// EveryContent are the files that any commit of repoRoot's clone ever had,
+// each with every content it had (PastFiles): commits on a branch, those only
+// a tag or another ref has, the stashes, and what was amended or dropped, for
+// as long as git's reflogs name it.
+func EveryContent(repoRoot string) ([]File, error) {
+	return PastFiles(repoRoot, "--all", "--reflog")
 }
 
 // FilesOnDisk are the files in repoRoot: versioned, new and ignored ones.
@@ -221,10 +231,10 @@ func FilesOnDisk(repoRoot string) ([]string, error) {
 	return splitZ(out), err
 }
 
-// HoldPast finds the files on disk, given by their size, that hold what one
-// of past does, and the path of that. Empty files, {} and the like hide
-// nothing. Only files of an equal size are read.
-func HoldPast(repoRoot string, past []File, bySize map[int64][]string) (map[string]string, error) {
+// PastSums are the SHA-256 sums of what past, files of commits, held, each with
+// the path of one that did. It reads only contents of a size that alike takes,
+// and leaves out empty files, {} and the like, which hide nothing.
+func PastSums(repoRoot string, past []File, alike func(size int64) bool) (map[string]string, error) {
 	was := map[string]string{} // by blob
 	for _, f := range past {
 		if f.Blob != "" && !emptyBlobs[f.Blob] && strings.Trim(f.Blob, "0") != "" {
@@ -236,45 +246,66 @@ func HoldPast(repoRoot string, past []File, bySize map[int64][]string) (map[stri
 	}
 	// A clone made with --filter asks its server for none it lacks.
 	env := append(OwnEnv(), "GIT_NO_LAZY_FETCH=1")
-	sizes, err := pipeGitEnv(repoRoot, env, strings.NewReader(strings.Join(slices.Collect(maps.Keys(was)), "\n")+"\n"), "cat-file", "--batch-check=%(objectsize)")
+	sizes, err := pipeGitEnv(repoRoot, env, strings.NewReader(strings.Join(slices.Collect(maps.Keys(was)), "\n")+"\n"), "cat-file", "--batch-check=%(objectname) %(objectsize)")
 	if err != nil {
 		return nil, err
 	}
 	var read []string
-	seen := map[int64]bool{}
 	for l := range strings.Lines(sizes) {
-		if n, err := strconv.ParseInt(strings.TrimSpace(l), 10, 64); err == nil && !seen[n] {
-			seen[n] = true
-			read = append(read, bySize[n]...)
+		blob, size, _ := strings.Cut(strings.TrimSpace(l), " ")
+		if n, err := strconv.ParseInt(size, 10, 64); err == nil && alike(n) { // else it is missing
+			read = append(read, blob)
 		}
 	}
 	if len(read) == 0 {
 		return nil, nil
 	}
-	blobs, err := pipeGitEnv(repoRoot, env, strings.NewReader(strings.Join(read, "\n")+"\n"), "hash-object", "--no-filters", "--stdin-paths")
+	sums := map[string]string{}
+	err = streamGitEnv(repoRoot, env, strings.NewReader(strings.Join(read, "\n")+"\n"), func(r *bufio.Reader) error {
+		for _, blob := range read {
+			l, err := r.ReadString('\n')
+			if err != nil {
+				return err
+			}
+			size, ok := strings.CutPrefix(strings.TrimSpace(l), blob+" blob ")
+			n, err := strconv.ParseInt(size, 10, 64)
+			if !ok || err != nil {
+				return fmt.Errorf("git cat-file --batch: %q", l)
+			}
+			sum, err := ContentSum(io.LimitReader(r, n))
+			if err != nil {
+				return err
+			}
+			if sum != "" {
+				sums[sum] = was[blob]
+			}
+			if _, err := r.Discard(1); err != nil { // the line's end
+				return err
+			}
+		}
+		return nil
+	}, "cat-file", "--batch")
 	if err != nil {
 		return nil, err
 	}
-	same := map[string]string{} // by blob
-	held := strings.Fields(blobs)
-	if len(held) != len(read) {
-		return nil, fmt.Errorf("git hash-object: %d answers for %d files", len(held), len(read))
-	}
-	for _, b := range held {
-		if p, ok := was[b]; ok {
-			same[b] = p
+	return sums, nil
+}
+
+// ContentSum is the SHA-256 sum of what r holds, "" for {} and the like.
+func ContentSum(r io.Reader) (string, error) {
+	head := make([]byte, 64)
+	n, err := io.ReadFull(r, head)
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		if StandIn(head[:n]) {
+			return "", nil
 		}
+	} else if err != nil {
+		return "", err
 	}
-	if err := dropStandIns(repoRoot, same); err != nil {
-		return nil, err
-	}
-	out := map[string]string{}
-	for i, b := range held {
-		if p, ok := same[b]; ok {
-			out[read[i]] = p
-		}
-	}
-	return out, nil
+	h := sha256.New()
+	h.Write(head[:n])
+	_, err = io.Copy(h, r)
+	return hex.EncodeToString(h.Sum(nil)), err
 }
 
 // StandIn says whether content is {} or the like, which is no secret.

@@ -1,11 +1,8 @@
 package coord
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -37,17 +34,17 @@ func (d *jobData) checkSecretFiles(f *dataFolder) error {
 // what one that stays here does. Only files of an equal size are compared.
 func (d *jobData) checkContents(f *dataFolder) error {
 	names := map[string]string{} // by content
-	bySize := map[int64][]string{}
+	sizes := map[int64]bool{}
 	for _, file := range f.read.Manifest.Files {
 		if file.Size > 0 {
 			names[file.SHA256] = f.path + "/" + file.Path
-			bySize[file.Size] = append(bySize[file.Size], filepath.Join(f.root, filepath.FromSlash(f.path), filepath.FromSlash(file.Path)))
+			sizes[file.Size] = true
 		}
 	}
 	// same is the file of the folder that holds what the one at file does.
 	same := func(file string) (string, error) {
 		info, err := os.Stat(file)
-		if err != nil || !info.Mode().IsRegular() || len(bySize[info.Size()]) == 0 {
+		if err != nil || !info.Mode().IsRegular() || !sizes[info.Size()] {
 			return "", nil
 		}
 		sum, err := contentOf(file)
@@ -102,7 +99,7 @@ func (d *jobData) checkContents(f *dataFolder) error {
 				if root == f.root && strings.HasPrefix(p, f.path+"/") {
 					continue // looked at by its name
 				}
-				if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); err == nil && info.Mode().IsRegular() && len(bySize[info.Size()]) > 0 {
+				if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); err == nil && info.Mode().IsRegular() && sizes[info.Size()] {
 					alike = append(alike, p)
 				}
 			}
@@ -137,16 +134,15 @@ func (d *jobData) checkContents(f *dataFolder) error {
 					gone = append(gone, e)
 				}
 			}
-			held, err := gitship.HoldPast(root, gone, bySize)
+			// The few old contents are read, not the folder's files of their size.
+			sums, err := gitship.PastSums(root, gone, func(size int64) bool { return sizes[size] })
 			if err != nil {
 				return err
 			}
-			for file, p := range held {
-				rel, err := filepath.Rel(f.root, file)
-				if err != nil {
-					rel = file
+			for sum, p := range sums {
+				if copy := names[sum]; copy != "" {
+					return kept(copy, "that "+path.Join(sub, p)+" had", " in an earlier commit")
 				}
-				return kept(filepath.ToSlash(rel), "that "+path.Join(sub, p)+" had", " in an earlier commit")
 			}
 		}
 	}
@@ -161,17 +157,5 @@ func contentOf(file string) (string, error) {
 		return "", err
 	}
 	defer r.Close()
-	head := make([]byte, 64)
-	n, err := io.ReadFull(r, head)
-	if err == io.EOF || err == io.ErrUnexpectedEOF {
-		if gitship.StandIn(head[:n]) {
-			return "", nil
-		}
-	} else if err != nil {
-		return "", err
-	}
-	h := sha256.New()
-	h.Write(head[:n])
-	_, err = io.Copy(h, r)
-	return hex.EncodeToString(h.Sum(nil)), err
+	return gitship.ContentSum(r)
 }
