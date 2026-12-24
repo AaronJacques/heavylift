@@ -107,12 +107,12 @@ What the job needs:
                       past runs; 1 for a new name
   --gpu-mem MB        GPU memory it needs, in MB (without it: what its past
                       runs used)
-  --feature LIST      What it needs, comma-separated: darwin, windows
-                      (windows-vm for a fresh Windows VM, windows-native for
-                      a Windows machine of the fleet), xcode, ios-simulator,
-                      browser, arm64, amd64, or a GPU capability (cuda,
-                      nvenc, vaapi, vulkan, opengl, rocm, metal). Never a
-                      machine
+  --feature LIST      What it needs, comma-separated or repeated: darwin,
+                      windows (windows-vm for a fresh Windows VM,
+                      windows-native for a Windows machine of the fleet),
+                      xcode, ios-simulator, browser, arm64, amd64, or a GPU
+                      capability (cuda, nvenc, vaapi, vulkan, opengl, rocm,
+                      metal). Never a machine
   --isolation MODE    Execution policy: auto (default), isolated (project
                       container or VM), native (trusted host), sandbox (MXC)
   --priority CLASS    P0 landing, P1 checks (the default), P2 explore, P3

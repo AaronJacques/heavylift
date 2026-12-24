@@ -843,7 +843,7 @@ func runMachines(stateDir string) {
 func runSubmit(stateDir, sub string, args []string, block bool) {
 	fs := newFlags(sub)
 	o := defineRunFlags(fs)
-	prioStr, cores, mem, gpuMem, features, here := o.priority, o.cores, o.mem, o.gpuMem, o.features, o.here
+	prioStr, cores, mem, gpuMem, here := o.priority, o.cores, o.mem, o.gpuMem, o.here
 	jobName, cwd, groupID, noCache, canary := o.name, o.cwd, o.group, o.noCache, o.canary
 	timeoutSec, detach, fromHook := o.timeout, o.detach, o.fromHook
 	// Testing one machine (a new one, before it takes fleet jobs; Takt's
@@ -894,8 +894,8 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		fatal(err)
 	}
 	var featList []string
-	if *features != "" {
-		for _, f := range strings.Split(*features, ",") {
+	if len(o.features) > 0 {
+		for _, f := range strings.Split(strings.Join(o.features, ","), ",") {
 			f = strings.TrimSpace(f)
 			switch {
 			case f == "":
