@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -254,5 +256,104 @@ func TestDataSentWithoutAnAnswer(t *testing.T) {
 	}
 	if s.settle(nil); fmt.Sprint(s.arrived) != fmt.Sprint(want) {
 		t.Errorf("counted twice: %v", s.arrived)
+	}
+}
+
+// What exclude keeps here stays under any name: a copy in the data folder is
+// refused as one in the snapshot is.
+func TestExcludeWinsOverCopiesInData(t *testing.T) {
+	f := newDataFleet(t)
+	const secret = "the production secret"
+	refused := func(what, dir, want string) {
+		t.Helper()
+		_, _, err := f.ship(t, dir, nil)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), secret) {
+			t.Errorf("%s: %v\nwant %s", what, err, want)
+		}
+		f.nothingLeft(t, what)
+	}
+	project := func(files map[string]string) string {
+		t.Helper()
+		dir := dataProject(t, 2)
+		write(t, dir, map[string]string{"takt.yml": "exclude: [prod.json, keys/]\ndata: data/images\n", "prod.json": secret})
+		gitIn(t, dir, "add", "-A")
+		gitIn(t, dir, "commit", "-qm", "list")
+		write(t, dir, files)
+		return dir
+	}
+	backup := map[string]string{"data/images/prod-backup.json": secret}
+	const of = "data/images/prod-backup.json has the content of prod.json, which exclude keeps on this machine"
+
+	dir := project(backup)
+	refused("a copy", dir, of)
+	tree := filepath.Join(filepath.Dir(dir), "agent")
+	gitIn(t, dir, "worktree", "add", "-q", tree)
+	refused("from a worktree", tree, of)
+
+	dir = project(map[string]string{".gitignore": "/data/\n/keys/\n", "keys/live": "a live key", "data/images/k.txt": "a live key"})
+	refused("one that git ignores", dir, "data/images/k.txt has the content of keys/live, which exclude keeps")
+	tree = filepath.Join(filepath.Dir(dir), "agent")
+	gitIn(t, dir, "worktree", "add", "-q", tree)
+	write(t, tree, map[string]string{".gitignore": "/data/\n/keys/\n"})
+	refused("one that only the main checkout has", tree, "data/images/k.txt has the content of keys/live, which exclude keeps")
+
+	dir = project(backup)
+	if err := os.Remove(filepath.Join(dir, "prod.json")); err != nil {
+		t.Fatal(err)
+	}
+	const had = "data/images/prod-backup.json has the content that prod.json had in an earlier commit, which exclude keeps on this machine"
+	refused("moved there", dir, had)
+	gitIn(t, dir, "commit", "-qam", "gone")
+	refused("moved there long ago", dir, had)
+
+	lib := gitRepo(t, map[string]string{"takt.yml": "exclude: [cert.txt]\n", "cert.txt": "a certificate"})
+	dir = project(map[string]string{"data/images/c.txt": "a certificate"})
+	gitIn(t, dir, "submodule", "-q", "add", lib, "vendor/lib")
+	refused("a submodule's", dir, "data/images/c.txt has the content of vendor/lib/cert.txt, which exclude keeps")
+
+	// Another content of the same size, and one that says nothing.
+	dir = project(map[string]string{"data/images/x.json": strings.ToUpper(secret), "keys/none.json": "{}\n", "data/images/none.json": "{}\n"})
+	if j, _, err := f.ship(t, dir, nil); err != nil || j.Data[0].Files != 4 {
+		t.Errorf("no copies: %+v %v", j.Data, err)
+	}
+}
+
+// A file that takt.yml reads a secret from isn't sent as data, by its name or
+// by what it holds: it would travel and be kept unsealed.
+func TestSecretFilesAreNoData(t *testing.T) {
+	f := newDataFleet(t)
+	refused := func(what, dir, want string) {
+		t.Helper()
+		if _, _, err := f.ship(t, dir, nil); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "0123abcd") {
+			t.Errorf("%s: %v\nwant %s", what, err, want)
+		}
+		f.nothingLeft(t, what)
+	}
+	const yml = "secrets: { RAILS_MASTER_KEY: { from_file: config/master.key } }\n"
+	dir := dataProject(t, 2)
+	write(t, dir, map[string]string{".gitignore": "/data/\n/config/\n", "takt.yml": yml + "data: config\n", "config/master.key": "0123abcd", "config/a.txt": "a"})
+	refused("its folder", dir, "the data folder config holds config/master.key, from which takt.yml reads the secret RAILS_MASTER_KEY")
+
+	const copied = "data/images/1/k.txt has the content of config/master.key, from which takt.yml reads the secret RAILS_MASTER_KEY"
+	write(t, dir, map[string]string{"takt.yml": yml + "data: data/images\n", "data/images/1/k.txt": "0123abcd"})
+	refused("a copy", dir, copied)
+	gitIn(t, dir, "commit", "-qam", "secrets")
+	tree := filepath.Join(filepath.Dir(dir), "agent")
+	gitIn(t, dir, "worktree", "add", "-q", tree)
+	refused("a copy, from a worktree", tree, copied)
+
+	// Another job's secret, and one that only another branch names.
+	write(t, dir, map[string]string{"takt.yml": "data: data/images\njobs: { deploy: { run: x, " + strings.TrimSpace(yml) + " } }\n"})
+	refused("another job's", dir, copied)
+	gitIn(t, dir, "commit", "-qam", "for one job")
+	gitIn(t, dir, "worktree", "remove", "--force", tree)
+	gitIn(t, dir, "branch", "-q", "newer")
+	write(t, dir, map[string]string{"takt.yml": "data: data/images\n"})
+	gitIn(t, dir, "commit", "-qam", "none here")
+	refused("another branch's", dir, "data/images/1/k.txt has the content of config/master.key, from which the takt.yml of the branch ")
+
+	write(t, dir, map[string]string{"data/images/1/k.txt": "89abcdef"})
+	if _, _, err := f.ship(t, dir, nil); err != nil {
+		t.Errorf("of the same size: %v", err)
 	}
 }

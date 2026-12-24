@@ -125,7 +125,7 @@ func dropStandIns[T any](repoRoot string, m map[string]T) error {
 	blobs := slices.Sorted(maps.Keys(m))
 	data, err := readBlobs(repoRoot, blobs)
 	for i, b := range data {
-		if slices.Contains([]string{"", "{}", "[]", "null"}, string(bytes.TrimSpace(b))) {
+		if StandIn(b) {
 			delete(m, blobs[i])
 		}
 	}
@@ -201,12 +201,85 @@ func readHistory(r *bufio.Reader, fn func(path, blob string)) error {
 
 // EveryFile are the paths any branch of repoRoot ever had (PastFiles).
 func EveryFile(repoRoot string) ([]string, error) {
+	files, err := EveryContent(repoRoot)
+	return Paths(files), err
+}
+
+// EveryContent are the files any branch of repoRoot ever had, each with every
+// content it had (PastFiles).
+func EveryContent(repoRoot string) ([]File, error) {
 	revs := []string{"--branches", "--remotes"}
 	if _, err := outputGitEnv(repoRoot, OwnEnv(), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
 		revs = append(revs, "HEAD")
 	}
-	files, err := PastFiles(repoRoot, revs...)
-	return Paths(files), err
+	return PastFiles(repoRoot, revs...)
+}
+
+// FilesOnDisk are the files in repoRoot: versioned, new and ignored ones.
+func FilesOnDisk(repoRoot string) ([]string, error) {
+	out, err := outputGitEnv(repoRoot, OwnEnv(), "ls-files", "-z", "--cached", "--others")
+	return splitZ(out), err
+}
+
+// HoldPast finds the files on disk, given by their size, that hold what one
+// of past does, and the path of that. Empty files, {} and the like hide
+// nothing. Only files of an equal size are read.
+func HoldPast(repoRoot string, past []File, bySize map[int64][]string) (map[string]string, error) {
+	was := map[string]string{} // by blob
+	for _, f := range past {
+		if f.Blob != "" && !emptyBlobs[f.Blob] && strings.Trim(f.Blob, "0") != "" {
+			was[f.Blob] = f.Path
+		}
+	}
+	if len(was) == 0 {
+		return nil, nil
+	}
+	// A clone made with --filter asks its server for none it lacks.
+	env := append(OwnEnv(), "GIT_NO_LAZY_FETCH=1")
+	sizes, err := pipeGitEnv(repoRoot, env, strings.NewReader(strings.Join(slices.Collect(maps.Keys(was)), "\n")+"\n"), "cat-file", "--batch-check=%(objectsize)")
+	if err != nil {
+		return nil, err
+	}
+	var read []string
+	seen := map[int64]bool{}
+	for l := range strings.Lines(sizes) {
+		if n, err := strconv.ParseInt(strings.TrimSpace(l), 10, 64); err == nil && !seen[n] {
+			seen[n] = true
+			read = append(read, bySize[n]...)
+		}
+	}
+	if len(read) == 0 {
+		return nil, nil
+	}
+	blobs, err := pipeGitEnv(repoRoot, env, strings.NewReader(strings.Join(read, "\n")+"\n"), "hash-object", "--no-filters", "--stdin-paths")
+	if err != nil {
+		return nil, err
+	}
+	same := map[string]string{} // by blob
+	held := strings.Fields(blobs)
+	if len(held) != len(read) {
+		return nil, fmt.Errorf("git hash-object: %d answers for %d files", len(held), len(read))
+	}
+	for _, b := range held {
+		if p, ok := was[b]; ok {
+			same[b] = p
+		}
+	}
+	if err := dropStandIns(repoRoot, same); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for i, b := range held {
+		if p, ok := same[b]; ok {
+			out[read[i]] = p
+		}
+	}
+	return out, nil
+}
+
+// StandIn says whether content is {} or the like, which is no secret.
+func StandIn(content []byte) bool {
+	return slices.Contains([]string{"", "{}", "[]", "null"}, string(bytes.TrimSpace(content)))
 }
 
 // IgnoredFiles are the files in repoRoot that git ignores: no snapshot has them.

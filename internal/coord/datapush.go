@@ -128,6 +128,7 @@ type jobData struct {
 	repoRoot string
 	lists    config.Lists
 	warned   []string // what of lists was said
+	secrets  []config.SecretFile
 	folders  []*dataFolder
 	talk     dataTalk
 	away     string // why it goes to a machine it doesn't go to first, as said
@@ -232,6 +233,7 @@ func prepareData(ctx context.Context, cl *Client, p *project, j *model.Job) (*jo
 	d := &jobData{cl: cl, repoRoot: p.repoRoot}
 	d.opts, _ = ctx.Value(dataOptionsKey{}).(DataOptions)
 	d.talk.live = d.opts.Terminal
+	d.secrets = config.SecretFiles(p.repoRoot, p.cfg)
 	in := placeIn(p.repoRoot, p.cfgRoot)
 	for _, dir := range declared {
 		dir = path.Join(in, dir)
@@ -388,6 +390,9 @@ func (d *jobData) readFolder(ctx context.Context, f *dataFolder) (err error) {
 	if kept := slices.DeleteFunc(paths, func(p string) bool { return !keeps[p] }); len(kept) > 0 {
 		return fmt.Errorf("exclude keeps files of the data folder %s on this machine: %s (%d in all). Takt never sends these: move them out of the folder, or take them off the list", f.path, strings.Join(config.FirstOf(kept, 5), ", "), len(kept))
 	}
+	if err := d.checkSecretFiles(f); err != nil {
+		return err
+	}
 	dataListed()
 
 	total := f.list.Bytes()
@@ -399,6 +404,9 @@ func (d *jobData) readFolder(ctx context.Context, f *dataFolder) (err error) {
 		Progress: func(_ int, bytes int64) { done.Store(bytes) }})
 	stop()
 	if err != nil {
+		return err
+	}
+	if err := d.checkContents(f); err != nil {
 		return err
 	}
 	m := f.read.Manifest
