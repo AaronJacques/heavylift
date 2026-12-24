@@ -20,6 +20,12 @@ func TestAMachineShortOfMemorySendsOneJobBackAtATime(t *testing.T) {
 		{ID: "build", Machine: "flow", Priority: model.PriorityIdle, StartedAt: now.Add(-time.Minute)},
 	}
 	machines := []model.Machine{chalk, calm}
+	// A --here job would run a second time: it keeps its memory, and another goes.
+	here := model.Job{ID: "deploy", Machine: "chalk", Here: true, Priority: model.PriorityIdle, StartedAt: now.Add(-time.Minute)}
+	if none := c.shedForMemoryLocked(machines, []model.Job{here}, now); len(none) != 0 {
+		t.Fatalf("sent a --here job back: %+v", none)
+	}
+	running = append(running, here)
 
 	shed := c.shedForMemoryLocked(machines, running, now)
 	if len(shed) != 1 || shed[0].job.ID != "render-2" || shed[0].m.Name != "chalk" {

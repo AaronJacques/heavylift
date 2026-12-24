@@ -65,6 +65,14 @@ func TestJobsOffSaysWhatStays(t *testing.T) {
 			t.Errorf("got %q", got)
 		}
 	}
+	for want, ended := range map[string][]string{
+		"1 --here job was ended, and doesn't run again by itself (a)":        {"a"},
+		"2 --here jobs were ended, and don't run again by themselves (a, b)": {"a", "b"},
+	} {
+		if got := jobsOffLine(coord.PauseResult{Machine: m, Ended: ended}, now); !strings.Contains(got, "sleep or wake it; "+want+end) {
+			t.Errorf("got %q", got)
+		}
+	}
 }
 
 // A machine with Run jobs here off is "jobs off" in takt status, the name

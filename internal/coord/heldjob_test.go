@@ -299,6 +299,16 @@ type deadLink struct {
 func (d deadLink) begin(t *testing.T) {
 	t.Helper()
 	d.loseStop(func(context.Context) { d.drop() })
+	if d.j.Here {
+		// Jobs off ends a --here job. A coordinator from before put it back in
+		// the queue, and left one that it was stopping then to this one.
+		host, _, _ := d.c.store.GetMachine(d.name)
+		if !d.c.requeue(d.j.ID, host, "a test", RequeueStopWait) {
+			t.Fatal("not requeued")
+		}
+		d.held(t)
+		return
+	}
 	if res, err := d.c.StopUsing(d.name, true); err != nil || res.Requeued != 1 || len(res.Held) != 0 {
 		t.Fatalf("jobs off: %+v %v", res, err)
 	}

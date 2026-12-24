@@ -17,7 +17,8 @@ import (
 // (POST /worker/lid, then in every probe): the machine shows asleep (lid
 // closed), the jobs running there go straight back to the queue, as when
 // someone stops using a machine (no failure or retry counted), and it
-// takes none until its lid opens. Takt never wakes it meanwhile.
+// takes none until its lid opens. Takt never wakes it meanwhile. A --here
+// job stays: it sleeps with its machine, and goes on once that wakes.
 
 // LidStopWait is how long a job from a machine whose lid closed waits for
 // its run there to stop before it may start elsewhere: a machine on its
@@ -94,7 +95,7 @@ func (c *Coordinator) lidChanged(m model.Machine) {
 		c.triggerTick()
 		return
 	}
-	n, _ := c.requeueFrom(m, m.Name+"'s lid was closed; back to the queue", LidStopWait)
+	n, _, _ := c.requeueFrom(m, m.Name+"'s lid was closed; back to the queue", LidStopWait)
 	fmt.Fprintf(os.Stderr, "takt: %s's lid was closed; it is asleep and takes no jobs until it opens (%d running job(s) went back to the queue)\n", m.Name, n)
 	if n > 0 {
 		jobs := "its running job went"
@@ -150,7 +151,7 @@ func (c *Coordinator) setAsleep(name string, asleep bool, now time.Time) {
 		c.triggerTick()
 		return
 	}
-	n, _ := c.requeueFrom(m, m.Name+" went to sleep; back to the queue to run elsewhere", LidStopWait)
+	n, _, _ := c.requeueFrom(m, m.Name+" went to sleep; back to the queue to run elsewhere", LidStopWait)
 	fmt.Fprintf(os.Stderr, "takt: %s is going to sleep (%d running job(s) went back to the queue)\n", name, n)
 	if n > 0 {
 		jobs := "its running job went"

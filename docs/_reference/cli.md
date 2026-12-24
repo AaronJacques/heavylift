@@ -569,7 +569,7 @@ Overflow workers:
 
 How Takt uses it:
   --jobs on|off       Run jobs there, or nothing (its running jobs go back
-                      to the queue)
+                      to the queue, --here jobs end)
   --fallback on|off   Use it only while no other machine that could run a
                       job can be reached or woken: for a laptop you work on.
                       It never gets GPU jobs, and Takt never wakes it for

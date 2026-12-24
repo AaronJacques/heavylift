@@ -76,7 +76,7 @@ powercfg /change standby-timeout-ac 0
 
 Closing the lid always wins over Takt's jobs. A Windows worker keeps the machine awake while it runs jobs, and lets go the moment the lid closes, so Windows does what its lid action says.
 
-The jobs running there go back to the queue at once under the same ID, uncounted as failures or retries, and run elsewhere. The machine shows **asleep since 14:05 (lid closed)**, takes no jobs, and Takt doesn't wake it until the lid opens again. A lid action of "Do nothing" (a laptop docked with its lid shut) keeps its jobs running. Linux and macOS workers never hold a closed lid open, so those laptops sleep as they always do.
+The jobs running there go back to the queue at once under the same ID, uncounted as failures or retries, and run elsewhere. A `--here` job sleeps with the laptop instead and goes on once the lid opens. The machine shows **asleep since 14:05 (lid closed)**, takes no jobs, and Takt doesn't wake it until the lid opens again. A lid action of "Do nothing" (a laptop docked with its lid shut) keeps its jobs running. Linux and macOS workers never hold a closed lid open, so those laptops sleep as they always do.
 
 A Linux worker tells the coordinator just before its machine sleeps, for any reason (systemd 257 or later), so its jobs move to another machine at once and it shows **asleep** until it wakes. A machine that sleeps without a word, such as a Mac, drops off the network: its jobs move once it has been gone for 2 minutes, if another machine can take them.
 
@@ -110,7 +110,7 @@ takt machine set laptop --jobs off
 takt machine set laptop --jobs on
 ```
 
-Or turn **Run jobs here** off in its ⋯ menu on the dashboard. Its running jobs go back to the queue under the same id, uncounted as failures, and run elsewhere. `takt status` and the dashboard say **jobs off**: Takt runs nothing there and never wakes it until someone turns Run jobs here on again.
+Or turn **Run jobs here** off in its ⋯ menu on the dashboard. Its running jobs go back to the queue under the same id, uncounted as failures, and run elsewhere. A `--here` job there ends for good and says why. `takt status` and the dashboard say **jobs off**: Takt runs nothing there and never wakes it until someone turns Run jobs here on again.
 
 If Takt can't reach the machine, it can't stop a job there either. A job that only this machine could go on with, or that runs on a [fallback machine](/add-machines/#a-laptop-you-work-on), stays with it, so nothing runs twice. The command names such a job. Once the machine is back, the same command stops it; `takt cancel ID` gives it up at any time.
 

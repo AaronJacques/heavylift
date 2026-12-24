@@ -130,7 +130,7 @@ func TestStoppingAMachineSendsItsRunningJobToAnotherOne(t *testing.T) {
 	}
 }
 
-func TestAHereJobWaitsForItsStoppedMachineAndRunsWhenUsedAgain(t *testing.T) {
+func TestAJobWaitsForItsStoppedMachineAndRunsWhenUsedAgain(t *testing.T) {
 	hostJobs(t)
 	c, err := New(Config{StateDir: t.TempDir()})
 	if err != nil {
@@ -143,18 +143,18 @@ func TestAHereJobWaitsForItsStoppedMachineAndRunsWhenUsedAgain(t *testing.T) {
 	// its memory taken, and the job waited past the test's timeouts for
 	// room: the workers report an idle machine of a fixed size instead.
 	c.probeFn = idleProbe
-	// Another machine with room, which a --here job must never use.
+	// Another machine with room, which can't run the job.
 	_ = c.store.UpsertMachine(model.Machine{Name: "gpubox", Online: true, OS: "linux", Cores: 12, MemTotalMB: 32000, MemAvailMB: 30000, Features: []string{"linux"}})
 	linkWorker(t, c, "workstation", true)
 	c.StartLoops()
 
 	dir := t.TempDir()
-	j, err := c.Submit(model.Job{Command: twoRunsCommand(dir), Kind: "here", Detached: true, Here: true,
-		Needs: model.Needs{Cores: 1, MemMB: 256}})
+	j, err := c.Submit(model.Job{Command: twoRunsCommand(dir), Kind: "amd64 only", Detached: true,
+		Needs: model.Needs{Cores: 1, MemMB: 256, Features: []string{"amd64"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the --here job to start", 30*time.Second, func() bool {
+	waitFor(t, "the job to start", 30*time.Second, func() bool {
 		cur, _, _ := c.store.GetJob(j.ID)
 		_, err := os.Stat(filepath.Join(dir, "pid"))
 		return cur.State == model.StateRunning && cur.Machine == "workstation" && err == nil

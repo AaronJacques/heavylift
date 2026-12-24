@@ -50,7 +50,8 @@ func (c *Coordinator) selfName() string {
 
 // StopUsing stops using a machine (on), or uses it again. Stopping sends
 // every job running there back to the queue, but for those held there while
-// it is out of reach; stopping a stopped machine keeps the time it was first
+// it is out of reach, and ends the --here jobs, which Takt never runs twice by
+// itself; stopping a stopped machine keeps the time it was first
 // stopped, and stops what stayed there since. Either ends a drain.
 func (c *Coordinator) StopUsing(name string, on bool) (PauseResult, error) {
 	return c.stopUsing(name, on, false)
@@ -96,8 +97,8 @@ func (c *Coordinator) stopUsing(name string, on, toSleep bool) (PauseResult, err
 	}
 	res := PauseResult{Machine: m}
 	if on {
-		var held []model.Job
-		res.Requeued, held = c.requeueFrom(m, machineLabelFor(m)+" was stopped, so this job went back to the queue", RequeueStopWait)
+		var held, here []model.Job
+		res.Requeued, held, here = c.requeueFrom(m, machineLabelFor(m)+" was stopped, so this job went back to the queue", RequeueStopWait)
 		for _, j := range held {
 			if again {
 				break // said the first time
@@ -107,6 +108,11 @@ func (c *Coordinator) stopUsing(name string, on, toSleep bool) (PauseResult, err
 			fmt.Fprintf(os.Stderr, "takt: job %s: %s\n", j.ID, line)
 		}
 		res.Held = jobIDs(held)
+		for _, j := range here {
+			if c.endHere(j, "Run jobs here was turned off on "+m.Name) {
+				res.Ended = append(res.Ended, j.ID)
+			}
+		}
 	}
 	c.triggerTick()
 	return res, nil
@@ -114,23 +120,26 @@ func (c *Coordinator) stopUsing(name string, on, toSleep bool) (PauseResult, err
 
 // requeueFrom sends the jobs running on m back to the queue, with note in
 // each one's log, and returns how many it sent. Those that may go on there
-// out of Takt's reach (staysPut) stay, and are returned as held: whoever
+// out of Takt's reach (staysPut) stay, and are returned as held. So do --here
+// jobs, returned as here, which the queue would run a second time. Whoever
 // takes a machine's jobs away comes through here.
-func (c *Coordinator) requeueFrom(m model.Machine, note string, stopWait time.Duration) (n int, held []model.Job) {
+func (c *Coordinator) requeueFrom(m model.Machine, note string, stopWait time.Duration) (n int, held, here []model.Job) {
 	running, err := c.store.ListJobsByStates(model.StateRunning)
 	if err != nil {
-		return 0, nil
+		return 0, nil, nil
 	}
 	for _, j := range running {
 		switch {
 		case j.Machine != m.Name || j.AttachedTo != "":
 		case c.staysPut(j, m, time.Now()):
 			held = append(held, j)
+		case j.Here:
+			here = append(here, j)
 		case c.requeue(j.ID, m, note, stopWait):
 			n++
 		}
 	}
-	return n, held
+	return n, held, here
 }
 
 // RequeueStopWait bounds how long a job sent back to the queue waits for
@@ -327,7 +336,7 @@ func (c *Coordinator) jobsOn(name string) (jobs []model.Job) {
 // backToQueue makes a running job queued again as if just submitted, on a
 // new attempt, with no failure or retry counted.
 func backToQueue(j *model.Job) {
-	j.State, j.Starting, j.Held = model.StateQueued, false, false
+	j.State, j.Starting, j.Held, j.LimitThere = model.StateQueued, false, false, false
 	j.Machine, j.VM, j.PlaceNote = "", "", ""
 	j.OnFallback, j.Stopping, j.StopUnheard = false, nil, false
 	j.Requeues++
@@ -423,6 +432,7 @@ type PauseResult struct {
 	Machine  model.Machine `json:"machine"`
 	Requeued int           `json:"requeued"`
 	Held     []string      `json:"held,omitempty"`
+	Ended    []string      `json:"ended,omitempty"` // its --here jobs, which don't run again by themselves
 }
 
 func jobIDs(jobs []model.Job) (ids []string) {

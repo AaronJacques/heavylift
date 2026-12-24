@@ -23,7 +23,7 @@ import (
 // host: not when host said it was shutting down or going to sleep, which
 // ended the run or stopped it, nor when another regular machine can take
 // it, nor once j's command ended, which nothing would do twice. A --here
-// job runs nowhere else, and one on a fallback machine always stays: the
+// job runs nowhere else, so it stays with a machine that sleeps, too, and one on a fallback machine always stays: the
 // regular machine it stood in for is often back by then, and a laptop loses
 // its network far more often than its jobs. Its link says whether host is
 // within reach, not its record, which a drop reaches a moment later. Once
@@ -34,7 +34,7 @@ func (c *Coordinator) staysPut(j model.Job, host model.Machine, now time.Time) b
 
 // mayGoOnThere is staysPut whatever host's link says.
 func (c *Coordinator) mayGoOnThere(j model.Job, host model.Machine, now time.Time) bool {
-	if !j.CommandEndedAt.IsZero() || !host.ShutDownAt.IsZero() || host.Asleep() {
+	if !j.CommandEndedAt.IsZero() || !host.ShutDownAt.IsZero() || host.Asleep() && !j.Here {
 		return false
 	}
 	if j.Here || j.Held || j.OnFallback || host.Fallback {
@@ -63,6 +63,9 @@ func offlineSince(m model.Machine, now time.Time) string {
 
 // heldWords says why held job j doesn't run elsewhere, and how to end it.
 func heldWords(j model.Job, host model.Machine, now time.Time) string {
+	if host.Asleep() {
+		return fmt.Sprintf("%s is asleep since %s; the job sleeps with it and goes on once it wakes. takt cancel %s gives it up", host.Name, sched.SinceClock(host.AsleepSince, now), j.ID)
+	}
 	return fmt.Sprintf("%s; the job may still run there, so Takt doesn't start it twice. takt cancel %s gives it up", offlineSince(host, now), j.ID)
 }
 
@@ -72,7 +75,8 @@ func heldWords(j model.Job, host model.Machine, now time.Time) string {
 // nothing it did failed (the reaper stops its run on m if m comes back), or
 // lost, its time having run out while it was held. A held job that may never
 // have started waits for m to say, whatever the clock says: it can neither
-// run elsewhere nor be started again unasked.
+// run elsewhere nor be started again unasked. So does a --here job
+// whose machine may sleep (leaveLimitThere).
 func (c *Coordinator) waitForRun(ctx context.Context, j model.Job, m model.Machine, logFile io.Writer) (linked, over bool) {
 	said, until := false, time.Now().Add(AbandonedAfter)
 	j.Held = c.noteHeld(j, m)
@@ -156,8 +160,9 @@ func goneFor(m model.Machine, now time.Time) bool {
 
 // heldThere is a job running on m, which has been gone for so long that it
 // may have fallen asleep under the job and only a wake brings it back, or nil.
+// One that said it goes to sleep was sent there by a person: Takt leaves it.
 func heldThere(m model.Machine, running []model.Job, now time.Time) *model.Job {
-	if m.CommandPower || !goneFor(m, now) {
+	if m.CommandPower || m.Asleep() || !goneFor(m, now) {
 		return nil
 	}
 	for i := range running {

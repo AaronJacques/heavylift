@@ -98,7 +98,7 @@ func (c *Coordinator) WebHandler() http.Handler {
 				conflict(w, err)
 				return
 			}
-			writeJSON(w, map[string]any{"machine": res.Machine.Name, "paused_since": res.Machine.PausedSince, "requeued": res.Requeued, "held": res.Held}, nil)
+			writeJSON(w, map[string]any{"machine": res.Machine.Name, "paused_since": res.Machine.PausedSince, "requeued": res.Requeued, "held": res.Held, "ended": res.Ended}, nil)
 		}
 	}
 	// A machine asking to join through the installer: approve or deny it.

@@ -1191,6 +1191,10 @@ type Job struct {
 	// machine restarted under it and lost its run.
 	RunnerLost int `json:"runner_lost,omitempty"`
 
+	// LimitThere says that only its machine ends it at its time limit: a
+	// --here job that was out of sight, whose machine may have slept with it.
+	LimitThere bool `json:"limit_there,omitempty"`
+
 	// CommandEndedAt is when its command ended, once Takt began bringing
 	// back its artifacts: the job is running until they are here, and its
 	// timeout counts no further.
@@ -1284,9 +1288,9 @@ func (j Job) WindowsDeclared() bool { return j.WindowsSetup != "" || len(j.Windo
 
 // Deadline is when the job times out: TimeoutSec after it started, not
 // counting the build of its project's Windows image. Zero means never, as
-// once its command has ended.
+// once its command has ended, or that its machine alone knows.
 func (j Job) Deadline() time.Time {
-	if j.TimeoutSec <= 0 || j.StartedAt.IsZero() || !j.CommandEndedAt.IsZero() {
+	if j.TimeoutSec <= 0 || j.StartedAt.IsZero() || !j.CommandEndedAt.IsZero() || j.LimitThere {
 		return time.Time{}
 	}
 	return j.StartedAt.Add(time.Duration(j.TimeoutSec)*time.Second + time.Duration(j.SetupSec*float64(time.Second)))

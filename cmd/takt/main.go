@@ -2042,6 +2042,12 @@ func jobsOffLine(res coord.PauseResult, now time.Time) string {
 	} else if res.Requeued > 1 {
 		became = append(became, fmt.Sprintf("the %d jobs running there went back to the queue", res.Requeued))
 	}
+	switch n := len(res.Ended); {
+	case n == 1:
+		became = append(became, fmt.Sprintf("1 --here job was ended, and doesn't run again by itself (%s)", res.Ended[0]))
+	case n > 1:
+		became = append(became, fmt.Sprintf("%d --here jobs were ended, and don't run again by themselves (%s)", n, strings.Join(res.Ended, ", ")))
+	}
 	runs := "runs"
 	switch n := len(res.Held); {
 	case n == 1:

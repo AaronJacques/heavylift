@@ -809,6 +809,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
 	// The coordinator's own, never the request's.
 	j.SubmitHash, j.Starting, j.Held, j.RunnerLost, j.HandedBack = "", false, false, 0, false
+	j.LimitThere = false
 	j.OnFallback, j.Stopping, j.StopUnheard = false, nil, false
 	j.QueueAt, j.QueueIn, j.MoveUp, j.MoveDown = time.Time{}, "", "", ""
 	forgetResult(&j)
@@ -1708,6 +1709,9 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		fmt.Fprintf(logFile, "takt: the link to %s failed as the job was starting (%v); once it reconnects, Takt asks it whether the job started\n", c.hostOf(m).Name, missed)
 	}
 	for {
+		if unseen && j.Here && !j.LimitThere && mayBeAsleep(c.hostNow(m)) {
+			j = c.leaveLimitThere(j)
+		}
 		if dropped {
 			linked, over := c.waitForRun(ctx, j, m, logFile)
 			if over {
@@ -1982,7 +1986,7 @@ func (c *Coordinator) endWithoutArtifacts(j model.Job, m model.Machine, why stri
 }
 
 // handleMemoryCapOOM ends a run stopped at its memory cap: it goes back to
-// the queue once with 1.5x the memory, else it is lost. Either way its log
+// the queue once with 1.5x the memory, else, or if it is a --here job, it is lost. Either way its log
 // gets one line that says so, and nothing calls it an infra failure.
 func (c *Coordinator) handleMemoryCapOOM(j model.Job, m model.Machine, capMemMB, peakMemMB int, reason string, logFile io.Writer) {
 	m = c.hostOf(m) // history, sizing and failures count against the physical machine
@@ -2011,7 +2015,7 @@ func (c *Coordinator) handleMemoryCapOOM(j model.Job, m model.Machine, capMemMB,
 			_, _ = fmt.Fprintf(logFile, "\ntakt: %s\n", line)
 		}
 	}
-	if j.Retries == 0 && bumped > capMemMB {
+	if !j.Here && j.Retries == 0 && bumped > capMemMB {
 		if _, ok := c.updateRun(j, func(cur *model.Job) {
 			cur.Retries++
 			cur.Needs.MemMB = bumped
@@ -2028,6 +2032,8 @@ func (c *Coordinator) handleMemoryCapOOM(j model.Job, m model.Machine, capMemMB,
 		return
 	}
 	switch {
+	case j.Here:
+		stopped += "; " + notRerun + ", with more --mem"
 	case j.Retries > 0:
 		stopped += "; it was retried once already, so ask for more with --mem"
 	default:
@@ -2054,7 +2060,7 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 		c.finishJob(j, model.StateLost, 1, peakMemMB, 0, 0, reason, "", m)
 		return
 	}
-	if strings.HasPrefix(reason, worker.MovedRequeue) {
+	if strings.HasPrefix(reason, worker.MovedRequeue) && !j.Here {
 		c.updateRun(j, func(cur *model.Job) {
 			backToQueue(cur) // a new attempt, with no failure or retry counted
 			cur.Reason = reason

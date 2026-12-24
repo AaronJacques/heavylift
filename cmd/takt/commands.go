@@ -186,7 +186,7 @@ func defineMachineSetFlags(fs *flag.FlagSet) *machineSetOptions {
 	o := &machineSetOptions{
 		wakeCommand:  fs.String("wake-command", "", "Coordinator command to start an overflow worker (set both commands, or clear both with empty strings)"),
 		sleepCommand: fs.String("sleep-command", "", "Coordinator command to stop the worker when idle"),
-		jobs:         fs.String("jobs", "", "Run jobs there, or nothing (its running jobs go back to the queue)"),
+		jobs:         fs.String("jobs", "", "Run jobs there, or nothing (its running jobs go back to the queue, --here jobs end)"),
 		auto:         fs.String("auto-sleep", "", "Sleep it when idle (after 10 minutes unless --auto-sleep-after says otherwise), and wake it when queued work needs it"),
 		autoAfter:    fs.String("auto-sleep-after", "", "How long it stays idle before auto-sleep puts it to sleep, such as 5m or 1h, from 1m to 24h (default: 10m)"),
 		interactive:  fs.String("interactive", "", "Someone uses it: Takt keeps cores and memory free for them, and runs jobs at the lowest priority"),
