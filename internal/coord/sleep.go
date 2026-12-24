@@ -241,8 +241,8 @@ func (c *Coordinator) setAsleepSince(name string, since time.Time) error {
 var NotAsleepAfter = 2 * time.Minute
 
 // stillAwake undoes the sleep of a machine whose worker still answers
-// NotAsleepAfter after Takt put it to sleep, so it takes jobs again, and
-// logs why with what its worker saw of the attempt.
+// NotAsleepAfter after Takt put it to sleep, so it takes jobs again unless
+// they are off there, and logs why with what its worker saw of the attempt.
 func (c *Coordinator) stillAwake(m *model.Machine, now time.Time) {
 	if !m.Asleep() || m.LidClosed || now.Sub(m.AsleepSince) < NotAsleepAfter {
 		return
@@ -254,7 +254,11 @@ func (c *Coordinator) stillAwake(m *model.Machine, now time.Time) {
 	why := attempt.Describe()
 	fmt.Fprintf(os.Stderr, "takt: %s didn't go to sleep (%s)\n", m.Name, why)
 	m.AsleepSince = time.Time{}
-	_, _ = c.addEvent(m.Name, WorkerEvent{Kind: "sleep", Text: fmt.Sprintf("%s didn't go to sleep (%s); it takes jobs again", m.Name, why)})
+	state := "it takes jobs again"
+	if m.Paused() { // as after takt sleep --requeue
+		state = "it is awake, with Run jobs here off"
+	}
+	_, _ = c.addEvent(m.Name, WorkerEvent{Kind: "sleep", Text: fmt.Sprintf("%s didn't go to sleep (%s); %s", m.Name, why, state)})
 }
 
 // WokeSilence is how long an asleep machine's worker must have been silent

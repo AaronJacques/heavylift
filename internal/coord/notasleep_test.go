@@ -48,6 +48,19 @@ func TestAMachineThatStillAnswersDidntSleep(t *testing.T) {
 		t.Fatalf("events %+v", events)
 	}
 
+	// With its jobs off, as takt sleep --requeue leaves them, it takes none.
+	if _, err := c.StopUsing(m.Name, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.setAsleepSince(m.Name, asleep); err != nil {
+		t.Fatal(err)
+	}
+	m, _, _ = c.store.GetMachine(m.Name)
+	_ = c.probeRemote(m, false)
+	if events, _ = c.store.ListEvents(10); len(events) != 2 || !strings.HasSuffix(events[0].Text, "is not supported.); it is awake, with Run jobs here off") {
+		t.Fatalf("with its jobs off: %+v", events)
+	}
+
 	// A call that returned at once, and a worker that says nothing.
 	for _, c := range []struct {
 		a    *model.SleepAttempt
