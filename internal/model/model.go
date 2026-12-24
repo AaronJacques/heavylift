@@ -1632,6 +1632,18 @@ type MachineStatus struct {
 	Runs []Capability `json:"capabilities,omitempty"`
 }
 
+// Problems says, a sentence each, what keeps other machines or the dashboard
+// from reaching the coordinator now.
+func (st StatusSummary) Problems() (out []string) {
+	if st.LinkProblem != "" {
+		out = append(out, "No other machine reaches the coordinator ("+st.LinkProblem+"). It keeps trying.")
+	}
+	if st.WebProblem != "" {
+		out = append(out, "The dashboard isn't up ("+st.WebProblem+"). The coordinator keeps trying.")
+	}
+	return out
+}
+
 // StandInWords says what a machine's sleep means for its jobs while Takt may
 // not wake it for them, as with its jobs off, or "" without a machine that
 // stands in for it.

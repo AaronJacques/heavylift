@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -54,10 +55,11 @@ func (c *Coordinator) WebHandler() http.Handler {
 		writeJSON(w, st, err)
 	})
 	// Waking and sleeping a machine, stopping and using it again, auto-sleep,
-	// Interactive mode, what it runs and checking its power again are what the dashboard
-	// changes. They answer only this machine, and only requests with a
-	// header a cross-site form or image can't send, so another site open in
-	// the browser can't trigger them.
+	// Interactive mode, what it runs, checking its power again, cancelling a
+	// job and moving it in the queue are what the dashboard changes. They
+	// answer only this machine, and only requests with a header a cross-site
+	// form or image can't send, so another site open in the browser can't
+	// trigger them.
 	type dashReq struct {
 		Machine string `json:"machine"`
 		On      *bool  `json:"on"`
@@ -66,13 +68,20 @@ func (c *Coordinator) WebHandler() http.Handler {
 		Seconds *int `json:"seconds,omitempty"` // for /api/auto-sleep-after
 		Cores   *int `json:"cores,omitempty"`   // for /api/interactive-keep
 		MemMB   *int `json:"mem_mb,omitempty"`  // for /api/interactive-keep
+		Requeue bool `json:"requeue,omitempty"` // for /api/sleep: under its jobs, as takt sleep --requeue
 	}
-	machineFrom := func(w http.ResponseWriter, r *http.Request, what string) (dashReq, bool) {
+	fromHere := func(w http.ResponseWriter, r *http.Request, what string) bool {
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
 		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() || r.Header.Get("X-Takt") != "1" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": what + " works only from this machine's dashboard"})
+			return false
+		}
+		return true
+	}
+	machineFrom := func(w http.ResponseWriter, r *http.Request, what string) (dashReq, bool) {
+		if !fromHere(w, r, what) {
 			return dashReq{}, false
 		}
 		var req dashReq
@@ -103,11 +112,7 @@ func (c *Coordinator) WebHandler() http.Handler {
 	}
 	// A machine asking to join through the installer: approve or deny it.
 	mux.HandleFunc("POST /api/pairs/{code}/{decision}", func(w http.ResponseWriter, r *http.Request) {
-		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() || r.Header.Get("X-Takt") != "1" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "approving a machine works only from this machine's dashboard"})
+		if !fromHere(w, r, "approving a machine") {
 			return
 		}
 		d := r.PathValue("decision")
@@ -251,11 +256,80 @@ func (c *Coordinator) WebHandler() http.Handler {
 		if !ok {
 			return
 		}
-		if err := c.Sleep(req.Machine); err != nil {
+		var res SleepResult
+		var err error
+		if req.Requeue {
+			res, err = c.SleepRequeue(req.Machine)
+		} else {
+			err = c.Sleep(req.Machine)
+		}
+		if err != nil {
 			conflict(w, err)
 			return
 		}
-		writeJSON(w, map[string]any{"machine": req.Machine, "asleep": true}, nil)
+		writeJSON(w, map[string]any{"machine": req.Machine, "asleep": true, "requeued": res.Requeued, "jobs_off": res.JobsOff}, nil)
+	})
+	// A job's buttons: its log, its place in the queue, and cancelling it. A
+	// log can hold anything a command printed, so reading one answers only
+	// this machine too, though it changes nothing.
+	refused := func(w http.ResponseWriter, err error) {
+		status, own := http.StatusConflict, (*statusError)(nil)
+		if errors.As(err, &own) {
+			status = own.status
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+	}
+	mux.HandleFunc("GET /api/jobs/{id}/log", func(w http.ResponseWriter, r *http.Request) {
+		if !fromHere(w, r, "reading a job's log") {
+			return
+		}
+		offset := int64(-1) // its end
+		if at := r.URL.Query().Get("offset"); at != "" {
+			var err error
+			if offset, err = strconv.ParseInt(at, 10, 64); err != nil || offset < 0 {
+				http.Error(w, `{"error":"from which offset?"}`, http.StatusBadRequest)
+				return
+			}
+		}
+		part, err := c.LogPart(r.PathValue("id"), offset)
+		if err != nil {
+			refused(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, part, nil)
+	})
+	mux.HandleFunc("POST /api/jobs/{id}/move", func(w http.ResponseWriter, r *http.Request) {
+		if !fromHere(w, r, "moving a job") {
+			return
+		}
+		var req struct {
+			Direction string `json:"direction"`
+			Past      string `json:"past"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Past == "" {
+			http.Error(w, `{"error":"which way, and past which job?"}`, http.StatusBadRequest)
+			return
+		}
+		res, err := c.MoveJob(r.PathValue("id"), req.Direction, req.Past)
+		if err != nil {
+			refused(w, err)
+			return
+		}
+		writeJSON(w, res, nil)
+	})
+	mux.HandleFunc("POST /api/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if !fromHere(w, r, "cancelling a job") {
+			return
+		}
+		id := r.PathValue("id")
+		if err := c.Cancel(id, "cancelled from the dashboard"); err != nil {
+			refused(w, &statusError{http.StatusNotFound, err.Error()})
+			return
+		}
+		writeJSON(w, map[string]string{"cancelled": id}, nil)
 	})
 	mux.HandleFunc("POST /api/wake", func(w http.ResponseWriter, r *http.Request) {
 		req, ok := machineFrom(w, r, "waking")
@@ -276,11 +350,7 @@ func (c *Coordinator) WebHandler() http.Handler {
 	// The order of the machines, as someone dragged them on the dashboard:
 	// kept on the coordinator, so every browser shows the same.
 	mux.HandleFunc("POST /api/machine-order", func(w http.ResponseWriter, r *http.Request) {
-		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() || r.Header.Get("X-Takt") != "1" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "ordering machines works only from this machine's dashboard"})
+		if !fromHere(w, r, "ordering machines") {
 			return
 		}
 		var req struct {
@@ -300,11 +370,7 @@ func (c *Coordinator) WebHandler() http.Handler {
 	// The event log: dismiss a line, or retry what failed (the machine
 	// starts it again now).
 	event := func(w http.ResponseWriter, r *http.Request, what string) (int64, bool) {
-		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() || r.Header.Get("X-Takt") != "1" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": what + " works only from this machine's dashboard"})
+		if !fromHere(w, r, what) {
 			return 0, false
 		}
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)

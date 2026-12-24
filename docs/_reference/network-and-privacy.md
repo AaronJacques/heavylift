@@ -91,12 +91,14 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17742:127.0.0.1:7742 home-server
 ```
 
 Open `http://127.0.0.1:17742` on the laptop. Stop SSH to close the tunnel.
-Anyone able to use that local port can operate the dashboard, including
-approving machines. For fleet status alone, the Herdr Fleet view needs no
+Anyone able to use that local port can operate the dashboard: approve
+machines, put them to sleep, cancel and move jobs, and read job logs, which
+hold whatever a command printed. For fleet status alone, the Herdr Fleet view needs no
 port forwarding.
 
 Setting `--web 0.0.0.0:7742` exposes status and live events over HTTP
 without a login on every IPv4 interface. Direct remote requests can only
-read. Keep this port off the public internet.
+read that: job logs and every button answer only the coordinator's own machine.
+Keep this port off the public internet.
 
 The dashboard page loads its fonts from Google Fonts in the browser that opens it. This site, takt.now, serves its own fonts and counts page views with [Plausible](https://plausible.io/data-policy), hosted at stats.paolino.me, which sets no cookies and stores no personal data.

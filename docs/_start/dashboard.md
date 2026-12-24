@@ -50,6 +50,14 @@ Open **Hardware details** in Fleet on the web or in Herdr. The worker measures i
 
 The free space reading covers the worker’s disk. Your own build caches can live elsewhere. See [a cleanup command of your own]({{ '/add-machines/#a-cleanup-command-of-your-own' | relative_url }}) to free those too.
 
+## How do I move or cancel a job?
+
+Select the job. In **Queue**, the arrows move it past the job above or below it in its priority class. If the queue changed since the page last showed it, nothing moves and the row says so. **Cancel job** asks first and says whether the job is waiting or already running.
+
+## How do I put a machine to sleep?
+
+Open the machine's **⋯** menu and select **Sleep now**. If jobs run there, the dashboard first says how many go back to the queue and start over. **Run jobs here** then stays off, so those jobs don't wake the machine again, until you turn it on. If a [fallback machine]({{ '/add-machines/' | relative_url }}#a-laptop-you-work-on) can take over, the question names it. Ending the jobs can take up to 45 seconds.
+
 ## Which agent started this job?
 
 Select a running job under its machine. The colored edge shows its priority. **Asked by** identifies the requester and session when available. **Project**, **Machine** and **Times** help you distinguish similar jobs.
@@ -58,7 +66,9 @@ Compare **Asked** with **Uses** to see how much of its request a job actually ne
 
 ## What happened to a finished job?
 
-Open **Event log** and search by job, project, machine or agent. Select **Failed** to include jobs lost when a worker disconnected. Expand a run for its exit code and recorded peak usage. Copy the job ID to read its output in a terminal.
+Open **Event log** and search by job, project, machine or agent. Select **Failed** to include jobs lost when a worker disconnected. Expand a run for its exit code and recorded peak usage. If its artifacts didn't come back, **Artifacts** says why.
+
+Select **Log** to read a job's output, while it runs or after. The page keeps the last 2,000 lines and loads nothing until you ask. For all of it, copy the job ID and use a terminal.
 
 ```sh
 takt logs JOB_ID
