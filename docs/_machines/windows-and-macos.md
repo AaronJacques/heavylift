@@ -45,7 +45,7 @@ After you enable it, Linux container jobs run in one Linux VM that starts on dem
 
 ## Windows
 
-Use `--feature windows` for automatic placement in MXC on a joined Windows PC or in a fresh Windows 11 VM. Use `--feature windows-vm` to require a guest. Combining it with `windows-native` or `--here` stops the job before execution.
+Use `--feature windows` for automatic placement in MXC on a joined Windows PC or in a fresh Windows 11 VM. Use `--feature windows-vm` to require a guest. Combining it with `windows-native` or `--here` stops the job before execution. With neither MXC nor a VM in the fleet, Takt refuses `--feature windows` and names the PC that could run trusted code with `--isolation native`.
 
 A Windows VM has its own short-lived worker. Takt destroys the guest when the job ends. A short command takes 16 to 19 seconds end to end. One host builds the Windows image from Microsoft's download servers and shares it through the registry.
 

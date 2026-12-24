@@ -215,6 +215,10 @@ func resolvePlatform(j *model.Job, machines []model.Machine, windowsSetup bool) 
 			return nil
 		}
 	}
+	native := ""
+	if n.Windows() && !windowsSetup {
+		native = windowsNativeHint(request, machines)
+	}
 	if n.Windows() && windowsSetup {
 		return errors.New("takt.yml Windows setup requires a ready Windows VM. Check takt capabilities and ask the owner before enabling or downloading a VM")
 	}
@@ -222,10 +226,30 @@ func resolvePlatform(j *model.Job, machines []model.Machine, windowsSetup bool) 
 		return errors.New("MXC cannot access Metal and no eligible macOS VM is ready. Check takt capabilities and ask the owner before enabling the macOS VM with Xcode (about 71 GB)")
 	}
 	if why := RefuseImpossible(machines, request); why != "" {
-		return errors.New(why)
+		return errors.New(why + native)
 	}
 	if n.Mac() {
 		return fmt.Errorf("no eligible Mac with MXC or a ready macOS VM for %s. Check takt capabilities for host tools and MXC first. Ask the owner before enabling the macOS VM with Xcode (about 71 GB)", strings.Join(n.Features, ", "))
 	}
-	return fmt.Errorf("no eligible Windows MXC sandbox or ready VM for %s. Check takt capabilities and ask the owner before installing tools or enabling VMs", strings.Join(n.Features, ", "))
+	return fmt.Errorf("no eligible Windows MXC sandbox or ready VM for %s. Check takt capabilities and ask the owner before installing tools or enabling VMs%s", strings.Join(n.Features, ", "), native)
+}
+
+// windowsNativeHint is how job j, which found neither a sandbox nor a VM,
+// runs on a Windows machine of the fleet itself, or "" without one that
+// could take it. That is for its person to choose: nothing holds j there.
+func windowsNativeHint(j model.Job, machines []model.Machine) string {
+	j.Needs.Features = slices.Clone(j.Needs.Features)
+	j.Isolation = "native"
+	if j.ResolveExecution() != nil {
+		return ""
+	}
+	for _, m := range machines {
+		if j.PinMachine != "" && !m.HasFeature("on:"+j.PinMachine) {
+			continue
+		}
+		if available, _ := machineRoute(m, j); available != nil && !m.NoGit() {
+			return ". Code you trust can run on " + machineLabelFor(m) + " itself, without a sandbox: add --isolation native"
+		}
+	}
+	return ""
 }

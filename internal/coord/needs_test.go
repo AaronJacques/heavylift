@@ -156,6 +156,39 @@ func TestAutomaticWindowsRequiresReadyGuest(t *testing.T) {
 	}
 }
 
+// A Windows PC without MXC takes native jobs only: the refusal pointed at VMs
+// alone, though the PC could run the job.
+func TestWindowsWithoutASandboxNamesNative(t *testing.T) {
+	pc := model.Machine{Name: "win-pc", OS: "windows", Online: true, Features: []string{"windows", "windows-native", "amd64", "git"}}
+	linux := model.Machine{Name: "server", OS: "linux", Online: true, Features: []string{"linux", "amd64", "git"}}
+	const hint = "Code you trust can run on win-pc itself, without a sandbox: add --isolation native"
+	for name, tc := range map[string]struct {
+		machines []model.Machine
+		features []string
+		pin      string
+		setup    bool
+		hint     bool
+	}{
+		"a Windows PC":              {[]model.Machine{linux, pc}, []string{"windows"}, "", false, true},
+		"pinned to it":              {[]model.Machine{linux, pc}, []string{"windows"}, "win-pc", false, true},
+		"pinned elsewhere":          {[]model.Machine{linux, pc}, []string{"windows"}, "server", false, false},
+		"no Windows PC":             {[]model.Machine{linux}, []string{"windows"}, "", false, false},
+		"a tool the PC lacks":       {[]model.Machine{linux, pc}, []string{"windows", "cuda"}, "", false, false},
+		"a project's Windows image": {[]model.Machine{linux, pc}, []string{"windows"}, "", true, false}, // native skips its setup
+	} {
+		j := model.Job{SnapshotRef: "refs/x", PinMachine: tc.pin, Needs: model.Needs{Features: tc.features}}
+		err := resolvePlatform(&j, tc.machines, tc.setup)
+		if err == nil || strings.Contains(err.Error(), hint) != tc.hint || !tc.hint && strings.Contains(err.Error(), "--isolation native") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// What it says to do works.
+	j := model.Job{SnapshotRef: "refs/x", Isolation: "native", Needs: model.Needs{Features: []string{"windows"}}}
+	if err := j.ResolveExecution(); err != nil || !sched.RunsKind(pc, j, j.Needs) {
+		t.Fatalf("native: %+v %v", j, err)
+	}
+}
+
 func TestMetalCannotUseMacSandbox(t *testing.T) {
 	m := model.Machine{Name: "mini", OS: "darwin", Arch: "arm64", Online: true, Features: []string{"darwin", "metal", "mxc", "macos-native"}}
 	j := model.Job{Needs: model.Needs{Features: []string{"metal"}}}
