@@ -755,8 +755,8 @@ func TestWhereDataGoes(t *testing.T) {
 			DataPlan{Machine: "server", Side: "host", SelfSide: "host"}, "", ""},
 		"also one that has to wake": {container, []model.Machine{dataMachine("spare", func(m *model.Machine) { m.Fallback, m.Data = true, holds("host") }), dataMachine("server", asleep)},
 			DataPlan{Machine: "server", Side: "host", Wait: "waking server", Waking: true}, "server", ""},
-		"the fallback one when no other can": {container, []model.Machine{standIn(nil), dataMachine("server", off)}, DataPlan{Machine: "laptop", Side: "host", SelfSide: "host"}, "", ""},
-		"nor is it the submitter's":          {container, []model.Machine{dataMachine("spare", func(m *model.Machine) { m.Fallback = true }), dataMachine("server", off)}, DataPlan{Machine: "spare", Side: "host"}, "", ""},
+		"the fallback one when no other can": {container, []model.Machine{standIn(nil), dataMachine("server", off)}, DataPlan{Machine: "laptop", Side: "host", SelfSide: "host", Away: "server is offline and doesn't have data/images"}, "", ""},
+		"nor is it the submitter's":          {container, []model.Machine{dataMachine("spare", func(m *model.Machine) { m.Fallback = true }), dataMachine("server", off)}, DataPlan{Machine: "spare", Side: "host", Away: "server is offline and doesn't have data/images"}, "", ""},
 		"never the fallback one for a GPU":   {gpu, []model.Machine{standIn(cuda), dataMachine("server", both(off, cuda))}, DataPlan{Wait: "server is offline and doesn't have data/images"}, "", ""},
 		"sandboxed is no VM":                 {native, []model.Machine{dataMachine("win-pc", both(windows, func(m *model.Machine) { m.Data = holds("host") }))}, DataPlan{Machine: "win-pc", Side: "host", Held: true, WindowsNames: true}, "", ""},
 	} {
@@ -773,6 +773,7 @@ func TestWhereDataGoes(t *testing.T) {
 			}
 			continue
 		}
+		tc.want.Self = "laptop"
 		if err != nil || plan != tc.want {
 			t.Errorf("%s: %+v %v, want %+v", name, plan, err, tc.want)
 		}

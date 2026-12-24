@@ -22,7 +22,7 @@ func (e *ChangedError) Error() string { return e.Path + " " + errChanging.Error(
 type Contents struct {
 	dir    *os.Root
 	folder string
-	at     map[string]entry
+	at     map[string]hashedFile
 }
 
 // Open opens the folder to send the files r found in it.
@@ -49,7 +49,7 @@ func (c *Contents) Add(w *PackWriter, sha string, offset, length int64) error {
 	if !ok {
 		return fmt.Errorf("%s holds no file %s", c.folder, sha)
 	}
-	f, err := c.open(e)
+	f, err := c.open(e.entry)
 	if err != nil {
 		return err
 	}
@@ -57,9 +57,39 @@ func (c *Contents) Add(w *PackWriter, sha string, offset, length int64) error {
 	same := &unchanged{f: f, stamp: e.stamp}
 	err = w.Add(sha, e.stamp.size, offset, length, io.NewSectionReader(same, offset, length))
 	if same.changed || errors.Is(err, io.ErrUnexpectedEOF) {
-		return c.changed(e)
+		return c.changed(e.entry)
 	}
 	return err
+}
+
+// cloneTo makes dst a clone of the file sha, which holds just that.
+func (c *Contents) cloneTo(sha, dst string, clone func(*os.File, string) error) error {
+	e, ok := c.at[sha]
+	if !ok {
+		return fmt.Errorf("%s holds no file %s", c.folder, sha)
+	}
+	f, err := c.open(e.entry)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := clone(f, dst); err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	same := err == nil && stampOf(info) == e.stamp
+	if same && !e.sure {
+		var sum string
+		sum, err = hashStored(dst)
+		same = sum == sha
+	}
+	if err != nil {
+		return err
+	}
+	if !same {
+		return c.changed(e.entry)
+	}
+	return nil
 }
 
 func (c *Contents) changed(e entry) error { return &ChangedError{c.folder + "/" + e.path} }

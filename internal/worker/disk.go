@@ -112,6 +112,10 @@ const (
 	// dataMaxAge: a job's data folder unused this long goes. A job that
 	// needs it later has it sent again.
 	dataMaxAge = 30 * 24 * time.Hour
+	// dataSeededMaxAge: one a machine keeps of a folder of its own goes
+	// sooner: its next submit brings it back at once, and it holds on to what
+	// the person removes there.
+	dataSeededMaxAge = 7 * 24 * time.Hour
 	// dataBudgetMax: the data folders nobody uses may take this much
 	// together, or dataBudgetPercent of the disk when that is less.
 	dataBudgetMax     = 100 << 30

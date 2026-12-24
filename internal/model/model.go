@@ -323,6 +323,7 @@ type DataHolding struct {
 	Label    string    `json:"label,omitempty"` // the folder's path in its project
 	Files    int       `json:"files"`
 	Bytes    int64     `json:"bytes"`
+	Seeded   bool      `json:"seeded,omitempty"` // it takes no room beside the folder it came from, on the same machine
 	LastUsed time.Time `json:"last_used,omitempty"`
 }
 

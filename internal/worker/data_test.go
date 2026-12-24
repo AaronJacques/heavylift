@@ -372,6 +372,95 @@ func TestTidyDataBudgetOldestFirst(t *testing.T) {
 	}
 }
 
+// seedOwnData is sendData for a folder of this machine's own.
+func seedOwnData(t *testing.T, root, label string, files map[string]string) string {
+	t.Helper()
+	id := sendData(t, label, files)
+	// As Seed leaves it (internal/dataset), on a disk that can't clone too.
+	raw, err := os.ReadFile(filepath.Join(root, "data", "used", id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte("}"), []byte(`,"seeded":true}`), 1)
+	if err := os.WriteFile(filepath.Join(root, "data", "used", id), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// What a machine keeps of its own folders takes no room, so it drives out no
+// other cache and frees nothing. It goes after a week, or on a full disk.
+func TestSeededDataCountsNothing(t *testing.T) {
+	root, _ := dataWorker(t, 50*gb, 100*gb)
+	disk := fakeDisk(9000, 10000, 0) // of which 2,000 are for data
+	content := func(c string, n int) string { return strings.Repeat(c, n) }
+	sent := sendData(t, "sent", map[string]string{"a": content("a", 1500)})
+	own := seedOwnData(t, root, "own", map[string]string{"b": content("b", 4000)})
+	unused(t, root, sent, 72*time.Hour)
+	unused(t, root, own, 48*time.Hour)
+	e := &tidyEnv{now: time.Now(), root: root, jobs: t.TempDir(), cacheDisk: disk}
+	if free, kept := e.dataStorage(t.Context()); free != 1500 || kept != 0 {
+		t.Errorf("counts %d and %d", free, kept)
+	}
+	pass := func() map[string]bool {
+		runTidy(context.Background(), e.steps(), io.Discard)
+		return heldData(root)
+	}
+	if got := pass(); !got[sent] || !got[own] {
+		t.Errorf("own data drove out other data: %v", got)
+	}
+	// Its use for a job doesn't make it count.
+	if _, _, err := call[DataCommitted](t, bytes.NewReader(dataSet(t, map[string]string{"b": content("b", 4000)}).Encode()), "data-commit", "host", "own"); err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := e.dataStorage(t.Context()); kept != 0 || !dataHoldingsOf(own).Seeded {
+		t.Errorf("used again it counts %d", kept)
+	}
+	unused(t, root, own, 8*24*time.Hour)
+	unused(t, root, sent, 8*24*time.Hour)
+	if got := pass(); !got[sent] || got[own] {
+		t.Errorf("after a week unused: %v", got)
+	}
+}
+
+func dataHoldingsOf(id string) (h model.DataHolding) {
+	for _, h = range dataHoldings() {
+		if h.ID == id {
+			return h
+		}
+	}
+	return model.DataHolding{}
+}
+
+// Room for a job's data isn't made by dropping what frees none.
+func TestSeededDataMakesNoRoom(t *testing.T) {
+	root, disk := dataWorker(t, 6*gb, 100*gb)
+	own := seedOwnData(t, root, "own", map[string]string{"b": "2"})
+	unused(t, root, own, 48*time.Hour)
+	m := dataSet(t, map[string]string{"a": "1"})
+	if _, err := makeDataRoom(dataStore(root), m, "data", 2*gb, 1<<62, time.Now()); err == nil || !heldData(root)[own] {
+		t.Errorf("%v, held %v, %+v", err, heldData(root), disk)
+	}
+}
+
+// A laptop with little free room takes no more on, not even names.
+func TestSeedingHeedsTheDisk(t *testing.T) {
+	root, _ := dataWorker(t, 4*gb, 100*gb)
+	s := SeedData()
+	if err := s.Take(t.Context(), dataSet(t, map[string]string{"a": "1"}), "data", nil); err == nil || !strings.Contains(err.Error(), "Takt leaves 5% free") {
+		t.Errorf("got %v", err)
+	}
+	if s.IsTheWorkers() {
+		t.Error("nobody asked the worker")
+	}
+	if _, _, err := call[DataCommitted](t, bytes.NewReader(dataSet(t, map[string]string{"a": "1"}).Encode()), "data-commit", "host", "data"); err != nil {
+		t.Fatal(err)
+	}
+	if !s.IsTheWorkers() {
+		t.Errorf("the worker of %s was asked", root)
+	}
+}
+
 // Files of a transfer that never ended go in time, sooner on a full disk.
 func TestTidyDataLeftovers(t *testing.T) {
 	root, disk := dataWorker(t, 50*gb, 100*gb)

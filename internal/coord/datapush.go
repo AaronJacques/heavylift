@@ -27,6 +27,7 @@ import (
 	"takt.now/takt/internal/filelock"
 	"takt.now/takt/internal/gitship"
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/worker"
 )
 
 // The submitter's side of data folders (data: in takt.yml). Before a job is
@@ -81,6 +82,7 @@ var (
 	dataProgressLive, dataProgressLog = 2 * time.Second, 30 * time.Second
 	// dataAsked runs between the answer of what is missing and its sending.
 	dataAsked = func() {}
+	seedData  = worker.SeedData
 	// stayAwake keeps this machine from sleeping while it is idle.
 	stayAwake = macStaysAwake
 )
@@ -95,6 +97,8 @@ const (
 	dataRefusals = 5
 	// dataWakesFor is how long waking a machine may take.
 	dataWakesFor = 10 * time.Minute
+	// dataSeedsFor is how long this machine may take for its own copy.
+	dataSeedsFor = 5 * time.Minute
 )
 
 // errElsewhere: another machine is to get the data now.
@@ -109,6 +113,7 @@ type jobData struct {
 	warned   []string // what of lists was said
 	folders  []*dataFolder
 	talk     dataTalk
+	away     string // why it goes to a machine it doesn't go to first, as said
 }
 
 type dataFolder struct {
@@ -368,6 +373,20 @@ func (d *jobData) deliverOnce(ctx context.Context, j *model.Job) error {
 			extra += f.read.Manifest.Bytes()
 		}
 	}
+	if plan.Away != "" && plan.Away != d.away {
+		d.away = plan.Away
+		note(ctx, "%s, so only %s can run this job", plan.Away, plan.Machine)
+	}
+	own := plan.Self != "" && at == DataTarget{plan.Self, model.DataOnHost}
+	for _, f := range d.folders {
+		if !own || plan.Held {
+			break
+		}
+		// Whatever keeps it from that, the folder is sent there like anywhere.
+		if err := d.seed(ctx, at, f); err != nil && (ctx.Err() != nil || asChanged(err)) {
+			return err
+		}
+	}
 	if d.opts.Most > 0 && !plan.Held {
 		if err := d.notTooMuch(ctx, at, extra, j); err != nil {
 			return err
@@ -378,8 +397,59 @@ func (d *jobData) deliverOnce(ctx context.Context, j *model.Job) error {
 			return err
 		}
 	}
+	if !own && plan.SelfSide == model.DataOnHost {
+		if err := d.standIn(ctx, plan); err != nil {
+			return err
+		}
+	}
 	d.describe(j)
 	return nil
+}
+
+// standIn has this machine's own worker ready to run the job too, should
+// plan's machine go away. The job runs without that.
+func (d *jobData) standIn(ctx context.Context, plan DataPlan) error {
+	for _, f := range d.folders {
+		if err := d.seed(ctx, DataTarget{plan.Self, plan.SelfSide}, f); ctx.Err() != nil {
+			return ctx.Err()
+		} else if err != nil {
+			note(ctx, "%s: %s can't stand in for %s with it: %s", f.path, plan.Self, plan.Machine, failureWords(err))
+			return nil
+		}
+	}
+	return nil
+}
+
+// seed gives the worker of this machine, at, a folder that is here already:
+// without sending it, and without a second place on the disk.
+func (d *jobData) seed(ctx context.Context, at DataTarget, f *dataFolder) error {
+	ctx, cancel := context.WithTimeout(ctx, dataSeedsFor)
+	defer cancel()
+	store := seedData()
+	_, lacks, err := d.cl.DataCommit(ctx, at, f.read.Manifest, f.session)
+	if err != nil || len(lacks) == 0 {
+		return err
+	}
+	if !store.IsTheWorkers() {
+		return errors.New("its worker keeps data folders where this account doesn't")
+	}
+	from, err := f.list.Open(f.read)
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	if err := store.Take(ctx, f.read.Manifest, f.path, from); err != nil {
+		return err
+	}
+	if _, lacks, err = d.cl.DataCommit(ctx, at, f.read.Manifest, f.session); err == nil && len(lacks) > 0 {
+		err = fmt.Errorf("its worker lacks %d of the files", len(lacks))
+	}
+	return err
+}
+
+func asChanged(err error) bool {
+	var changed *dataset.ChangedError
+	return errors.As(err, &changed)
 }
 
 // place waits until there is a machine for the data of j.

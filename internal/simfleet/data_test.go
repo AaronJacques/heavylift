@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -197,5 +198,57 @@ func TestDataReachesTheJobThatNeedsIt(t *testing.T) {
 	must(t, err)
 	if len(st.Uploads) != 0 {
 		t.Errorf("still on their way: %+v", st.Uploads)
+	}
+}
+
+// dataProject is a project on the laptop with n pictures in data/images,
+// which git ignores and takt.yml declares.
+func dataProject(t *testing.T, f *Fleet, n int) string {
+	t.Helper()
+	dir, err := f.Project("laptop", "webapp")
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("/data/\n"), 0o600))
+	must(t, os.WriteFile(filepath.Join(dir, "takt.yml"), []byte("jobs:\n  train:\n    run: cat data/images/*.jpg | cksum\n    data: data/images\n"), 0o600))
+	must(t, os.MkdirAll(filepath.Join(dir, "data", "images"), 0o700))
+	for i := range n {
+		must(t, os.WriteFile(filepath.Join(dir, "data", "images", fmt.Sprintf("%02d.jpg", i)), []byte(fmt.Sprintf("picture %02d\n", i)), 0o600))
+	}
+	return dir
+}
+
+// train runs the project's job from the laptop, and returns what it said.
+func train(t *testing.T, f *Fleet, dir string, args ...string) (string, error) {
+	t.Helper()
+	cmd := f.CLI("laptop", append([]string{"run"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// The laptop has the data as well once a job got it, and stands in when the
+// PC is away. With the PC away from the start, only the laptop gets it, and
+// the submitter reads why.
+func TestTheLaptopStandsInWithItsOwnData(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("needs a disk that clones files")
+	}
+	f := fallbackFleet(t)
+	dir := dataProject(t, f, 6)
+	out, err := train(t, f, dir, "train")
+	if err != nil || !strings.Contains(out, "data/images: on win-pc: 6 files (66 B) checked, 6 sent (66 B), 0 already there") || strings.Contains(out, "can't stand in") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	laptop, err := f.Machine("laptop")
+	must(t, err)
+	if len(laptop.Data) != 1 || !laptop.Data[0].Seeded {
+		t.Errorf("the laptop has %+v", laptop.Data)
+	}
+	must(t, f.PowerOff("win-pc"))
+	online(t, f, "win-pc", false)
+	must(t, os.WriteFile(filepath.Join(dir, "data", "images", "03.jpg"), []byte("another 03\n"), 0o600))
+	out, err = train(t, f, dir, "train")
+	if err != nil || !strings.Contains(out, "win-pc is offline and doesn't have data/images, so only laptop can run this job") ||
+		!strings.Contains(out, "data/images: on laptop: 6 files (66 B) checked, 0 sent (0 B), 6 already there") || !strings.Contains(out, " 66\n") {
+		t.Errorf("%v\n%s", err, out)
 	}
 }

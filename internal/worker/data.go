@@ -154,6 +154,9 @@ func makeDataRoom(store *dataset.Store, m dataset.Manifest, label string, need, 
 			return freed, nil
 		}
 		for _, s := range slices.Backward(idle) {
+			if s.Seeded {
+				continue
+			}
 			if enough(store.Remove(s.ID, now.Add(-dataRecentlyUsed), keep)) {
 				return freed, nil
 			}
@@ -201,6 +204,36 @@ func enterDataPut(reuses bool) (leave func(), err error) {
 		return nil, fmt.Errorf("%s has only %s free and Takt leaves %d%% free: no room for more of the data folder", tidyMachineName(), fmtBytes(free), minFreePercent)
 	}
 	return func() { <-dataPuts }, nil
+}
+
+// SeededData gives this machine's own worker data folders that are on this
+// machine, for the person who submits: as clones, which take no room.
+type SeededData struct {
+	store   *dataset.Store
+	arrived time.Time
+}
+
+// SeedData looks where the worker keeps data folders. The caller then asks
+// the worker to commit a set it lacks: IsTheWorkers says whether it looked
+// in the same place.
+func SeedData() *SeededData {
+	_ = os.MkdirAll(filepath.Join(cacheRoot(), "data"), 0o755)
+	s := dataStore(cacheRoot())
+	return &SeededData{store: s, arrived: s.LastArrival()}
+}
+
+// IsTheWorkers: the worker noted what it was asked in this store. One of a
+// system install, or with another cache folder, has a store of its own.
+func (s *SeededData) IsTheWorkers() bool { return s.store.LastArrival().After(s.arrived) }
+
+// Take takes in m, read from the folder from. It leaves the disk's free
+// space as it is, but for a little that the names of the files take.
+func (s *SeededData) Take(ctx context.Context, m dataset.Manifest, label string, from *dataset.Contents) error {
+	const perFile = 4 << 10
+	if free, size, ok := dataDisk(); ok && free < size/100*minFreePercent+uint64(len(m.Files))*perFile {
+		return fmt.Errorf("it has only %s free, and Takt leaves %d%% free", fmtBytes(free), minFreePercent)
+	}
+	return s.store.Seed(ctx, m, label, from)
 }
 
 // DataCommitted answers data-commit: the set the machine has now, or how
@@ -256,7 +289,7 @@ func dataHoldings() []model.DataHolding {
 		if s.Files == 0 {
 			continue // damaged
 		}
-		out = append(out, model.DataHolding{ID: s.ID, Side: model.DataOnHost, Label: s.Label, Files: s.Files, Bytes: s.Bytes, LastUsed: s.LastUsed})
+		out = append(out, model.DataHolding{ID: s.ID, Side: model.DataOnHost, Label: s.Label, Files: s.Files, Bytes: s.Bytes, Seeded: s.Seeded, LastUsed: s.LastUsed})
 	}
 	return out
 }
@@ -304,11 +337,12 @@ func dataBudget(size uint64) uint64 {
 // idleSet is a data set no job uses or waits for.
 type idleSet struct {
 	dataset.Set
-	frees uint64 // the files no set used later names, nor one that is kept
+	frees uint64 // the files no set used later names, nor one that is kept; 0 when seeded
 }
 
 // idleData lists the sets that may go, the last used first, and the bytes
-// of the files the others name. Files in keep count for neither. None may go
+// of the files the others name. Files in keep count for neither, nor do
+// seeded sets, whose files the person's own folder holds. None may go
 // when it can't be told which of them jobs wait for.
 func idleData(store *dataset.Store, now time.Time, keep map[string]bool) (idle []idleSet, kept uint64) {
 	pinned, unsure := store.Pins()
@@ -316,31 +350,34 @@ func idleData(store *dataset.Store, now time.Time, keep map[string]bool) (idle [
 	for sha := range keep {
 		counted[sha] = true
 	}
-	count := func(id string) (n uint64) {
-		for sha, size := range store.Uses(id) {
+	count := func(s dataset.Set) (n uint64) {
+		for sha, size := range store.Uses(s.ID) {
 			if !counted[sha] {
 				counted[sha] = true
 				n += uint64(size)
 			}
 		}
+		if s.Seeded {
+			return 0
+		}
 		return n
 	}
 	for _, s := range store.Sets() {
 		if unsure != nil || pinned[s.ID] || now.Sub(s.LastUsed) < dataRecentlyUsed || store.Busy(s.ID) {
-			kept += count(s.ID)
+			kept += count(s)
 		} else {
 			idle = append(idle, idleSet{Set: s})
 		}
 	}
 	slices.SortStableFunc(idle, func(a, b idleSet) int { return b.LastUsed.Compare(a.LastUsed) })
 	for i := range idle {
-		idle[i].frees = count(idle[i].ID)
+		idle[i].frees = count(idle[i].Set)
 	}
 	return idle, kept
 }
 
 // dataItems: the data sets of jobs, and what transfers that never ended left.
-// A set goes dataMaxAge after its last use, the oldest once those nobody
+// A set goes dataMaxAge after its last use (a seeded one dataSeededMaxAge), the oldest once those nobody
 // uses are over their budget (dataBudget), and under pressure in their turn.
 // Never one a job uses, one a waiting job needs, or one used or sent within
 // dataRecentlyUsed.
@@ -352,12 +389,16 @@ func (e *tidyEnv) dataItems(context.Context) []tidyItem {
 	idle, _ := idleData(store, e.now, nil)
 	for _, s := range idle {
 		total += s.frees
+		expired := e.now.Sub(s.LastUsed) > dataMaxAge || total > budget
+		if s.Seeded {
+			expired = e.now.Sub(s.LastUsed) > dataSeededMaxAge
+		}
 		what := "data folder " + s.ID[:12]
 		if s.Label != "" {
 			what = "data folder " + s.Label + " (" + s.ID[:12] + ")"
 		}
 		out = append(out, tidyItem{what: what, kind: tidyData, disk: e.cacheDisk, used: s.LastUsed, bytes: s.frees,
-			expired: e.now.Sub(s.LastUsed) > dataMaxAge || total > budget,
+			expired: expired,
 			remove: func(context.Context) error {
 				pinned, err := store.Pins()
 				if err != nil {

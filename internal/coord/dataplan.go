@@ -32,7 +32,12 @@ type DataPlan struct {
 	// the job too, though another is asked first; never for a job that uses
 	// a GPU.
 	SelfSide string `json:"self_side,omitempty"`
-	Wait     string `json:"wait,omitempty"`
+	// Self is the submitting machine.
+	Self string `json:"self,omitempty"`
+	// Away is why the machines that would get them first don't, when they go
+	// to the submitting one or a fallback one.
+	Away string `json:"away,omitempty"`
+	Wait string `json:"wait,omitempty"`
 	// Waking: Machine sleeps, and Takt is waking it.
 	Waking bool `json:"waking,omitempty"`
 }
@@ -81,7 +86,7 @@ func (c *Coordinator) PlanData(j model.Job) (DataPlan, error) {
 	if len(places)+len(old) == 0 && vms {
 		return DataPlan{}, errDataInWindowsVM
 	}
-	var plan DataPlan
+	plan := DataPlan{Self: self}
 	for _, p := range places {
 		if p.m.Name == self && !sched.UsesGPU(j, n) {
 			plan.SelfSide = p.side
@@ -97,6 +102,9 @@ func (c *Coordinator) PlanData(j model.Job) (DataPlan, error) {
 		return plan, nil
 	}
 	plan.Machine, plan.Side = best.m.Name, best.side
+	if best.m.Name == self || best.m.Fallback {
+		plan.Away = dataWait(slices.DeleteFunc(slices.Clone(places), func(p dataPlace) bool { return p.here || p.m.Name == best.m.Name }), old, j)
+	}
 	plan.Held = want > 0 && best.has == want
 	plan.WindowsNames = sched.NativeWindows(best.m) && best.side == model.DataOnHost
 	if plan.Held {

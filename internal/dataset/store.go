@@ -3,6 +3,7 @@ package dataset
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -48,6 +49,7 @@ type Store struct {
 	now func() time.Time
 	// clone and link put the file at src at dst as well; tests replace them.
 	clone, link func(src, dst string) error
+	cloneOpen   func(src *os.File, dst string) error
 	// How files get safe from a power cut: write hands a small one to the
 	// drive, flush then has the drive keep all of them, sync does both for a
 	// large one. Tests look at when.
@@ -57,7 +59,7 @@ type Store struct {
 
 // Open is the store in dir, which is made when something is put there.
 func Open(dir string) *Store {
-	return &Store{dir: dir, now: time.Now, clone: clone, link: os.Link, write: writeThrough, sync: (*os.File).Sync, flush: flushDisk}
+	return &Store{dir: dir, now: time.Now, clone: clone, link: os.Link, cloneOpen: cloneOpen, write: writeThrough, sync: (*os.File).Sync, flush: flushDisk}
 }
 
 var (
@@ -512,6 +514,56 @@ func hashStored(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), err
 }
 
+// ErrNoClone: this disk can't give a file a second place without a copy.
+var ErrNoClone = errors.New("the disk can't clone files")
+
+// Seed takes in what the store lacks of m from the folder it was read from,
+// on this machine: as clones, which take no room of their own until a file
+// is changed or removed there. It never copies one. Commit then enters the
+// set, which counts for no room (Set.Seeded).
+func (s *Store) Seed(ctx context.Context, m Manifest, label string, from *Contents) error {
+	if err := os.MkdirAll(filepath.Join(s.dir, "incoming"), 0o755); err != nil {
+		return err
+	}
+	want, err := s.Missing(m)
+	if err != nil || len(want) == 0 {
+		return err
+	}
+	files := make([]File, len(want))
+	for i, w := range want {
+		files[i] = File{Size: w.Size, SHA256: w.SHA256}
+	}
+	batch := "new-" + rand.Text() + "-"
+	name := func(f File) string { return filepath.Join(s.dir, "incoming", batch+f.SHA256) }
+	err = each(ctx, files, func(f File) error {
+		if err := from.cloneTo(f.SHA256, name(f), s.cloneOpen); err != nil {
+			if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EXDEV) || errors.Is(err, syscall.EINVAL) {
+				err = ErrNoClone // as each system says it, also of another disk
+			}
+			return err
+		}
+		c, err := os.Open(name(f))
+		if err != nil {
+			return err
+		}
+		return writeOut(c, s.write)
+	})
+	if err == nil {
+		err = s.flush(name(files[0]))
+	}
+	for _, f := range files {
+		if err != nil {
+			_ = removeFile(name(f))
+			continue
+		}
+		err = s.give(name(f), piece{sha: f.SHA256, size: f.Size, length: f.Size})
+	}
+	if err != nil {
+		return err
+	}
+	return s.describe(m.ID(), m, label, true)
+}
+
 // Commit enters m as a set the store has whole, or says what of it is still
 // missing. label names it for people.
 func (s *Store) Commit(m Manifest, label string) ([]Wanted, error) {
@@ -528,7 +580,7 @@ func (s *Store) Commit(m Manifest, label string) ([]Wanted, error) {
 	}
 	id := m.ID()
 	// Its use first: a set just entered must not look long unused.
-	if err := s.describe(id, m, label); err != nil {
+	if err := s.describe(id, m, label, false); err != nil {
 		return nil, err
 	}
 	if _, err := s.load(id); err == nil {
@@ -555,17 +607,25 @@ type Set struct {
 	Label    string
 	Files    int // 0 when its entry is damaged or can't be read: nobody can use it, but it is there to remove
 	Bytes    int64
+	Seeded   bool // it shares its room with the folder it came from (Seed)
 	LastUsed time.Time
 }
 
 type description struct {
-	Label string `json:"label,omitempty"`
-	Files int    `json:"files"`
-	Bytes int64  `json:"bytes"`
+	Label  string `json:"label,omitempty"`
+	Files  int    `json:"files"`
+	Bytes  int64  `json:"bytes"`
+	Seeded bool   `json:"seeded,omitempty"`
 }
 
-func (s *Store) describe(id string, m Manifest, label string) error {
-	raw, _ := json.Marshal(description{Label: label, Files: len(m.Files), Bytes: m.Bytes()})
+// describe notes what m is, and its use now. What was seeded stays so.
+func (s *Store) describe(id string, m Manifest, label string, seeded bool) error {
+	if !seeded {
+		var old description
+		raw, err := os.ReadFile(s.used(id))
+		seeded = err == nil && json.Unmarshal(raw, &old) == nil && old.Seeded
+	}
+	raw, _ := json.Marshal(description{Label: label, Files: len(m.Files), Bytes: m.Bytes(), Seeded: seeded})
 	if err := replaceFile(s.used(id), raw); err != nil {
 		return err
 	}
@@ -616,7 +676,7 @@ func (s *Store) Sets() []Set {
 				d = description{Label: d.Label}
 			case known:
 				s.certain(s.set(id))
-			case s.describe(id, m, "") != nil:
+			case s.describe(id, m, "", false) != nil:
 				continue
 			default:
 				d = description{Files: len(m.Files), Bytes: m.Bytes()}
@@ -629,7 +689,7 @@ func (s *Store) Sets() []Set {
 		if err != nil {
 			continue
 		}
-		out = append(out, Set{ID: id, Label: d.Label, Files: d.Files, Bytes: d.Bytes, LastUsed: info.ModTime()})
+		out = append(out, Set{ID: id, Label: d.Label, Files: d.Files, Bytes: d.Bytes, Seeded: d.Seeded, LastUsed: info.ModTime()})
 	}
 	return out
 }

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -29,6 +30,8 @@ type dataFleet struct {
 	cl  *Client
 	cfg link.WorkerConfig
 	pc  *fakeWorker
+	// name is the machine's.
+	name string
 
 	mu    sync.Mutex
 	came  map[string]int // files, or pieces of one, that arrived, by hash
@@ -39,7 +42,11 @@ type dataFleet struct {
 	link  context.CancelFunc
 }
 
-func newDataFleet(t *testing.T) *dataFleet {
+func newDataFleet(t *testing.T) *dataFleet { return newDataFleetOf(t, "win-pc") }
+
+// newDataFleetOf is one whose only machine is name: "gpubox" is the one that
+// submits.
+func newDataFleetOf(t *testing.T, name string) *dataFleet {
 	t.Helper()
 	setHome(t, realTempDir(t))
 	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
@@ -47,16 +54,16 @@ func newDataFleet(t *testing.T) *dataFleet {
 	dataPauseMin, dataPauseMax, dataAskEvery, stayAwake = 10*time.Millisecond, 100*time.Millisecond, 20*time.Millisecond, func() func() { return func() {} }
 	t.Cleanup(func() { dataPauseMin, dataPauseMax, dataAskEvery, stayAwake = min, max, ask, awake })
 	c, cfg := remoteFleet(t)
-	f := &dataFleet{c: c, cl: NewRemoteClient(cfg), cfg: cfg, pc: newFakeWorker(), came: map[string]int{}, calls: map[string]int{}}
+	f := &dataFleet{c: c, cl: NewRemoteClient(cfg), cfg: cfg, name: name, pc: newFakeWorker(), came: map[string]int{}, calls: map[string]int{}}
 	f.join(t)
 	return f
 }
 
 func (f *dataFleet) join(t *testing.T) {
 	t.Helper()
-	calls := f.pc.calls("win-pc")
+	calls := f.pc.calls(f.name)
 	calls["probe"] = func(context.Context, []string, io.Reader, io.Writer) (any, error) {
-		return dataMachine("win-pc", func(m *model.Machine) { m.Version, m.Data = model.BuildVersion, worker.DataHoldings() }), nil
+		return dataMachine(f.name, func(m *model.Machine) { m.Version, m.Data = model.BuildVersion, worker.DataHoldings() }), nil
 	}
 	for _, name := range []string{"data-missing", "data-commit", "data-verify"} {
 		call := calls[name]
@@ -95,7 +102,20 @@ func (f *dataFleet) join(t *testing.T) {
 		}
 		return res, err
 	}
-	f.link = linkWorkerCalls(t, f.c, "win-pc", false, calls)
+	if f.name != f.cfg.Name {
+		f.link = linkWorkerCalls(t, f.c, f.name, false, calls)
+		return
+	}
+	// The submitter's own worker, with the one token they share.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	f.link = cancel
+	hello := link.Hello{Machine: f.name, Version: model.BuildVersion, OS: workerOS(), Arch: runtime.GOARCH}
+	go func() { _ = link.Serve(ctx, f.cfg, hello, link.Handler(calls), func(string, ...any) {}) }()
+	waitFor(t, f.name+" to connect", 30*time.Second, func() bool {
+		m, ok, _ := f.c.store.GetMachine(f.name)
+		return ok && m.Online && f.c.hub.Connected(f.name)
+	})
 }
 
 // arrived is what came since the last look: how often each content did.
@@ -637,5 +657,62 @@ func TestDataProgressLine(t *testing.T) {
 	w.flying.Store(0)
 	if got := w.progress(); got != "data/images: sending 14.0 GB to win-pc, 41%, 78.0 MB/s, about 2 min left" {
 		t.Error(got)
+	}
+}
+
+// The machine that submits may run the job itself. Its worker gets the data
+// without a byte sent, and what changes in the folder later doesn't reach it.
+func TestSeedingSendsNothing(t *testing.T) {
+	f := newDataFleetOf(t, "gpubox")
+	dir := dataProject(t, 6)
+	j, notes, err := f.ship(t, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "darwin" && j.Data[0].SentFiles == 6 {
+		t.Skip("this disk can't clone files")
+	}
+	if n := len(f.arrived()); n > 0 || j.Data[0].SentFiles != 0 || !says(notes, "data/images: on gpubox: 6 files (66 B) checked, 0 sent (0 B), 6 already there") {
+		t.Errorf("%d files were sent: %+v %q", n, j.Data, notes)
+	}
+	m, _, _ := f.c.store.GetMachine("gpubox")
+	if len(m.Data) != 1 || m.Data[0].ID != j.Data[0].ID || !m.Data[0].Seeded || m.Data[0].Label != "data/images" {
+		t.Errorf("the machine has %+v", m.Data)
+	}
+	l, err := dataset.Scan(dir, "data/images")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := l.Hash(context.Background(), dataset.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, map[string]string{"data/images/1/001.jpg": "another one"})
+	if found, err := f.cl.DataVerify(context.Background(), DataTarget{"gpubox", model.DataOnHost}, r.Manifest); err != nil || found.Damaged != 0 {
+		t.Errorf("a change in the folder reached the worker: %+v %v", found, err)
+	}
+	if j, _, err := f.ship(t, dir, nil); err != nil || j.Data[0].SentFiles != 0 || j.Data[0].ID == m.Data[0].ID || len(f.arrived()) > 0 {
+		t.Errorf("after a change: %+v %v", j.Data, err)
+	}
+}
+
+// Where the worker keeps its data elsewhere, the folder is sent there.
+func TestAWorkerWithAnotherStoreIsSentItsData(t *testing.T) {
+	f := newDataFleetOf(t, "gpubox")
+	dir := dataProject(t, 3)
+	theirs, ours := os.Getenv("TAKT_CACHE_DIR"), t.TempDir()
+	old := seedData
+	seedData = func() *worker.SeededData {
+		// Only while it looks: the worker of this test runs in this process.
+		t.Setenv("TAKT_CACHE_DIR", ours)
+		defer t.Setenv("TAKT_CACHE_DIR", theirs)
+		return worker.SeedData()
+	}
+	t.Cleanup(func() { seedData = old })
+	if j, _, err := f.ship(t, dir, nil); err != nil || j.Data[0].SentFiles != 3 {
+		t.Errorf("%+v %v", j.Data, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(ours, "data", "*")); len(left) > 0 {
+		t.Errorf("left where no worker looks: %q", left)
 	}
 }

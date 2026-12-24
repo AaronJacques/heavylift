@@ -14,6 +14,11 @@ func clone(src, dst string) error {
 		return err
 	}
 	defer r.Close()
+	return cloneOpen(r, dst)
+}
+
+// cloneOpen is clone of a file that is open: nothing can take its place.
+func cloneOpen(r *os.File, dst string) error {
 	w, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
