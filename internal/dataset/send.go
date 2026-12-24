@@ -1,6 +1,9 @@
 package dataset
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -63,6 +66,38 @@ func (c *Contents) Add(w *PackWriter, sha string, offset, length int64) error {
 		return c.changed(e)
 	}
 	return err
+}
+
+// Check reads the file sha. It fails with a *ChangedError when that holds
+// something else, though its times may not say so.
+func (c *Contents) Check(ctx context.Context, sha string) error {
+	e, ok := c.at[sha]
+	if !ok {
+		return fmt.Errorf("%s holds no file %s", c.folder, sha)
+	}
+	f, err := c.open(e)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h, buf := sha256.New(), make([]byte, 1<<20)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := f.Read(buf)
+		h.Write(buf[:n])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("%s/%s can't be read: %w", c.folder, e.path, err)
+		}
+	}
+	if hex.EncodeToString(h.Sum(nil)) != sha {
+		return &ChangedError{Path: c.folder + "/" + e.path, Unseen: true}
+	}
+	return nil
 }
 
 // cloneTo makes dst a clone of the file sha, which holds just that. It reads

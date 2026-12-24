@@ -257,6 +257,24 @@ func TestDataGoesToAnotherMachine(t *testing.T) {
 	}
 }
 
+// A file that arrives broken though it is as it was is sent again, and its
+// folder isn't read again for it.
+func TestDataThatBrokeOnItsWay(t *testing.T) {
+	f := newDataFleet(t)
+	dir := dataProject(t, 3)
+	f.hook(func(n int) error {
+		if n == 1 {
+			return errors.New(dataset.OtherContent)
+		}
+		return nil
+	})
+	reads := 0
+	onListed(t, func(n int) { reads = n })
+	if _, _, err := f.ship(t, dir, nil); err != nil || reads != 1 || len(f.arrived()) != 3 {
+		t.Errorf("read %d times: %v", reads, err)
+	}
+}
+
 // Every file that was checked is in one of the numbers after it.
 func TestDataNumbersAddUp(t *testing.T) {
 	f := newDataFleet(t)

@@ -318,9 +318,13 @@ func (s *Store) Put(r io.Reader) (PutResult, error) {
 	return res, err
 }
 
+// OtherContent is what Put says of a file that isn't what its hash names. Its
+// sender may know why (Contents.Check).
+const OtherContent = "a data file came with another content than announced"
+
 func checkContent(sum string, n int64, p piece) error {
 	if n != p.size || sum != p.sha {
-		return errors.New("a data file came with another content than announced")
+		return errors.New(OtherContent)
 	}
 	return nil
 }

@@ -1055,7 +1055,7 @@ func (w *dataWay) put(ctx context.Context, from *dataset.Contents, pieces []data
 		got, err := w.putOnce(ctx, from, pieces)
 		if err != nil {
 			w.sent.left(pieces)
-			return 0, err
+			return 0, w.whyOther(ctx, from, pieces, err)
 		}
 		if !got.Full {
 			var bytes int64
@@ -1082,6 +1082,26 @@ func (w *dataWay) put(ctx context.Context, from *dataset.Contents, pieces []data
 			return 0, err
 		}
 	}
+}
+
+// whyOther looks into the files that the machine got whole with pieces, when it
+// says that one isn't what was announced: a program that has it mapped into its
+// memory may have changed it, which its times tell only later. If they are what
+// they were, it broke on its way, and err stands.
+func (w *dataWay) whyOther(ctx context.Context, from *dataset.Contents, pieces []dataPiece, err error) error {
+	var refused *RefusedError
+	if !errors.As(err, &refused) || !strings.Contains(refused.Msg, dataset.OtherContent) {
+		return err
+	}
+	for _, p := range pieces {
+		if p.offset+p.length < p.size {
+			continue
+		}
+		if why := from.Check(ctx, p.sha); asChanged(why) || ctx.Err() != nil {
+			return why
+		}
+	}
+	return err
 }
 
 // hereError is a failure of this machine's, which no other try mends.
