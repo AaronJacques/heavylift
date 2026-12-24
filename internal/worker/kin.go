@@ -32,7 +32,8 @@ import (
 //     running where a stop wouldn't find it.
 //   - The job's environment names its attempt (runMarkEnv), and what the job
 //     starts inherits it. That finds what came and went between two looks.
-//     macOS doesn't show the environment of its own programs, though.
+//     macOS doesn't show the environment of its own programs, though, and a
+//     job may start one with another.
 //
 // An app that the job has the system open (`open` on a Mac, xdg-open on some
 // Linux desktops) gets that environment too. It is the person's all the same,
@@ -162,7 +163,7 @@ func (k *kinWatch) look() bool {
 			}
 		}
 		if is == maybeKin { // looked at again each time: a new program may show it
-			is = markedKin(p.PID, k.key)
+			is = strayKin(p.PID, k.key)
 			if daemon && is == maybeKin {
 				is = notKin
 			}
@@ -240,7 +241,7 @@ func sortKin(found []kinProc, key string) (ours, unsure []kinProc) {
 		}
 		is := ofJob
 		if p.Unsure {
-			is = markedKin(p.PID, key)
+			is = strayKin(p.PID, key)
 		}
 		switch is {
 		case ofJob:
@@ -260,21 +261,41 @@ func sortKin(found []kinProc, key string) (ours, unsure []kinProc) {
 	return ours, unsure
 }
 
-// markedKin says what the environment of pid tells: that it is of the job
-// attempt key, that it isn't, or nothing. A program started with an emptied
-// one has no PATH either.
-func markedKin(pid int, key string) kinship {
-	is := maybeKin
+// markOf is the job attempt that the environment of pid names, "" for none,
+// and shown whether macOS or its owner lets it be seen. A program started
+// with an emptied one has no PATH either.
+func markOf(pid int) (mark string, shown bool) {
 	for _, kv := range procEnv(pid) {
-		k, v, _ := strings.Cut(string(kv), "=")
-		switch {
-		case k == runMarkEnv && v == key:
-			return ofJob
-		case k == runMarkEnv || k == "PATH":
-			is = notKin
+		switch k, v, _ := strings.Cut(string(kv), "="); k {
+		case runMarkEnv:
+			return v, true
+		case "PATH":
+			shown = true
 		}
 	}
-	return is
+	return "", shown
+}
+
+// markedKin says what the environment of pid tells: that it is of the job
+// attempt key, that it isn't, or nothing.
+func markedKin(pid int, key string) kinship {
+	switch mark, shown := markOf(pid); {
+	case mark == key && shown:
+		return ofJob
+	case shown:
+		return notKin
+	}
+	return maybeKin
+}
+
+// strayKin is markedKin for a process that came while the job ran, from a
+// parent nobody saw. That it carries no mark proves nothing then: the job may
+// have started it with an environment of its own (`env -i PATH=... server`).
+func strayKin(pid int, key string) kinship {
+	if mark, _ := markOf(pid); mark == "" {
+		return maybeKin
+	}
+	return markedKin(pid, key)
 }
 
 // launchdID is launchd, the first process on a Mac, by its own number and by the
@@ -338,7 +359,7 @@ func ownUnit(pid int, key string) bool {
 	return is != "" && is != unit("self") && is != "takt-"+key+".scope" && is != "takt-runner-"+key+".service"
 }
 
-// marksAsOwners is markedKin for processes whose environment only their
+// marksAsOwners is strayKin for processes whose environment only their
 // owners may read: a --here job of a system install runs as a person.
 func marksAsOwners(procs []kinProc, key string) map[int]kinship {
 	sys, ok := paths.SystemInstall()
@@ -374,7 +395,7 @@ func runMarks(args []string) int {
 	}
 	for _, a := range args[1:] {
 		if pid, err := strconv.Atoi(a); err == nil {
-			fmt.Println(pid, int(markedKin(pid, args[0])))
+			fmt.Println(pid, int(strayKin(pid, args[0])))
 		}
 	}
 	return 0

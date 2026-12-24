@@ -277,3 +277,47 @@ func TestLeftoversAreWords(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A process from a parent nobody saw may be the job's though it shows an
+// environment without the job's mark: the job can start one with another
+// (`env -i PATH=... server`). It is named, not stopped, unless it is another
+// job's.
+func TestAStrayWithAnotherEnvironmentIsNamed(t *testing.T) {
+	const self = "^TestAStrayWithAnotherEnvironmentIsNamed$"
+	if os.Getenv("TAKT_TEST_STRAY") != "" {
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	start := func(env ...string) int {
+		cmd := exec.Command(os.Args[0], "-test.run="+self)
+		cmd.Env = append(env, "TAKT_TEST_STRAY=1", "TAKT_HERE_SHELL_HELPER=1", "PATH=/usr/bin:/bin", "HOME="+os.Getenv("HOME"))
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		return cmd.Process.Pid
+	}
+	bare, others, ours := start(), start(runMarkEnv+"=k-r0"), start(runMarkEnv+"=j-r0")
+	for _, pid := range []int{bare, others, ours} {
+		for end := time.Now().Add(30 * time.Second); markedKin(pid, "j-r0") == maybeKin; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("process %d never showed its environment", pid)
+			}
+		}
+	}
+	procs := []darwinproc.Birth{{PID: 1, ID: 1}, {PID: os.Getpid(), ID: 100, Parent: 1}}
+	old := births
+	births = func() ([]darwinproc.Birth, error) { return slices.Clone(procs), nil }
+	t.Cleanup(func() { births = old })
+	k := &kinWatch{root: 1 << 30, key: "j-r0"}
+	k.look()
+	procs = append(procs, darwinproc.Birth{PID: bare, ID: 106, Parent: 105}, darwinproc.Birth{PID: others, ID: 108, Parent: 107}, darwinproc.Birth{PID: ours, ID: 110, Parent: 109})
+	found := k.now()
+	if len(found) != 2 || found[0].PID != bare || !found[0].Unsure || found[1].PID != ours || found[1].Unsure {
+		t.Errorf("found %+v, want %d unsure and %d", found, bare, ours)
+	}
+	stop, name := sortKin(found, "j-r0")
+	if len(stop) != 1 || stop[0].PID != ours || len(name) != 1 || name[0].PID != bare {
+		t.Errorf("stops %+v, names %+v", stop, name)
+	}
+}
