@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -361,6 +362,20 @@ func TestSecretFilesAreNoData(t *testing.T) {
 	}
 }
 
+// data in a takt.yml below the repository's top is relative to that file.
+func TestDataOfAProjectBelowTheTop(t *testing.T) {
+	f := newDataFleet(t)
+	dir := dataProject(t, 3)
+	write(t, dir, map[string]string{".gitignore": "data/\n", "takt.yml": "image: x\n", "app/takt.yml": "data: data/images\n", "app/data/images/own.jpg": "own"})
+	j, _, err := f.ship(t, filepath.Join(dir, "app"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if came := f.arrived(); !slices.Equal(j.DataDirs, []string{"app/data/images"}) || j.Data[0].Files != 1 || came[shaOf("own")] != 1 || len(came) != 1 {
+		t.Errorf("%q %+v, %d came", j.DataDirs, j.Data, len(came))
+	}
+}
+
 func pushData(f *dataFleet, dir string, change func(*model.Job)) (model.Job, []string, error) {
 	ctx, cancel := context.WithTimeout(WithDataOptions(context.Background(), DataOptions{Alone: true}), time.Minute)
 	defer cancel()
@@ -369,6 +384,76 @@ func pushData(f *dataFleet, dir string, change func(*model.Job)) (model.Job, []s
 	change(&j)
 	err := f.cl.PushData(ctx, &j)
 	return j, notes.Lines(), err
+}
+
+// A job on Windows itself needs names that Windows has, and room for a copy
+// of its own.
+func TestDataForAJobOnWindowsItself(t *testing.T) {
+	f := newDataFleet(t)
+	f.change = func(m *model.Machine) {
+		m.OS, m.Features = "windows", append(m.Features, "windows", "linux-vm", "mxc")
+	}
+	f.link()
+	f.join(t)
+	waitFor(t, "win-pc to be a Windows machine", 30*time.Second, func() bool {
+		m, _, _ := f.c.store.GetMachine("win-pc")
+		return m.OS == "windows" && m.HasFeature("windows")
+	})
+	dir := dataProject(t, 3)
+	windows := func(j *model.Job) { j.Needs.Features = []string{"windows"} }
+	if _, _, err := pushData(f, dir, windows); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.extra) == 0 || slices.ContainsFunc(f.extra, func(n string) bool { return n != "33" }) {
+		t.Errorf("room for a copy of 33 bytes, asked for %q", f.extra)
+	}
+	f.arrived()
+	if runtime.GOOS == "windows" {
+		return // it has no such name
+	}
+	write(t, dir, map[string]string{"data/images/aux.txt": "x"})
+	if _, _, err := pushData(f, dir, windows); err == nil || !strings.Contains(err.Error(), "data/images/aux.txt can't exist on Windows") {
+		t.Errorf("got %v", err)
+	}
+	if n := len(f.arrived()); n > 0 {
+		t.Errorf("%d files were sent", n)
+	}
+}
+
+// The data of a GPU job goes to a machine with CUDA, though the job only says
+// how much GPU memory it takes, or its devcontainer that it wants a GPU.
+func TestDataOfAGPUJobGoesWhereItsGPUIs(t *testing.T) {
+	f := newDataFleetOf(t, "a-server") // the first by name, with a GPU of another kind
+	f.change = func(m *model.Machine) {
+		m.Features = append(m.Features, "rocm")
+		m.GPUs = []model.GPU{{Vendor: "amd", MemMB: 16384, Caps: []string{"rocm"}}}
+	}
+	f.link()
+	f.join(t)
+	waitFor(t, "a-server to have its GPU", 30*time.Second, func() bool {
+		m, _, _ := f.c.store.GetMachine("a-server")
+		return m.Online && m.HasFeature("rocm")
+	})
+	g := &dataFleet{c: f.c, cl: f.cl, cfg: f.cfg, name: "win-pc", pc: newFakeWorker(), came: map[string]int{}, calls: map[string]int{}}
+	g.change = func(m *model.Machine) {
+		m.Features = append(m.Features, "cuda")
+		m.GPUs, m.Docker.GPU = []model.GPU{{Vendor: "nvidia", MemMB: 8192, Caps: []string{"cuda"}}}, true
+	}
+	g.join(t)
+	push := func(what, dir string, change func(*model.Job)) {
+		t.Helper()
+		_, notes, err := pushData(f, dir, change)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if n := len(f.arrived()); n > 0 || !says(notes, "data/images: on win-pc: ") {
+			t.Errorf("%s: %d files went to the machine without CUDA: %q", what, n, notes)
+		}
+	}
+	push("GPU memory", dataProject(t, 3), func(j *model.Job) { j.Needs.GPUMemMB = 4096 })
+	dir := dataProject(t, 4)
+	write(t, dir, map[string]string{".devcontainer/devcontainer.json": `{"image": "x", "hostRequirements": {"gpu": true}}`})
+	push("its devcontainer", dir, func(*model.Job) {})
 }
 
 // Who can't wait doesn't wait for a machine to wake either.
