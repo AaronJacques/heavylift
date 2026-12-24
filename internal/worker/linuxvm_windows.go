@@ -297,11 +297,17 @@ func checkWSLGPU(ctx context.Context) wslGPUCheck {
 	return wslGPUCheck{Error: strings.TrimSpace("the check didn't run: " + msg + " " + lastLines(decodeWSLOutput([]byte(stderr.String())), 3))}
 }
 
+// wslConfigPath is the .wslconfig that WSL reads for the account this worker
+// runs as, a service's on a whole-machine install.
+func wslConfigPath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".wslconfig")
+}
+
 // linuxVMSize is the WSL 2 VM's size here, and where it came from.
 func linuxVMSize() (memMB, cores int, note string) {
 	total, _, _ := probeMemory()
-	home, _ := os.UserHomeDir()
-	cfg, _ := os.ReadFile(filepath.Join(home, ".wslconfig"))
+	cfg, _ := os.ReadFile(wslConfigPath())
 	return wslSize(string(cfg), total, runtime.NumCPU())
 }
 
@@ -534,8 +540,7 @@ func ensureWSLDistro(ctx context.Context, out io.Writer, canary bool) error {
 	}
 	if !wslDockerAnswers(ctx) {
 		mem, cores, note := linuxVMSize()
-		fmt.Fprintf(out, "takt: starting the Linux VM (WSL 2 distro %s; WSL gives it %d cores and %s, %s; .wslconfig in your user folder sets them)\n",
-			LinuxVMName, cores, formatMemCap(mem), note)
+		fmt.Fprintln(out, wslStartLine(mem, cores, note, wslConfigPath()))
 		if o, code := wslScript(ctx, "root", wslProvisionScript(coordinatorHostsLine(ctx))); code != 0 {
 			return fmt.Errorf("setting the distro up: %s", lastLines(o, 3))
 		}

@@ -146,6 +146,16 @@ func TestWSLHostProblemAndFix(t *testing.T) {
 	}
 }
 
+// The log named a .wslconfig in the person's user folder, while a service's
+// worker reads the one of its own account.
+func TestTheStartOfTheLinuxVMNamesItsConfigFile(t *testing.T) {
+	const cfg = `C:\Windows\ServiceProfiles\Takt\.wslconfig`
+	want := "takt: starting the Linux VM (WSL 2 distro " + LinuxVMName + "; WSL gives it 16 cores and 8G, WSL's defaults: half the memory, every processor; " + cfg + " sets them)"
+	if got := wslStartLine(8192, 16, "WSL's defaults: half the memory, every processor", cfg); got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
 func TestWSLSizeFollowsWSLConfig(t *testing.T) {
 	for _, tc := range []struct {
 		cfg        string

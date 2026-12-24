@@ -428,6 +428,14 @@ func wslSize(wslconfig string, totalMB, cpus int) (memMB, cores int, note string
 	return memMB, cores, note
 }
 
+// wslStartLine is what a job's log says as the Linux VM starts: its size, and
+// the file that sets it. That one is in the profile of the account Takt runs
+// as, which on a whole-machine install isn't the person's.
+func wslStartLine(memMB, cores int, note, wslconfig string) string {
+	return fmt.Sprintf("takt: starting the Linux VM (WSL 2 distro %s; WSL gives it %d cores and %s, %s; %s sets them)",
+		LinuxVMName, cores, formatMemCap(memMB), note, wslconfig)
+}
+
 // parseWSLMemory reads a .wslconfig size ("8GB", "4096MB", "16g") in MB.
 func parseWSLMemory(v string) (int, bool) {
 	v = strings.ToUpper(strings.ReplaceAll(v, " ", ""))
