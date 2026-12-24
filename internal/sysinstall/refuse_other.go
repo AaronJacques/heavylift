@@ -4,3 +4,6 @@ package sysinstall
 
 // Refusal is for a Mac so far; elsewhere Install says it.
 func Refusal(Options) error { return nil }
+
+// Replaces is for a Mac so far.
+func Replaces(string) []string { return nil }

@@ -66,6 +66,9 @@ type setupPlan struct {
 	only, runsJobs, moves bool
 	builds                string
 	notes                 []string
+	// replaces is what goes on a Mac that uninstall doesn't bring back
+	// (sysinstall.Replaces).
+	replaces []string
 }
 
 // lines are the plan's items, one thing each, in the words a person
@@ -132,6 +135,7 @@ func (p setupPlan) lines() []string {
 	if p.system && p.person != "" && p.person != "root" && p.goos != "windows" {
 		out = append(out, fmt.Sprintf("you (%s) in the group takt, so your agents reach Takt and --here jobs run as you", p.person))
 	}
+	out = append(out, p.replaces...)
 	if len(p.agents) > 0 {
 		out = append(out, "Takt's skill and MCP server for "+andList(p.agents)+", and its hook where they run one")
 	}
@@ -160,6 +164,7 @@ func (p setupPlan) coordinatorOnlyLines() []string {
 		fmt.Sprintf("the folders %s, %s, %s and %s", sys.Home, sys.Cache, sys.Bin, filepath.Dir(paths.SystemMarker())),
 		sys.Program() + ", a link to the takt in " + sys.Bin,
 	}
+	out = append(out, p.replaces...)
 	if p.builds != "" {
 		out = append(out, fmt.Sprintf("the builds for the fleet's machines in %s, copied from %s", filepath.Join(sys.Home, "builds"), p.builds))
 	}
@@ -549,7 +554,12 @@ func (w *wizard) plan(system bool, role string) setupPlan {
 		// anyone approves it, and what it can't.
 		winItems, winSkip, winRestart = worker.WindowsSetupPlan(system)
 	}
+	var replaces []string
+	if system {
+		replaces = sysinstall.Replaces(person)
+	}
 	return setupPlan{
+		replaces:       replaces,
 		windows:        winItems,
 		windowsSkip:    winSkip,
 		windowsRestart: winRestart,

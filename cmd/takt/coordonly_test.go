@@ -98,6 +98,19 @@ sudo asks for your password once.
 	}
 }
 
+// What setup replaces is in the list before the password too, on every Mac
+// it sets up from boot.
+func TestThePlanSaysWhatItReplaces(t *testing.T) {
+	for _, only := range []bool{true, false} {
+		say, out := collect()
+		p := setupPlan{goos: "darwin", system: true, role: roleNew, only: only, replaces: []string{"the old takt replaced"}}
+		p.print(say, false)
+		if !strings.Contains(out.String(), "· the old takt replaced\n") {
+			t.Errorf("coordinator only %v:\n%s", only, out)
+		}
+	}
+}
+
 // No way leads to a job or a worker on a coordinator-only machine: not
 // takt run without its coordinator, which runs jobs in place elsewhere, and
 // none of the commands an installer or a person joins a machine with.

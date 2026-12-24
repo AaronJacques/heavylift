@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -209,4 +210,79 @@ func TestAnUnknownLinkPeersIsRefused(t *testing.T) {
 	}
 	m.refuses(Options{CoordinatorOnly: true}, `is "all": make it "any" or "local"`)
 	m.refuses(Options{}, `is "all"`) // an update
+}
+
+// Another program named takt is never replaced, neither in /usr/local/bin,
+// where the install needs the name, nor in the person's own folder. A takt
+// is, a link to one and one to a takt that is gone included, and setup says
+// so first.
+func TestAnotherProgramIsNeverReplaced(t *testing.T) {
+	only := Options{CoordinatorOnly: true}
+	m := newFakeMac(t)
+	own := filepath.Join(m.home(), ".local", "bin", "takt")
+	m.write(cliLink, "a metronome")
+	m.refuses(only, "is another program, not Takt")
+	m.refuses(Options{RunsJobs: true, Coordinator: true}, "is another program, not Takt")
+	if err := linkCLI(m.exe, cliLink); err == nil || m.read(cliLink) != "a metronome" {
+		t.Errorf("replaced: %v", err)
+	}
+	if err := os.Remove(cliLink); err != nil {
+		t.Fatal(err)
+	}
+	m.write(filepath.Join(m.root, "opt", "takt"), "a metronome")
+	if err := os.Symlink(filepath.Join(m.root, "opt", "takt"), cliLink); err != nil {
+		t.Fatal(err)
+	}
+	m.refuses(only, "is another program, not Takt")
+	if err := os.Remove(cliLink); err != nil {
+		t.Fatal(err)
+	}
+
+	m.write(cliLink, "takt.now/takt/ of last year")
+	m.write(own, "a metronome")
+	said := strings.Join(Replaces(ann), "\n")
+	if !strings.Contains(said, cliLink+" now replaced") || strings.Contains(said, own) {
+		t.Errorf("setup says:\n%s", said)
+	}
+	res, err := m.install(only)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notes := strings.Join(res.Notes, "\n"); m.read(own) != "a metronome" || !strings.Contains(notes, own+" is another program") {
+		t.Errorf("%s holds %q; notes:\n%s", own, m.read(own), notes)
+	}
+	if to, _ := os.Readlink(cliLink); to != filepath.Join(m.sys.Bin, "takt") {
+		t.Errorf("the command is a link to %q", to)
+	}
+
+	if err := os.Remove(own); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(m.root, "gone", "takt"), own); err != nil {
+		t.Fatal(err)
+	}
+	if said := Replaces(ann); len(said) != 1 || !strings.Contains(said[0], own+", an earlier takt, replaced by a link") {
+		t.Errorf("set up already, setup says %q", said)
+	}
+	if _, err := m.install(only); err != nil {
+		t.Fatal(err)
+	}
+	if to, _ := os.Readlink(own); to != cliLink {
+		t.Errorf("%s is a link to %q", own, to)
+	}
+	if said := Replaces(ann); len(said) != 0 {
+		t.Errorf("with all in place, setup says %q", said)
+	}
+}
+
+// Folders that aren't Takt's alone are in the list too when it makes them.
+func TestSetupSaysWhichFoldersStay(t *testing.T) {
+	m := newFakeMac(t)
+	if err := os.Remove(filepath.Dir(cliLink)); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"the folder " + filepath.Dir(cliLink) + ", which stays after takt uninstall", "the folder " + filepath.Dir(m.sys.Bin) + ", which stays after takt uninstall"}
+	if said := Replaces(ann); !slices.Equal(said, want) {
+		t.Errorf("setup says %q, want %q", said, want)
+	}
 }

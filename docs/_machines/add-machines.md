@@ -103,14 +103,14 @@ The fleet needs its coordinator whenever someone wants a job run, so it belongs 
 sudo takt setup --coordinator-only
 ```
 
-It holds the queue, serves the dashboard on the Mac itself, and wakes sleeping machines on its network. Before `sudo` asks for a password, and with `--dry-run`, setup lists all it will add: the account `takt`, one LaunchDaemon (`now.takt.coordinator`), Takt's folders, the command `/usr/local/bin/takt`, and Apple's Command Line Tools where they are missing.
+It holds the queue, serves the dashboard on the Mac itself, and wakes sleeping machines on its network. Before `sudo` asks for a password, and with `--dry-run`, setup lists all it will add: the account `takt`, one LaunchDaemon (`now.takt.coordinator`), Takt's folders, the command `/usr/local/bin/takt`, and Apple's Command Line Tools where they are missing. An earlier takt that it replaces is in that list. Another program called `takt` is never replaced: while one is at `/usr/local/bin/takt`, setup refuses.
 
 - The Mac gets no worker, so the fleet doesn't list it. `--here` and `--machine` jobs for it are refused, and `takt run` there never falls back to running a job in place. Jobs you send from it run on the other machines.
 - It installs no Tart, no VM, no sudo rule and nothing for coding agents. It changes no power setting, and leaves other services, Docker and VMs alone. While the coordinator runs, it keeps the Mac from idle sleep.
 - Its port, TCP 7743, answers the local network and your tailnet only (`takt serve --link-peers local`). To let machines dial in from anywhere, set `"link_peers": "any"` in `/etc/takt/system.json` and run `sudo takt setup` again.
 - The coordinator starts at boot with nobody logged in. With FileVault on, that waits until someone unlocks the disk after each restart or power cut: at the Mac's screen, or from macOS 26 on over SSH with a password when Remote Login is on. Setup says so. It also says when the Mac would stay off after a power cut.
 - `sudo takt setup` keeps the role, and so does an update. `sudo takt setup --whole-machine` gives the Mac a worker.
-- `sudo takt uninstall` removes what setup added and nothing else. Apple's Command Line Tools stay.
+- `sudo takt uninstall` removes what setup added and nothing else. Apple's Command Line Tools stay, and so does `/usr/local/bin` when setup had to make it. A takt that setup replaced doesn't come back.
 
 To run a fleet on a build of your own, bring the builds for its other machines along, since no release has them. In a checkout with Go installed:
 

@@ -479,6 +479,9 @@ func ensureMacTart(sys paths.System, uid, gid int) error {
 }
 
 func linkCLI(prog, link string) error {
+	if foreign(link) {
+		return errForeign(link)
+	}
 	if st, err := os.Lstat(link); err == nil && st.Mode().IsRegular() {
 		if err := os.Remove(link); err != nil {
 			return err
@@ -507,6 +510,9 @@ func relinkPersonCLI(person string) string {
 		if t, _ := os.Readlink(l); t == cliLink {
 			return ""
 		}
+	}
+	if foreign(l) {
+		return fmt.Sprintf("%s is another program, not Takt, and stays: it comes first on %s's PATH, so run %s there", l, person, cliLink)
 	}
 	if err := os.Remove(l); err != nil {
 		return fmt.Sprintf("couldn't replace %s (an old takt that would come first on %s's PATH): %v", l, person, err)
