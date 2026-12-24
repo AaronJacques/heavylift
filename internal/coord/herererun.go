@@ -48,6 +48,18 @@ func (c *Coordinator) endHere(j model.Job, why string) bool {
 	return c.cancelLocked(j.ID, why+"; "+notRerun, "cancelled") == nil
 }
 
+// EndedWords says that the --here jobs ids were ended and stay so, "" when
+// there are none.
+func EndedWords(ids []string) string {
+	switch len(ids) {
+	case 0:
+		return ""
+	case 1:
+		return "1 --here job was ended, and doesn't run again by itself (" + ids[0] + ")"
+	}
+	return fmt.Sprintf("%d --here jobs were ended, and don't run again by themselves (%s)", len(ids), strings.Join(ids, ", "))
+}
+
 // appendJobLog adds a line from Takt to the end of a job's log.
 func appendJobLog(path, line string) {
 	if path == "" {

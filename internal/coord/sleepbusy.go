@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
+	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/sched"
 )
@@ -30,6 +32,8 @@ type SleepResult struct {
 	// whether Run jobs here is off there now, so that they don't wake it.
 	Requeued int  `json:"requeued,omitempty"`
 	JobsOff  bool `json:"jobs_off,omitempty"`
+	// Ended are its --here jobs, which were ended and don't run again.
+	Ended []string `json:"ended,omitempty"`
 	// StandIns are the fallback machines that may take its jobs now: asleep
 	// with its jobs off or draining it counts as away, since Takt doesn't
 	// wake it for work (model.StandInWords). None stands in for a machine
@@ -45,8 +49,8 @@ type sleepCall struct {
 }
 
 // SleepRequeue puts a machine to sleep though it runs jobs: it turns Run jobs
-// here off, which sends them back to the queue, and waits for the machine to
-// say that they ended. Jobs stay off, or the queue would wake it at once. A
+// here off, which sends them back to the queue (and ends --here jobs, which
+// must not run twice), and waits for the machine to say that they ended. Jobs stay off, or the queue would wake it at once. A
 // machine that can't sleep keeps its jobs; one whose jobs didn't end stays
 // awake, and the error names them. A drain goes on, and one that ends in the
 // machine's removal (drain --remove) is refused. Asked for twice at once, as
@@ -77,18 +81,19 @@ func (c *Coordinator) sleepRequeue(name string) (SleepResult, error) {
 		return SleepResult{}, err
 	}
 	if len(res.Held) > 0 { // its link went just now
-		return c.notSlept(name, fmt.Sprintf("%s is out of reach%s", name, staysWords(res.Held)), res.Requeued)
+		return c.notSlept(name, fmt.Sprintf("%s is out of reach%s", name, staysWords(res.Held)), res)
 	}
+	runs := c.stopEnded(m, res.Ended)
 	for deadline := time.Now().Add(SleepStopWait); ; {
 		if m, ok, err := c.store.GetMachine(name); err == nil && ok && !m.Paused() {
-			return c.notSlept(name, "Run jobs here was turned on again as Takt stopped the jobs on "+name, res.Requeued)
+			return c.notSlept(name, "Run jobs here was turned on again as Takt stopped the jobs on "+name, res)
 		}
-		left := jobIDs(c.jobsOn(name))
+		left := append(jobIDs(c.jobsOn(name)), runs()...)
 		if len(left) == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			return c.notSlept(name, fmt.Sprintf("%s didn't end %s within %s", name, strings.Join(left, ", "), model.IdleWords(SleepStopWait)), res.Requeued)
+			return c.notSlept(name, fmt.Sprintf("%s didn't end %s within %s", name, strings.Join(left, ", "), model.IdleWords(SleepStopWait)), res)
 		}
 		select {
 		case <-c.stopCh:
@@ -97,27 +102,55 @@ func (c *Coordinator) sleepRequeue(name string) (SleepResult, error) {
 		}
 	}
 	if err := c.sleepMachine(name, false); err != nil {
-		return c.notSlept(name, err.Error(), res.Requeued)
+		return c.notSlept(name, err.Error(), res)
 	}
-	return c.sleptNow(name, res.Requeued), nil
+	return c.sleptNow(name, res), nil
 }
 
-// sleptNow is the answer for a machine that went to sleep, after n of its jobs
-// went back to the queue.
-func (c *Coordinator) sleptNow(name string, n int) SleepResult {
+// stopEnded has m stop the --here jobs ids, which are over for Takt already,
+// and returns what says which of them m hasn't answered for yet. Asleep before
+// that, it would go on with them once it wakes. The stop that ending them sent
+// tells nobody when it was answered, and a second one does no harm.
+func (c *Coordinator) stopEnded(m model.Machine, ids []string) (left func() []string) {
+	var answered sync.Map
+	for _, id := range ids {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), RequeueStopWait)
+			defer cancel()
+			if err := c.remoteFor(m).StopJob(ctx, id); ctx.Err() == nil && !link.LinkFailed(err) {
+				answered.Store(id, true)
+			}
+		}()
+	}
+	return func() (left []string) {
+		for _, id := range ids {
+			if _, ok := answered.Load(id); !ok {
+				left = append(left, id)
+			}
+		}
+		return left
+	}
+}
+
+// sleptNow is the answer for a machine that went to sleep; stopped is
+// what became of its jobs.
+func (c *Coordinator) sleptNow(name string, stopped PauseResult) SleepResult {
 	m, _, _ := c.store.GetMachine(name)
-	res := SleepResult{Asleep: name, Requeued: n, JobsOff: m.Paused()}
+	res := SleepResult{Asleep: name, Requeued: stopped.Requeued, Ended: stopped.Ended, JobsOff: m.Paused()}
 	if machines, err := c.fleet(); err == nil && !sched.WakesForWork(m) {
 		res.StandIns = standIns(machines, m)
 	}
 	return res
 }
 
-// notSlept is the answer when a machine didn't go to sleep because of why,
-// after n of its jobs went back to the queue. Others may have changed it
+// notSlept is the answer when a machine didn't go to sleep because of why;
+// stopped is what became of its jobs. Others may have changed it
 // meanwhile, so it says how the machine is by now: asleep all the same, it is
 // what was asked for.
-func (c *Coordinator) notSlept(name, why string, n int) (SleepResult, error) {
+func (c *Coordinator) notSlept(name, why string, stopped PauseResult) (SleepResult, error) {
+	if ended := EndedWords(stopped.Ended); ended != "" {
+		why += ". " + ended
+	}
 	m, ok, err := c.store.GetMachine(name)
 	switch {
 	case err != nil:
@@ -125,7 +158,7 @@ func (c *Coordinator) notSlept(name, why string, n int) (SleepResult, error) {
 	case !ok:
 		return SleepResult{}, fmt.Errorf("%s. %s is no longer in the fleet", why, name)
 	case m.Asleep():
-		return c.sleptNow(name, n), nil
+		return c.sleptNow(name, stopped), nil
 	}
 	is := name + " stays awake, with"
 	if !c.hub.Connected(name) {
@@ -180,7 +213,7 @@ func (c *Coordinator) serveSleep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := c.Sleep(name)
-	writeJSON(w, c.sleptNow(name, 0), err)
+	writeJSON(w, c.sleptNow(name, PauseResult{}), err)
 }
 
 // SleepNow puts a machine to sleep, with requeue as Coordinator.SleepRequeue

@@ -71,7 +71,7 @@ func defineLogsFlags(fs *flag.FlagSet) *logsOptions {
 }
 
 func defineSleepFlags(fs *flag.FlagSet) *bool {
-	return fs.Bool("requeue", false, "Sleep it though it runs jobs: they go back to the queue and start over, and Run jobs here goes off")
+	return fs.Bool("requeue", false, "Sleep it though it runs jobs: they go back to the queue and start over (--here jobs end), and Run jobs here goes off")
 }
 
 func defineWakeFlags(fs *flag.FlagSet) *bool {
@@ -506,7 +506,7 @@ var commands = []*command{
 		summary: "Put a machine to sleep now",
 		about:   "Put a machine to sleep now.",
 		details: "takt wake MACHINE brings it back. So does queued work that needs it, when auto-sleep is on." +
-			"\n\nA machine that runs jobs is refused. With --requeue, Takt stops them first and puts them back in the queue, and the machine sleeps once it said that they ended. Run jobs here is off there from then on, or the queue could wake it at once: takt machine set MACHINE --jobs on turns it on again. When the jobs don't end within 30 seconds, the machine stays awake with its jobs off, and Takt names them. A machine draining with --remove is refused: it leaves the fleet once its jobs finish." +
+			"\n\nA machine that runs jobs is refused. With --requeue, Takt stops them first and puts them back in the queue, and the machine sleeps once it said that they ended. --here jobs end for good instead, and Takt names them. Run jobs here is off there from then on, or the queue could wake it at once: takt machine set MACHINE --jobs on turns it on again. When the jobs don't end within 30 seconds, the machine stays awake with its jobs off, and Takt names them. A machine draining with --remove is refused: it leaves the fleet once its jobs finish." +
 			"\n\nTakt doesn't wake a machine for work while its jobs are off or it is draining, so asleep it counts as away. A fallback machine (takt machine set MACHINE --fallback on) may then take its jobs that use no GPU, at once. Takt names that machine. Without one, they wait.",
 		usage:   []string{"takt sleep MACHINE [--requeue]"},
 		flags:   func(fs *flag.FlagSet) { defineSleepFlags(fs) },

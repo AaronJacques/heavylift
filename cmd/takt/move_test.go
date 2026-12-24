@@ -82,6 +82,8 @@ func TestSleepAndWakeCommands(t *testing.T) {
 			_, _ = io.WriteString(w, `{"asleep":"gpu-pc","requeued":1,"jobs_off":true,"stand_ins":["laptop"]}`)
 		case `/machines/gpu-pc/sleep `:
 			_, _ = io.WriteString(w, `{"asleep":"gpu-pc","stand_ins":["laptop","mac"]}`)
+		case `/machines/laptop/sleep {"requeue":true}`:
+			_, _ = io.WriteString(w, `{"asleep":"laptop","requeued":1,"ended":["job-1","job-2"],"jobs_off":true}`)
 		case `/machines/win-pc/sleep `, `/machines/old-pc/sleep {"requeue":true}`:
 			_, _ = io.WriteString(w, `{"asleep":"win-pc"}`)
 		case `/machines/win-pc/wake?wait=0 `:
@@ -101,6 +103,7 @@ func TestSleepAndWakeCommands(t *testing.T) {
 		{"sleep win-pc", 0, "takt: win-pc is going to sleep. takt wake win-pc brings it back.\n"},
 		{"sleep win-pc --requeue", 0, "takt: win-pc is going to sleep. The 2 jobs it ran went back to the queue. Run jobs here is off there now. takt wake win-pc brings it back, and takt machine set win-pc --jobs on lets it run jobs again.\n"},
 		{"sleep gpu-pc --requeue", 0, "takt: gpu-pc is going to sleep. The job it ran went back to the queue. Run jobs here is off there now. Takt doesn't wake it for jobs then, so it counts as away, and laptop, the fallback machine, may take its jobs that use no GPU. takt wake gpu-pc brings it back, and takt machine set gpu-pc --jobs on lets it run jobs again.\n"},
+		{"sleep laptop --requeue", 0, "takt: laptop is going to sleep. The job it ran went back to the queue. 2 --here jobs were ended, and don't run again by themselves (job-1, job-2). Run jobs here is off there now. takt wake laptop brings it back, and takt machine set laptop --jobs on lets it run jobs again.\n"},
 		{"sleep gpu-pc", 0, "takt: gpu-pc is going to sleep. Takt doesn't wake it for jobs then, so it counts as away, and laptop and mac, the fallback machines, may take its jobs that use no GPU. takt wake gpu-pc brings it back.\n"},
 		{"sleep --requeue old-pc", 0, "takt: old-pc is going to sleep. takt wake old-pc brings it back.\n"},
 		{"wake win-pc", 0, "takt: waking win-pc…\ntakt: win-pc is awake (9s)\n"},

@@ -120,6 +120,74 @@ func TestSleepRequeueSleepsABusyMachine(t *testing.T) {
 	startedTimes(t, p.f, 2)
 }
 
+// A --here job would run a second time from the queue: it ends for good, the
+// answer names it, and so does the one for a machine that didn't sleep. The
+// machine sleeps only once it said that the job's run there is over.
+func TestSleepRequeueNamesTheHereJobsItEnded(t *testing.T) {
+	for name, refusal := range map[string]error{"asleep": nil, "it can't sleep": errors.New("systemctl suspend: denied")} {
+		t.Run(name, func(t *testing.T) {
+			p := newSleepyPC(t, refusal)
+			setFor(t, &SleepStopWait, 10*time.Second)
+			here, err := p.c.Submit(hereDeploy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			startedTimes(t, p.f, 2)
+			jobIn(t, p.c, here.ID, model.StateRunning, 20*time.Second)
+			asked, stop := make(chan struct{}, 9), make(chan struct{})
+			p.f.mu.Lock()
+			p.f.onStop = func(context.Context) error { asked <- struct{}{}; <-stop; return nil }
+			p.f.mu.Unlock()
+			var res SleepResult
+			over := make(chan struct{})
+			go func() {
+				defer close(over)
+				res, err = p.c.SleepRequeue("win-pc")
+			}()
+			ended := jobIn(t, p.c, here.ID, model.StateCancelled, 20*time.Second)
+			if want := "takt sleep --requeue stopped the jobs on win-pc; " + notRerun; ended.Reason != want {
+				t.Errorf("it says %q, want %q", ended.Reason, want)
+			}
+			<-asked
+			time.Sleep(300 * time.Millisecond)
+			if n := p.slept.Load(); n != 0 {
+				t.Error("it was put to sleep before it had stopped the job")
+			}
+			close(stop)
+			<-over
+			if refusal == nil {
+				if want := (SleepResult{Asleep: "win-pc", Requeued: 1, Ended: []string{here.ID}, JobsOff: true}); err != nil || !reflect.DeepEqual(res, want) {
+					t.Fatalf("%+v %v, want %+v", res, err, want)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), ". 1 --here job was ended, and doesn't run again by itself ("+here.ID+"). win-pc stays awake") {
+				t.Fatalf("got %+v %v", res, err)
+			}
+			if n := len(p.f.starts()); n != 2 {
+				t.Fatalf("started %v", p.f.starts())
+			}
+		})
+	}
+}
+
+// One whose --here job doesn't end stays awake, though the job is over for
+// Takt: asleep, it would go on with it once it wakes.
+func TestSleepRequeueWaitsForAHereJobsRun(t *testing.T) {
+	p := newSleepyPC(t, nil)
+	here, err := p.c.Submit(hereDeploy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedTimes(t, p.f, 2)
+	jobIn(t, p.c, here.ID, model.StateRunning, 20*time.Second)
+	if err := p.c.Cancel(p.j.ID, "a test"); err != nil {
+		t.Fatal(err)
+	}
+	p.f.setSilent(true)
+	if _, err := p.c.SleepRequeue("win-pc"); err == nil || !strings.HasPrefix(err.Error(), "win-pc didn't end "+here.ID+" within 2s. 1 --here job was ended") || p.slept.Load() != 0 {
+		t.Fatalf("slept %d times: %v", p.slept.Load(), err)
+	}
+}
+
 // What Takt can't stop in time stays the machine's, which stays awake: the
 // job is named, and starts nowhere a second time.
 func TestSleepRequeueLeavesAMachineThatKeepsItsJobAwake(t *testing.T) {
@@ -287,7 +355,7 @@ func TestWhoStandsInForASleepingMachine(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if got := strings.Join(c.sleptNow("win-pc", 0).StandIns, " "); got != tc.want {
+		if got := strings.Join(c.sleptNow("win-pc", PauseResult{}).StandIns, " "); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}

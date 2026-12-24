@@ -229,7 +229,7 @@ A `--here` job works in your folder as it is, and what it did there isn't undone
 
 - **Its machine sleeps** (a closed lid, a suspend, or a laptop whose link drops without a word, as a Mac's does): the job sleeps with it and goes on once the machine wakes. Until then its wait reason says *laptop is asleep since 21:36; the job sleeps with it and goes on once it wakes*. Takt sends no wake packet to a machine that said it goes to sleep. The machine itself keeps the job's time limit from then on; Linux and macOS don't count the time asleep. Any other machine that drops off without a word may still run the job, which then ends as lost at its time limit (*Time limit while the machine is away*).
 - **Its machine runs short of memory:** the job runs to its end, and another job goes.
-- **Someone turns Run jobs here off:** the job ends: *Run jobs here was turned off on laptop; it was not rerun because --here jobs may have side effects; run it again yourself if that is safe*.
+- **Someone turns Run jobs here off,** or `takt sleep --requeue` does: the job ends: *Run jobs here was turned off on laptop; it was not rerun because --here jobs may have side effects; run it again yourself if that is safe*.
 - **It reaches its memory limit, its machine shuts down, or its runner is lost:** the job ends as lost and says why.
 
 ## Not wasting work

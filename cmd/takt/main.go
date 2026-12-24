@@ -1582,6 +1582,9 @@ func runSleep(stateDir string, args []string) {
 	} else if res.Requeued > 1 {
 		jobs = fmt.Sprintf(" The %d jobs it ran went back to the queue.", res.Requeued)
 	}
+	if ended := coord.EndedWords(res.Ended); ended != "" {
+		jobs += " " + ended + "."
+	}
 	if res.JobsOff {
 		jobs += " Run jobs here is off there now."
 	}
@@ -2042,11 +2045,8 @@ func jobsOffLine(res coord.PauseResult, now time.Time) string {
 	} else if res.Requeued > 1 {
 		became = append(became, fmt.Sprintf("the %d jobs running there went back to the queue", res.Requeued))
 	}
-	switch n := len(res.Ended); {
-	case n == 1:
-		became = append(became, fmt.Sprintf("1 --here job was ended, and doesn't run again by itself (%s)", res.Ended[0]))
-	case n > 1:
-		became = append(became, fmt.Sprintf("%d --here jobs were ended, and don't run again by themselves (%s)", n, strings.Join(res.Ended, ", ")))
+	if ended := coord.EndedWords(res.Ended); ended != "" {
+		became = append(became, ended)
 	}
 	runs := "runs"
 	switch n := len(res.Held); {

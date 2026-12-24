@@ -108,8 +108,12 @@ func (c *Coordinator) stopUsing(name string, on, toSleep bool) (PauseResult, err
 			fmt.Fprintf(os.Stderr, "takt: job %s: %s\n", j.ID, line)
 		}
 		res.Held = jobIDs(held)
+		why := "Run jobs here was turned off on " + m.Name
+		if toSleep {
+			why = "takt sleep --requeue stopped the jobs on " + m.Name
+		}
 		for _, j := range here {
-			if c.endHere(j, "Run jobs here was turned off on "+m.Name) {
+			if c.endHere(j, why) {
 				res.Ended = append(res.Ended, j.ID)
 			}
 		}
