@@ -49,6 +49,8 @@ func TestWSLHostLive(t *testing.T) {
 			t.Errorf("ensure without WSL 2: %v", err)
 		}
 	}
-	stopIdleLinuxVM()  // nothing to stop: no distro, no jobs
-	stopWSLJob("none") // no marker: touches nothing
+	stopIdleLinuxVM() // nothing to stop: no distro, no jobs
+	if err := Stop("none"); err != nil {
+		t.Errorf("stop: %v", err)
+	}
 }

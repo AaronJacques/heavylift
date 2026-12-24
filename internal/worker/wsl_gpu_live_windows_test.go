@@ -77,7 +77,7 @@ func TestWSLGPULive(t *testing.T) {
 	})
 	must(t, err)
 	var log bytes.Buffer
-	job := runWSLJob(ctx, "/usr/local/bin/takt", vr, io.MultiWriter(&log, os.Stderr))
+	job, _ := runWSLJob(ctx, "/usr/local/bin/takt", vr, io.MultiWriter(&log, os.Stderr))
 	if job.InfraError != "" || job.FailReason != "" || job.ExitCode != 0 ||
 		!strings.Contains(log.String(), "from the mirror") || !strings.Contains(log.String(), wslGPUCheckPassed) {
 		t.Errorf("a container job didn't compute with CUDA: %+v\n%s", job, log.String())

@@ -398,10 +398,32 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	if req.CanaryVersion != "" {
 		bin += "-canary" // never replaces the distro's live takt
 	}
-	return inVMWithData(ctx, func() ExecResult { return runWSLJob(ctx, bin, vr, out) })
+	return inVMWithData(ctx, func() ExecResult {
+		return handToVM(req, bin, func() (ExecResult, bool) { return runWSLJob(ctx, bin, vr, out) })
+	})
 }
 
-func init() { vmDataRun = wslData }
+func init() {
+	vmDataRun = wslData
+	vmRun = wslTakt
+}
+
+// wslTakt is vmRun in the distro. A distro stopped as idle isn't asked for:
+// a job touches last-active before it is handed over.
+func wslTakt(ctx context.Context, argv ...string) ([]byte, error) {
+	if !fileExists(wslExe()) || !fileExists(filepath.Join(linuxVMStateDir(), "last-active")) {
+		return nil, errVMNotRunning
+	}
+	switch list, code := wslRun(ctx, 30*time.Second, "--list", "--running", "--quiet"); {
+	case slices.Contains(parseWSLList(list), LinuxVMName):
+	case code < 0:
+		return nil, errors.New("WSL doesn't answer")
+	default:
+		return nil, errVMNotRunning
+	}
+	out, err := wslCmd(ctx, wslExecArgs(wslUser, argv...)...).Output()
+	return []byte(decodeWSLOutput(out)), err
+}
 
 // wslDataReady is when the distro was last known to be set up for data: a
 // folder comes in many packs, and looking each time takes seconds.
@@ -469,10 +491,10 @@ func wslInUse(what string) (end func()) {
 }
 
 // runWSLJob hands vr to the takt at bin in the distro, which runs, and is
-// that job's result.
-func runWSLJob(ctx context.Context, bin string, vr vmJobRequest, out io.Writer) ExecResult {
+// that job's result. It says whether there was one.
+func runWSLJob(ctx context.Context, bin string, vr vmJobRequest, out io.Writer) (ExecResult, bool) {
 	payload, _ := json.Marshal(vr)
-	cmd := wslCmd(ctx, wslExecArgs(wslUser, bin, "worker", "vm-container")...)
+	cmd := wslCmd(ctx, wslExecArgs(wslUser, vmJobArgs(bin, AttemptKey(vr.Request.JobID, vr.Request.Attempt))...)...)
 	cmd.Stdin = bytes.NewReader(payload)
 	// The job's log comes back on stderr, its result alone on stdout.
 	var result bytes.Buffer
@@ -481,16 +503,16 @@ func runWSLJob(ctx context.Context, bin string, vr vmJobRequest, out io.Writer) 
 	cmd.Stderr = io.MultiWriter(out, stderr)
 	err := cmd.Run()
 	if res, ok := wslJobResult(result.Bytes(), time.Now()); ok {
-		return res
+		return res, true
 	}
 	if ctx.Err() != nil {
-		return ExecResult{ExitCode: 124, InfraError: "timeout"}
+		return ExecResult{ExitCode: 124, InfraError: "timeout"}, false
 	}
 	msg := "no result from the Linux VM"
 	if err != nil {
 		msg = err.Error()
 	}
-	return ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): " + msg + ": " + strings.TrimSpace(lastLines(decodeWSLOutput([]byte(stderr.String())), 3))}
+	return ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): " + msg + ": " + strings.TrimSpace(lastLines(decodeWSLOutput([]byte(stderr.String())), 3))}, false
 }
 
 // ensureWSLDistro makes Takt's distro the first time, sets it up, starts
@@ -701,16 +723,6 @@ func stopIdleLinuxVM() {
 	vmSetsMayHaveGone(ctx) // nobody can ask it until it runs again, and a cancelled job never did
 	fmt.Fprintf(os.Stderr, "takt worker: stopping the Linux VM (WSL distro %s) after %s without jobs\n", LinuxVMName, LinuxVMIdle)
 	_, _ = wslRun(ctx, time.Minute, wslTerminateArgs()...)
-}
-
-// stopWSLJob removes a stopped job's containers in the distro, when it ran
-// there: ending its runner on Windows ends wsl.exe, not what it started.
-func stopWSLJob(jobID string) {
-	if _, err := os.Stat(filepath.Join(linuxVMStateDir(), "jobs", sanitizeUnit(jobID))); err != nil {
-		return
-	}
-	_, _ = wslRun(context.Background(), time.Minute, wslExecArgs(wslUser, "/usr/local/bin/takt", "worker", "stop", jobID)...)
-	vmSetsMayHaveGone(context.Background()) // its runner no longer asks
 }
 
 // wslTidy has the takt in Takt's WSL distro tidy the distro's disk by the

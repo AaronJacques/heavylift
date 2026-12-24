@@ -23,26 +23,23 @@ func jobObjectName(jobID string, attempt int) string {
 	return `Local\takt-job-` + AttemptKey(jobID, attempt)
 }
 
-// Stop terminates every attempt of a job and everything it started.
-func Stop(jobID string) error {
-	defer stopWSLJob(jobID) // a container job's containers, in the WSL distro
-	stopAttempts(sanitizeUnit(jobID), -1)
-	return nil
-}
+// Stop terminates every attempt of a job and everything it started, a
+// container job's in the WSL distro too. Its error says what may still run
+// there, for people.
+func Stop(jobID string) error { return StopAttempt(jobID, -1) }
 
-// StopAttempt terminates one attempt of a job and everything it started.
+// StopAttempt is Stop for one attempt of a job.
 func StopAttempt(jobID string, attempt int) error {
-	defer stopWSLJob(jobID)
-	stopAttempts(sanitizeUnit(jobID), attempt)
-	return nil
-}
-
-func stopAttempts(clean string, attempt int) {
+	clean := sanitizeUnit(jobID)
+	var left error
 	stopAndClear(clean, attempt, func() {
-		for _, dir := range jobRuntimeDirs(clean, attempt) {
+		dirs := jobRuntimeDirs(clean, attempt)
+		for _, dir := range dirs {
 			stopAttemptDir(dir)
 		}
+		left = stopAllMarked(dirs)
 	})
+	return left
 }
 
 // stopAttemptDir ends the attempt whose runtime directory is dir: its Job
@@ -133,9 +130,10 @@ func Reap(keep map[string]bool, grace time.Duration, owner string) ReapResult {
 		if !OwnsJob(job, owner) {
 			continue
 		}
-		stopAttempts(job, attempt)
+		_ = StopAttempt(job, attempt)
 		res.Reaped = append(res.Reaped, key)
 	}
+	res.Reaped = append(res.Reaped, reapInVM(keep, grace, owner)...)
 	if ReapWindowsVMs != nil {
 		// A job's VM is one attempt's, as on a Linux host.
 		ReapWindowsVMs(func(job string, attempt int) bool {

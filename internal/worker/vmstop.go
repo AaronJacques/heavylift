@@ -118,6 +118,20 @@ func stopMarked(dir string) error {
 	return nil
 }
 
+// stopAllMarked is stopMarked for all of dirs. A stopped runner no longer
+// asks which data sets its job left in the VM, so this does.
+func stopAllMarked(dirs []string) error {
+	var errs []error
+	for _, dir := range dirs {
+		if !fileExists(filepath.Join(dir, vmMark)) {
+			continue
+		}
+		errs = append(errs, stopMarked(dir))
+		vmSetsMayHaveGone(context.Background())
+	}
+	return errors.Join(errs...)
+}
+
 // reapInVM is Reap for what runs in the VM of attempts whose runner on the
 // host is gone. It returns those it ended.
 func reapInVM(keep map[string]bool, grace time.Duration, owner string) (reaped []string) {
@@ -129,7 +143,7 @@ func reapInVM(keep map[string]bool, grace time.Duration, owner string) (reaped [
 		if !ok || keep[key] || !coordinatorJobID.MatchString(job) || !OwnsJob(job, owner) || attemptStartedWithin(job, attempt, grace, time.Now()) {
 			continue
 		}
-		if stopMarked(dir) == nil && !fileExists(mark) {
+		if stopAllMarked([]string{dir}) == nil && !fileExists(mark) {
 			reaped = append(reaped, key)
 		}
 	}

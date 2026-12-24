@@ -1,6 +1,8 @@
 package worker
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -184,7 +186,7 @@ func TestWSLPathAndCommands(t *testing.T) {
 			t.Errorf("%s mapped to %q", in, got)
 		}
 	}
-	if got := strings.Join(wslExecArgs("takt", "/usr/local/bin/takt", "worker", "vm-container"), " "); got != "--distribution takt-linux --user takt --cd / --exec /usr/local/bin/takt worker vm-container" {
+	if got := strings.Join(wslExecArgs(wslUser, vmJobArgs("/usr/local/bin/takt", "j-r1")...), " "); got != "--distribution takt-linux --user takt --cd / --exec /usr/bin/env TAKT_RUN=j-r1 /usr/local/bin/takt worker vm-container" {
 		t.Errorf("exec: %s", got)
 	}
 	if got := strings.Join(wslImportArgs(`C:\c\linux-vm\wsl`, `C:\c\linux-vm\rootfs.tar`), " "); got != `--import takt-linux C:\c\linux-vm\wsl C:\c\linux-vm\rootfs.tar --version 2` {
@@ -270,5 +272,69 @@ func TestCopyArtifactsAndJobWorkDir(t *testing.T) {
 		if got := jobWorkDir("/r", sub); got != want {
 			t.Errorf("%q: %q", sub, got)
 		}
+	}
+}
+
+// Stopping a job on Windows asks the distro about the attempts that were
+// handed to it, each by its own name, and says what it can't confirm. The
+// reaper asks for those whose runner on Windows is gone.
+func TestStopAsksTheDistro(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	const job = "20991231-000000-0000c111"
+	var asked []string
+	answer, fail := `{"stopped":true}`, error(nil)
+	old := vmRun
+	vmRun = func(_ context.Context, argv ...string) ([]byte, error) {
+		asked = append(asked, strings.Join(argv, " "))
+		return []byte(answer), fail
+	}
+	t.Cleanup(func() { vmRun = old })
+	mark := func(attempt int) string {
+		dir := JobRuntimeDir(job, attempt)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		for name, text := range map[string]string{"req.json": "{}", vmMark: "/usr/local/bin/takt"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return filepath.Join(dir, vmMark)
+	}
+	first, second := mark(0), mark(1)
+	if err := StopAttempt(job, 1); err != nil || strings.Join(asked, "; ") != "/usr/local/bin/takt worker vm-stop "+job+"-r1" {
+		t.Errorf("asked %q: %v", asked, err)
+	}
+	if !fileExists(first) || fileExists(second) {
+		t.Error("the marks don't say what the distro answered")
+	}
+
+	answer, fail = "", errors.New("exit status 1")
+	if err := Stop(job); err == nil || err.Error() != "couldn't confirm that it ended in the Linux VM (exit status 1)" || !fileExists(first) {
+		t.Errorf("without an answer: %v", err)
+	}
+	asked, fail = nil, errVMNotRunning
+	if err := Stop(job); err != nil || !fileExists(first) {
+		t.Errorf("a distro that is down: %v", err)
+	}
+
+	answer, fail, asked = `{"stopped":true}`, nil, nil
+	if got := reapInVM(map[string]bool{job + "-r0": true}, 0, ""); len(got)+len(asked) != 0 {
+		t.Errorf("reaped %v of a job to keep", got)
+	}
+	if got := reapInVM(nil, 0, "someone-else"); len(got) != 1 { // its req.json names no owner
+		t.Errorf("reaped %v", got)
+	}
+	if fileExists(first) || len(asked) != 1 {
+		t.Errorf("asked %q", asked)
+	}
+	raw := `{"owner":"theirs"}`
+	third := mark(2)
+	_ = os.WriteFile(filepath.Join(filepath.Dir(third), "req.json"), []byte(raw), 0o600)
+	_ = os.RemoveAll(filepath.Dir(first))
+	_ = os.RemoveAll(filepath.Dir(second))
+	if got := reapInVM(nil, 0, "ours"); len(got) != 0 || !fileExists(third) {
+		t.Errorf("reaped another coordinator's %v", got)
 	}
 }
