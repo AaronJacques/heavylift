@@ -107,19 +107,23 @@ func TestDataFoldersAreOfOneMoment(t *testing.T) {
 	}
 }
 
-// Two runs with sets of their own need the same large file: one brings it,
-// the other waits, however long that takes, and sends nothing of it. When
-// the one stops, the other goes on.
+// Two runs with sets of their own need the same large file: one brings it
+// while the other waits, however long that takes. Which one may change from
+// pack to pack, but hardly anything goes twice, and each byte counts for the
+// run that sent it. When the one stops, the other goes on.
 func TestTwoTransfersOfOneFile(t *testing.T) {
-	const size, pack = 6 << 20, 1 << 20
+	const size, pack = 12 << 20, 1 << 20
 	for _, stops := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the first stops: %v", stops), func(t *testing.T) {
 			smallPacks(t, pack)
-			old := dataGiveUp
-			dataGiveUp = 700 * time.Millisecond
-			t.Cleanup(func() { dataGiveUp = old })
 			f := newDataFleet(t)
-			f.slow = 20 * time.Millisecond // 0.3 s a pack
+			// It gives up after far less than the whole file takes, and tries a
+			// byte after more than a busy machine needs from one pack to the
+			// next: a file at rest for longer is one whose transfer stopped.
+			oldPause, oldMax, oldGiveUp := dataPauseMin, dataPauseMax, dataGiveUp
+			dataPauseMin, dataPauseMax, dataGiveUp = time.Second, time.Second, 2500*time.Millisecond
+			t.Cleanup(func() { dataPauseMin, dataPauseMax, dataGiveUp = oldPause, oldMax, oldGiveUp })
+			f.slow = 30 * time.Millisecond // half a second a pack
 			model1 := strings.Repeat("0123456789abcdef", size/16)
 			one, two := dataProject(t, 0), dataProject(t, 0)
 			write(t, one, map[string]string{"data/images/model.bin": model1, "data/images/a.jpg": "one"})
@@ -127,23 +131,30 @@ func TestTwoTransfersOfOneFile(t *testing.T) {
 			ctx, stop := context.WithTimeout(context.Background(), time.Minute)
 			defer stop()
 			var wg sync.WaitGroup
-			begun := make(chan bool)
+			begun, over := make(chan bool), make(chan bool)
 			f.hook(func(n int) error {
 				if n == 2 {
 					close(begun)
 				}
 				return nil
 			})
+			var first model.Job
 			wg.Go(func() {
-				if _, _, err := f.shipIn(ctx, one, nil); (err != nil) != stops {
+				defer close(over)
+				var err error
+				if first, _, err = f.shipIn(ctx, one, nil); (err != nil) != stops {
 					t.Errorf("the first: %v", err)
 				}
 			})
-			<-begun
+			select {
+			case <-begun:
+			case <-over:
+				t.Fatal("it ended before its second pack")
+			}
 			if stops {
 				time.AfterFunc(time.Second, stop)
 			}
-			j, notes, err := f.ship(t, two, nil)
+			j, _, err := f.ship(t, two, nil)
 			wg.Wait()
 			if err != nil {
 				t.Fatalf("the second: %v", err)
@@ -154,8 +165,10 @@ func TestTwoTransfersOfOneFile(t *testing.T) {
 				t.Errorf("%d bytes were sent for a file of %d", f.bytes, size)
 			}
 			d := j.Data[0]
-			if !stops && (d.SentFiles != 1 || d.SentBytes != 3 || !says(notes, "1 sent (3 B), 1 already there")) {
-				t.Errorf("the second sent %+v: %q", d, notes)
+			if !stops {
+				if n := first.Data[0].SentBytes + d.SentBytes; n < size+2*3 || n > int64(f.bytes) {
+					t.Errorf("%d bytes came in packs, but the first sent %+v, the second %+v", f.bytes, first.Data[0], d)
+				}
 			}
 			if stops && (d.SentFiles != 2 || d.SentBytes < pack || d.SentBytes >= size) {
 				t.Errorf("the second sent %+v", d)
