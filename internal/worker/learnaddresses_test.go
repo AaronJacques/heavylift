@@ -87,3 +87,28 @@ func TestTheAddressesOfTheJoinStay(t *testing.T) {
 		}
 	}
 }
+
+// The worker's own link learns them: that is what its service dials with.
+func TestTheWorkersLinkLearnsAddresses(t *testing.T) {
+	const joined, fresh = "https://192.168.1.10:7743", "https://192.168.1.77:7743"
+	t.Cleanup(func() { learned.Store(nil) })
+	path := filepath.Join(t.TempDir(), "worker.json")
+	cfg := link.WorkerConfig{URL: joined, URLs: []string{joined}, Token: "t", Pin: "p", Name: "laptop"}
+	rememberLink(&cfg, path, t.Logf)
+	if cfg.OnAddresses == nil {
+		t.Fatal("it is told no addresses")
+	}
+	want := []string{fresh, joined}
+	if now := cfg.OnAddresses(joined, []string{fresh}); !slices.Equal(now, want) {
+		t.Errorf("it dials %v, want %v", now, want)
+	}
+	cfg.OnLink(fresh, "coordinator") // what it stores next keeps them
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got link.WorkerConfig
+	if err := json.Unmarshal(raw, &got); err != nil || !slices.Equal(got.Addresses(), want) || got.URL != fresh {
+		t.Errorf("its config is %s, %v", raw, err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -209,21 +210,33 @@ func tailnetHosts(ips []string, app string) []string {
 	return splitHosts(strings.Join(append(parseTailscaleStatus(out), ips...), ","))
 }
 
+// upAddrs are the addresses of this machine's interfaces that are up, by the
+// interface's name; tests replace it.
+var upAddrs = func() map[string][]net.Addr {
+	ifaces, _ := net.Interfaces()
+	out := map[string][]net.Addr{}
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp != 0 {
+			out[ifc.Name], _ = ifc.Addrs()
+		}
+	}
+	return out
+}
+
 // tailnetIPv4s are the tailnet addresses of this machine's interfaces.
 func tailnetIPv4s() []string {
-	ifaces, _ := net.Interfaces()
 	var out []string
-	for _, ifc := range ifaces {
-		if ifc.Flags&net.FlagUp == 0 || virtualInterface(ifc.Name) && !strings.HasPrefix(ifc.Name, "tailscale") {
+	for name, addrs := range upAddrs() {
+		if virtualInterface(name) && !strings.HasPrefix(name, "tailscale") {
 			continue
 		}
-		addrs, _ := ifc.Addrs()
 		for _, a := range addrs {
 			if p, err := netip.ParsePrefix(a.String()); err == nil && link.Tailnet4.Contains(p.Addr()) {
 				out = append(out, p.Addr().String())
 			}
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 

@@ -234,6 +234,30 @@ func TestTailnetAddressWithoutItsCLI(t *testing.T) {
 	}
 }
 
+// Where no CLI answers, a worker still hears of the tailnet address that an
+// interface has. A container's bridge is no tailnet.
+func TestATailnetInterfaceIsAnAddress(t *testing.T) {
+	was := upAddrs
+	defer func() { upAddrs = was }()
+	addr := func(cidr string) []net.Addr {
+		ip, n, err := net.ParseCIDR(cidr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []net.Addr{&net.IPNet{IP: ip, Mask: n.Mask}}
+	}
+	upAddrs = func() map[string][]net.Addr {
+		return map[string][]net.Addr{"en0": addr("192.168.1.10/24"), "utun4": addr("100.101.102.103/32"), "docker0": addr("100.64.9.1/24")}
+	}
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("TAKT_LINK_HOSTS", "")
+	t.Setenv("TAKT_LINK_HOST", "")
+	hosts := linkHosts()
+	if !slices.Contains(hosts, "100.101.102.103") || slices.Contains(hosts, "100.64.9.1") {
+		t.Errorf("reached at %v", hosts)
+	}
+}
+
 // hungTailscale puts a tailscale on the PATH as its app installs it on a
 // Mac, a shell script without exec, while the app hangs: what the script
 // started holds its output open. It returns that program's pid, once it runs.

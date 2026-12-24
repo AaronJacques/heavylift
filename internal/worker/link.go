@@ -520,48 +520,7 @@ func runServe() int {
 		logf("takt worker: macOS keeps takt off the local network, so it can't reach the coordinator there: %s", link.LocalNetworkFix)
 		_ = os.WriteFile(localNetworkMarker(), []byte(link.LocalNetworkFix+"\n"), 0o644)
 	}
-	saved := cfg // what the config file holds; only the link's goroutine touches it
-	cfg.OnLink = func(url, coordinator string) {
-		// Remember the address that worked, so the next start tries it
-		// first, and the coordinator's name, for the CLI to name it by
-		// when it doesn't answer.
-		if coordinator == "" {
-			coordinator = saved.Coordinator // an older coordinator names none
-		}
-		if url == saved.URL && coordinator == saved.Coordinator && saved.Previous == "" {
-			return
-		}
-		// Linked: what this machine held before its join line is done with.
-		saved.URL, saved.Coordinator, saved.Previous = url, coordinator, ""
-		saved.OnLink, saved.OnLocalNetwork, saved.OnCredential = nil, nil, nil
-		if data, err := json.MarshalIndent(saved, "", "  "); err == nil {
-			_ = os.WriteFile(linkConfigPath(), data, 0o600)
-		}
-	}
-	cfg.OnAddresses = func(url string, told []string) []string {
-		return learnAddresses(linkConfigPath(), &saved, url, told, logf)
-	}
-	cfg.OnCredential = func(token string) error {
-		// The coordinator hands a worker that connected with its join token
-		// a credential of its own: it replaces the token in the config, and
-		// the join token stops working once the coordinator sees this one.
-		old, previous := saved.Token, saved.Previous
-		saved.Token, saved.Previous = token, ""
-		saved.OnLink, saved.OnLocalNetwork, saved.OnCredential = nil, nil, nil
-		if err := storeLinkConfig(linkConfigPath(), saved); err != nil {
-			saved.Token, saved.Previous = old, previous
-			logf("takt worker: couldn't store the credential the coordinator gave this machine (%v); it keeps its join token for now", err)
-			return err
-		}
-		replacedTokens.Store(old, token)
-		logf("takt worker: stored this machine's own credential in place of its join token")
-		now := saved
-		now.Token = token
-		go func() {
-			_, _ = postToCoordinator(now, "/worker/credential", nil) // the join token ends here; else at the next dial
-		}()
-		return nil
-	}
+	rememberLink(&cfg, linkConfigPath(), logf)
 	logf("takt worker: %s connecting to %s", cfg.Name, strings.Join(cfg.Addresses(), ", "))
 	err = link.Serve(ctx, cfg, hello, Handler(cfg.Name), logf)
 	if ctx.Err() != nil && !goodbyeSent.Load() && systemShuttingDown() {
@@ -601,6 +560,54 @@ func runServe() int {
 		return 0
 	}
 	return 0
+}
+
+// rememberLink has the link that cfg describes keep what it learns in the
+// config at path: the address that worked, the coordinator's name and other
+// addresses, and this machine's own credential.
+func rememberLink(cfg *link.WorkerConfig, path string, logf func(string, ...any)) {
+	saved := *cfg // what the config file holds; only the link's goroutine touches it
+	cfg.OnLink = func(url, coordinator string) {
+		// Remember the address that worked, so the next start tries it
+		// first, and the coordinator's name, for the CLI to name it by
+		// when it doesn't answer.
+		if coordinator == "" {
+			coordinator = saved.Coordinator // an older coordinator names none
+		}
+		if url == saved.URL && coordinator == saved.Coordinator && saved.Previous == "" {
+			return
+		}
+		// Linked: what this machine held before its join line is done with.
+		saved.URL, saved.Coordinator, saved.Previous = url, coordinator, ""
+		saved.OnLink, saved.OnLocalNetwork, saved.OnCredential = nil, nil, nil
+		if data, err := json.MarshalIndent(saved, "", "  "); err == nil {
+			_ = os.WriteFile(path, data, 0o600)
+		}
+	}
+	cfg.OnAddresses = func(url string, told []string) []string {
+		return learnAddresses(path, &saved, url, told, logf)
+	}
+	cfg.OnCredential = func(token string) error {
+		// The coordinator hands a worker that connected with its join token
+		// a credential of its own: it replaces the token in the config, and
+		// the join token stops working once the coordinator sees this one.
+		old, previous := saved.Token, saved.Previous
+		saved.Token, saved.Previous = token, ""
+		saved.OnLink, saved.OnLocalNetwork, saved.OnCredential = nil, nil, nil
+		if err := storeLinkConfig(path, saved); err != nil {
+			saved.Token, saved.Previous = old, previous
+			logf("takt worker: couldn't store the credential the coordinator gave this machine (%v); it keeps its join token for now", err)
+			return err
+		}
+		replacedTokens.Store(old, token)
+		logf("takt worker: stored this machine's own credential in place of its join token")
+		now := saved
+		now.Token = token
+		go func() {
+			_, _ = postToCoordinator(now, "/worker/credential", nil) // the join token ends here; else at the next dial
+		}()
+		return nil
+	}
 }
 
 // systemShuttingDown says whether the system, not just this service, is
