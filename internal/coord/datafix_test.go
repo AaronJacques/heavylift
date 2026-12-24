@@ -2,9 +2,12 @@ package coord
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -355,5 +358,49 @@ func TestSecretFilesAreNoData(t *testing.T) {
 	write(t, dir, map[string]string{"data/images/1/k.txt": "89abcdef"})
 	if _, _, err := f.ship(t, dir, nil); err != nil {
 		t.Errorf("of the same size: %v", err)
+	}
+}
+
+func pushData(f *dataFleet, dir string, change func(*model.Job)) (model.Job, []string, error) {
+	ctx, cancel := context.WithTimeout(WithDataOptions(context.Background(), DataOptions{Alone: true}), time.Minute)
+	defer cancel()
+	ctx, notes := WithNotes(ctx)
+	j := model.Job{Command: "true", WorkDir: dir}
+	change(&j)
+	err := f.cl.PushData(ctx, &j)
+	return j, notes.Lines(), err
+}
+
+// Who can't wait doesn't wait for a machine to wake either.
+func TestDataWaitsForAMachineToWake(t *testing.T) {
+	setHome(t, realTempDir(t))
+	dir := dataProject(t, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/machines":
+			_ = json.NewEncoder(w).Encode([]model.Machine{dataMachine("win-pc", nil)})
+		case "/data/plan":
+			_ = json.NewEncoder(w).Encode(DataPlan{Machine: "win-pc", Side: model.DataOnHost, Waking: true, Wait: "waking win-pc"})
+		default:
+			t.Errorf("a call to %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	old := dataAskEvery
+	dataAskEvery = 10 * time.Millisecond
+	t.Cleanup(func() { dataAskEvery = old })
+	cl := &Client{base: srv.URL, http: srv.Client(), where: "test"}
+	for _, counts := range []bool{true, false} {
+		ctx, cancel := context.WithTimeout(WithDataOptions(context.Background(), DataOptions{HandBack: 50 * time.Millisecond, WakeCounts: counts}), 2*time.Second)
+		err := cl.PushData(ctx, &model.Job{Command: "x", WorkDir: dir})
+		cancel()
+		var waits *DataWaitError
+		if counts && (!errors.As(err, &waits) || err.Error() != "nothing was submitted: win-pc is still waking up. Try again in a minute") {
+			t.Errorf("got %v", err)
+		}
+		if !counts && !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("one who can wait: %v", err)
+		}
 	}
 }

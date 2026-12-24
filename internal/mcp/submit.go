@@ -138,8 +138,8 @@ func SubmitFromStdin(ctx context.Context, stateDir string, stdin io.Reader, stdo
 
 // dataLimits: an agent waits for the answer of a submit, so it sends no
 // more of a data folder than takes a minute or two, and doesn't wait for a
-// person.
-var dataLimits = coord.DataOptions{Most: 1 << 30, HandBack: 30 * time.Second}
+// person, nor for a machine to wake: that goes on while the agent reads why.
+var dataLimits = coord.DataOptions{Most: 1 << 30, HandBack: 30 * time.Second, WakeCounts: true}
 
 // submitJob does a submit's work in this build: the takt.yml job it names,
 // the project shipped to run anywhere, the job queued. Its notes are what

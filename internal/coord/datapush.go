@@ -44,6 +44,8 @@ type DataOptions struct {
 	// HandBack is how long to wait for a machine that only a person can
 	// bring back, 0 for as long as it takes.
 	HandBack time.Duration
+	// WakeCounts: the time a machine takes to wake counts for HandBack too.
+	WakeCounts bool
 	// Declared, if set, turns true once the job is known to have data folders.
 	Declared *atomic.Bool
 	// Alone: no job is submitted, only its data goes.
@@ -63,16 +65,20 @@ func WithDataOptions(ctx context.Context, o DataOptions) context.Context {
 }
 
 // DataWaitError: no machine can take the job's data folders now, and only a
-// person can change that. Nothing was submitted.
+// person can change that, or one is still waking. Nothing was submitted.
 type DataWaitError struct {
-	Why   string
-	alone bool
+	Why    string
+	waking string // the machine, "" for none
+	alone  bool
 }
 
 func (e *DataWaitError) Error() string {
 	nothing := "nothing was submitted"
 	if e.alone {
 		nothing = "nothing was sent"
+	}
+	if e.waking != "" {
+		return nothing + ": " + e.waking + " is still waking up. Try again in a minute"
 	}
 	return nothing + ", and only a person can change why: " + e.Why
 }
@@ -620,12 +626,16 @@ func (d *jobData) place(ctx context.Context, j model.Job) (DataPlan, error) {
 		} else if waking.IsZero() {
 			waking = now
 		}
-		if plan.Waking && now.Sub(waking) < dataWakesFor {
+		if plan.Waking && now.Sub(waking) < dataWakesFor && !d.opts.WakeCounts {
 			stuck = time.Time{}
 		} else if stuck.IsZero() {
 			stuck = now
 		} else if d.opts.HandBack > 0 && now.Sub(stuck) >= d.opts.HandBack {
-			return plan, &DataWaitError{Why: said, alone: d.opts.Alone}
+			wait := &DataWaitError{Why: said, alone: d.opts.Alone}
+			if plan.Waking && now.Sub(waking) < dataWakesFor {
+				wait.waking = plan.Machine
+			}
+			return plan, wait
 		}
 		if err := pause(ctx, dataAskEvery); err != nil {
 			return plan, err

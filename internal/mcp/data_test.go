@@ -65,7 +65,7 @@ func TestMCPRefusesLongDataPush(t *testing.T) {
 	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	if dataLimits.Most != 1<<30 || dataLimits.HandBack <= 0 {
+	if dataLimits.Most != 1<<30 || dataLimits.HandBack <= 0 || !dataLimits.WakeCounts {
 		t.Errorf("an agent's limits: %+v", dataLimits)
 	}
 	old := dataLimits
