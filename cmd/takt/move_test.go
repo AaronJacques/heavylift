@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -64,6 +65,48 @@ func TestMoveCommand(t *testing.T) {
 		out, errOut, code := runTakt(t, stateDir, append([]string{"move"}, strings.Fields(tc.args)...)...)
 		if code != tc.code || !strings.Contains(out+errOut, tc.want) {
 			t.Errorf("takt move %s: exit %d\n%s%s", tc.args, code, out, errOut)
+		}
+	}
+}
+
+// takt sleep --requeue and takt wake --no-wait ask the coordinator for just
+// that, and say what became of the jobs. An older coordinator, which knows
+// neither, answers as it always did.
+func TestSleepAndWakeCommands(t *testing.T) {
+	stateDir := answering(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch asked := r.URL.RequestURI() + " " + string(body); asked {
+		case `/machines/win-pc/sleep {"requeue":true}`:
+			_, _ = io.WriteString(w, `{"asleep":"win-pc","requeued":2,"jobs_off":true}`)
+		case `/machines/win-pc/sleep `, `/machines/old-pc/sleep {"requeue":true}`:
+			_, _ = io.WriteString(w, `{"asleep":"win-pc"}`)
+		case `/machines/win-pc/wake?wait=0 `:
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(w, `{"waking":"win-pc"}`)
+		case `/machines/win-pc/wake `, `/machines/old-pc/wake?wait=0 `:
+			_, _ = io.WriteString(w, `{"awake":"win-pc","took_sec":9}`)
+		default:
+			http.Error(w, "unexpected: "+asked, 500)
+		}
+	})
+	for _, tc := range []struct {
+		args string
+		code int
+		want string
+	}{
+		{"sleep win-pc", 0, "takt: win-pc is going to sleep. takt wake win-pc brings it back.\n"},
+		{"sleep win-pc --requeue", 0, "takt: win-pc is going to sleep. The 2 jobs it ran went back to the queue. Run jobs here is off there now. takt wake win-pc brings it back, and takt machine set win-pc --jobs on lets it run jobs again.\n"},
+		{"sleep --requeue old-pc", 0, "takt: old-pc is going to sleep. takt wake old-pc brings it back.\n"},
+		{"wake win-pc", 0, "takt: waking win-pc…\ntakt: win-pc is awake (9s)\n"},
+		{"wake win-pc --no-wait", 0, "takt: waking win-pc; takt status shows when it is back\n"},
+		{"wake --no-wait old-pc", 0, "takt: old-pc is awake\n"},
+		{"sleep", exitUsage, "takt sleep: name the machine to put to sleep"},
+		{"sleep win-pc --now", exitUsage, "there's no option --now"},
+		{"wake win-pc laptop", exitUsage, "takt wake: name the machine to wake"},
+	} {
+		out, errOut, code := runTakt(t, stateDir, strings.Fields(tc.args)...)
+		if code != tc.code || code == 0 && out != tc.want || !strings.Contains(out+errOut, tc.want) {
+			t.Errorf("takt %s: exit %d\n%s%s", tc.args, code, out, errOut)
 		}
 	}
 }

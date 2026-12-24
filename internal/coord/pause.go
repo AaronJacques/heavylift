@@ -294,9 +294,10 @@ func (c *Coordinator) finishStop(j model.Job, host model.Machine, res worker.Exe
 }
 
 // onMachine says whether j may be running on the machine named name: it does,
-// or Takt is still stopping its run there.
+// or Takt is still stopping its run there. A job attached to another runs
+// nothing of its own, and still names the machine that one ran on at first.
 func onMachine(j model.Job, name string) bool {
-	return j.Machine == name || j.Stopping != nil && j.Stopping.Machine == name
+	return j.AttachedTo == "" && (j.Machine == name || j.Stopping != nil && j.Stopping.Machine == name)
 }
 
 // jobsOn are the jobs that may be running on the machine named name.

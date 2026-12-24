@@ -26,6 +26,18 @@ It stays set while auto-sleep is off. When queued work has no room on an awake m
 
 Takt never wakes a [fallback machine](/add-machines/#a-laptop-you-work-on) for work. A fallback machine takes the job when the one Takt wakes doesn't come back in those 3 minutes, and each job it takes sends that machine another packet.
 
+A machine that runs jobs isn't put to sleep. To sleep it all the same:
+
+```sh
+takt sleep build-box --requeue
+takt wake build-box --no-wait
+takt machine set build-box --jobs on
+```
+
+`--requeue` stops its jobs and puts them back in the queue under the same id, uncounted as failures, and the machine sleeps once it said that they ended. They start over, on another machine or later there. **Run jobs here** is off on the machine from then on, or the queue could wake it at once, so turn it on again after waking it. When the jobs don't end within 30 seconds, or the machine can't go to sleep after all, it stays awake with its jobs off, and the command says so and names the jobs. Nothing changes when Takt can't reach the machine: a job that stays there ([below](#take-a-machine-out-of-use)) is named too, and doesn't run twice.
+
+`takt wake` waits until the machine is back, for up to 3 minutes. With `--no-wait` it returns at once, and the coordinator goes on waking the machine. If it doesn't come back, the event log on the dashboard says so.
+
 Packets don't cross routers, so another awake machine on the same network sends them. A machine that doesn't come back after 3 tries is marked **won't wake**, and jobs only it can run wait until it connects again. Wake-on-LAN on laptops that use Modern Standby isn't verified yet.
 
 A [coordinator-only Mac](/add-machines/#a-mac-that-only-coordinates) sends the packets itself, to its own network, so put it on the network of the machines it wakes. A laptop that is only on the tailnet can then submit a job from anywhere, and the coordinator wakes the PC at home for it.

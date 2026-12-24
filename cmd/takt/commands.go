@@ -70,6 +70,14 @@ func defineLogsFlags(fs *flag.FlagSet) *logsOptions {
 	return o
 }
 
+func defineSleepFlags(fs *flag.FlagSet) *bool {
+	return fs.Bool("requeue", false, "Sleep it though it runs jobs: they go back to the queue and start over, and Run jobs here goes off")
+}
+
+func defineWakeFlags(fs *flag.FlagSet) *bool {
+	return fs.Bool("no-wait", false, "Return at once: the coordinator goes on waking it, and says so in the event log if it doesn't come back")
+}
+
 func defineMoveFlags(fs *flag.FlagSet) *string {
 	return fs.String("past", "", "Move it only if this job is still the one next to it, as when you looked")
 }
@@ -470,15 +478,20 @@ var commands = []*command{
 		name: "sleep", group: "Machines",
 		summary: "Put a machine to sleep now",
 		about:   "Put a machine to sleep now.",
-		details: "takt wake MACHINE brings it back. So does queued work that needs it, when auto-sleep is on.",
-		usage:   []string{"takt sleep MACHINE"},
+		details: "takt wake MACHINE brings it back. So does queued work that needs it, when auto-sleep is on." +
+			"\n\nA machine that runs jobs is refused. With --requeue, Takt stops them first and puts them back in the queue, and the machine sleeps once it said that they ended. Run jobs here is off there from then on, or the queue could wake it at once: takt machine set MACHINE --jobs on turns it on again. When the jobs don't end within 30 seconds, the machine stays awake with its jobs off, and Takt names them.",
+		usage:   []string{"takt sleep MACHINE [--requeue]"},
+		flags:   func(fs *flag.FlagSet) { defineSleepFlags(fs) },
+		options: []optionGroup{{"Its jobs", []string{"requeue"}}},
 	},
 	{
 		name: "wake", group: "Machines",
 		summary: "Wake a machine now",
 		about:   "Wake a sleeping machine now.",
 		details: "Takt sends the machine a Wake-on-LAN packet and waits for its worker to come back.",
-		usage:   []string{"takt wake MACHINE"},
+		usage:   []string{"takt wake MACHINE [--no-wait]"},
+		flags:   func(fs *flag.FlagSet) { defineWakeFlags(fs) },
+		options: []optionGroup{{"Waiting", []string{"no-wait"}}},
 	},
 	{
 		name: "remove", group: "Machines",

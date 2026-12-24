@@ -1,0 +1,199 @@
+package coord
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"takt.now/takt/internal/model"
+)
+
+// Sleep refuses a machine that runs jobs, and Wake waits until the machine is
+// back, for minutes. Someone at a panel wants to say "sleep now, the jobs can
+// start over", and to go on while a machine wakes.
+
+// SleepStopWait is how long a machine told to sleep under its jobs may take
+// to end them.
+var SleepStopWait = 30 * time.Second
+
+// SleepResult is what putting a machine to sleep answers.
+type SleepResult struct {
+	Asleep string `json:"asleep"`
+	// Requeued is how many of its jobs went back to the queue, and JobsOff
+	// whether Run jobs here is off there now, so that they don't wake it.
+	Requeued int  `json:"requeued,omitempty"`
+	JobsOff  bool `json:"jobs_off,omitempty"`
+}
+
+// SleepRequeue puts a machine to sleep though it runs jobs: it turns Run jobs
+// here off, which sends them back to the queue, and waits for the machine to
+// say that they ended. Jobs stay off, or the queue would wake it at once. A
+// machine that can't sleep keeps its jobs; one whose jobs didn't end stays
+// awake, and the error names them.
+func (c *Coordinator) SleepRequeue(name string) (SleepResult, error) {
+	m, err := c.maySleep(name)
+	if err != nil {
+		return SleepResult{}, c.withHeld(m, err)
+	}
+	if c.data.receiving(name, time.Now()) {
+		return SleepResult{}, fmt.Errorf("%s is receiving data for a job; it can sleep once that is there", name)
+	}
+	res, err := c.StopUsing(name, true)
+	if err != nil {
+		return SleepResult{}, err
+	}
+	awake := func(why string) (SleepResult, error) {
+		return SleepResult{}, fmt.Errorf("%s. %s stays awake, with Run jobs here off: takt machine set %s --jobs on turns it on again", why, name, name)
+	}
+	if len(res.Held) > 0 { // its link went just now
+		return awake(fmt.Sprintf("%s is out of reach%s", name, staysWords(res.Held)))
+	}
+	for deadline := time.Now().Add(SleepStopWait); ; {
+		left := jobIDs(c.jobsOn(name))
+		if len(left) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			return awake(fmt.Sprintf("%s didn't end %s within %s", name, strings.Join(left, ", "), model.IdleWords(SleepStopWait)))
+		}
+		select {
+		case <-c.stopCh:
+			return SleepResult{}, errors.New("the coordinator is stopping")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if err := c.sleepMachine(name, false); err != nil {
+		return awake(err.Error())
+	}
+	return SleepResult{Asleep: name, Requeued: res.Requeued, JobsOff: true}, nil
+}
+
+// withHeld is err, why m can't sleep, with the jobs that stay on it while it
+// is out of reach.
+func (c *Coordinator) withHeld(m model.Machine, err error) error {
+	if m.Name == "" || c.hub.Connected(m.Name) {
+		return err
+	}
+	var held []string
+	for _, j := range c.jobsOn(m.Name) {
+		if j.Stopping != nil || c.staysPut(j, m, time.Now()) {
+			held = append(held, j.ID)
+		}
+	}
+	if len(held) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w%s", err, staysWords(held))
+}
+
+func staysWords(ids []string) string {
+	if len(ids) == 1 {
+		return ", and a job may still run there, so Takt doesn't start it twice (takt cancel gives it up: " + ids[0] + ")"
+	}
+	return fmt.Sprintf(", and %d jobs may still run there, so Takt doesn't start them twice (takt cancel gives one up: %s)", len(ids), strings.Join(ids, ", "))
+}
+
+func (c *Coordinator) serveSleep(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if forbidden(w, c.refuseOtherMachine(clientMachine(r), name, "sleep")) {
+		return
+	}
+	var in struct {
+		Requeue bool `json:"requeue"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	res, err := SleepResult{Asleep: name}, error(nil)
+	if in.Requeue {
+		res, err = c.SleepRequeue(name)
+	} else {
+		err = c.Sleep(name)
+	}
+	writeJSON(w, res, err)
+}
+
+// SleepRequeue is Coordinator.SleepRequeue over the client API. An older
+// coordinator refuses a machine that runs jobs, and leaves the jobs of an idle
+// one on, which the answer shows.
+func (c *Client) SleepRequeue(ctx context.Context, name string) (SleepResult, error) {
+	var out SleepResult
+	err := c.doJSON(ctx, "POST", "/machines/"+url.PathEscape(name)+"/sleep", map[string]bool{"requeue": true}, &out)
+	return out, err
+}
+
+// refusedWithin is how long someone who doesn't wait for a machine to wake is
+// kept for a refusal, which needs no machine.
+const refusedWithin = 500 * time.Millisecond
+
+// WakeNoWait wakes a machine and goes on sending wake packets and waiting for
+// it after it returned, whoever asked. It says whether the machine is awake
+// already. A wake that fails later is an event.
+func (c *Coordinator) WakeNoWait(name string) (awake bool, err error) {
+	if _, busy := c.wakesAsked.LoadOrStore(name, true); busy {
+		return false, nil // asked twice, it is woken once
+	}
+	wake := c.Wake
+	if c.wakeFn != nil {
+		wake = c.wakeFn
+	}
+	done, gone := make(chan error), make(chan struct{})
+	defer close(gone)
+	go func() {
+		defer c.wakesAsked.Delete(name)
+		_, err := wake(context.Background(), name)
+		select {
+		case done <- err:
+			return
+		case <-gone:
+		}
+		// A power command says so itself.
+		if m, _, _ := c.store.GetMachine(name); err != nil && !m.CommandPower && !c.isStopping() {
+			_, _ = c.addEvent(name, WorkerEvent{Kind: "sleep", Text: err.Error()})
+		}
+	}()
+	select {
+	case err := <-done:
+		return err == nil, err
+	case <-time.After(refusedWithin):
+		return false, nil
+	}
+}
+
+func (c *Coordinator) serveWake(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if forbidden(w, c.refuseOtherMachine(clientMachine(r), name, "wake")) {
+		return
+	}
+	var took time.Duration
+	var err error
+	if r.URL.Query().Get("wait") == "0" {
+		var awake bool
+		if awake, err = c.WakeNoWait(name); err == nil && !awake {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]string{"waking": name})
+			return
+		}
+	} else {
+		took, err = c.Wake(r.Context(), name)
+	}
+	writeJSON(w, map[string]any{"awake": name, "took_sec": took.Seconds()}, err)
+}
+
+// WakeNoWait is Coordinator.WakeNoWait over the client API. An older
+// coordinator answers once the machine is awake.
+func (c *Client) WakeNoWait(ctx context.Context, name string) (awake bool, err error) {
+	var out struct {
+		Awake string `json:"awake"`
+	}
+	err = c.doJSON(ctx, "POST", "/machines/"+url.PathEscape(name)+"/wake?wait=0", nil, &out)
+	return out.Awake != "", err
+}

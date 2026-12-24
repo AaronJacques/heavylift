@@ -74,6 +74,10 @@ func TestMachineStateLineJobsOff(t *testing.T) {
 	if got := machineStateLine(model.Machine{Online: true, PausedSince: since}); !strings.HasPrefix(got, "jobs off since ") {
 		t.Errorf("online, jobs off: %q", got)
 	}
+	// Just put to sleep, its link still counts as up for a while.
+	if got := machineStateLine(model.Machine{Online: true, AsleepSince: since, PausedSince: since}); !strings.HasPrefix(got, "asleep since ") || !strings.HasSuffix(got, ", jobs off") {
+		t.Errorf("asleep with its jobs off: %q", got)
+	}
 	if got := machineStateLine(model.Machine{OfflineSince: since, PausedSince: since}); !strings.HasSuffix(got, ", jobs off") || strings.Contains(got, "stopped") {
 		t.Errorf("offline, jobs off: %q", got)
 	}

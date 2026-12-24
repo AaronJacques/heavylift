@@ -40,4 +40,7 @@ func TestStatusShowsThePlannersQueue(t *testing.T) {
 	if want := []string{"aged", "check", "explore"}; !slices.Equal(got, want) {
 		t.Fatalf("status shows %v, want %v", got, want)
 	}
+	if !st.JobActions {
+		t.Fatal("a panel can't tell that this coordinator moves jobs")
+	}
 }

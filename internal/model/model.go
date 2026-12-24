@@ -1494,6 +1494,7 @@ func UploadReason(u Upload) string {
 
 type StatusSummary struct {
 	PanelActions       bool            `json:"panel_actions,omitempty"` // local dashboard order and event actions
+	JobActions         bool            `json:"job_actions,omitempty"`   // it moves queued jobs, sends parts of logs, sleeps a busy machine and wakes one without waiting
 	Admin              bool            `json:"admin,omitempty"`         // the machine that asked may change the fleet (it is trusted)
 	CoordinatorVersion string          `json:"coordinator_version,omitempty"`
 	Draining           bool            `json:"draining,omitempty"` // takt drain: no new job starts until the coordinator restarts

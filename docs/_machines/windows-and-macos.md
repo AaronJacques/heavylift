@@ -78,6 +78,8 @@ For a project whose `takt.yml` declares `windows`, jobs run only in VMs from its
 
 Any GPU works, not only NVIDIA's. Ask for the capability, not a vendor: `cuda`, `nvenc`, `vaapi`, `vulkan`, `opengl`, `rocm` or `metal`. Each machine offers only what its jobs can really use, and `--gpu-mem` says how much GPU memory a job needs. On NVIDIA cards under Linux and Windows a GPU job starts when the card really has that much free (alone on a Windows card, less what the desktop holds), and without `--gpu-mem` Takt goes by what the job's past runs used ([GPU memory](/scheduling/#gpu-memory)); on other cards `--gpu-mem` reserves it. A job that has waited a minute for GPU memory holds it against the jobs behind it. Metal runs in the macOS VM, on Apple's paravirtualized GPU.
 
+The panels show a card's temperature where its driver tells. A CPU temperature comes from Linux machines only: Windows and macOS give none to a program without a driver of its own, and Takt installs none, so nothing is shown there.
+
 ### CUDA in containers on Windows
 
 A Windows PC's GPU capabilities are for its Windows jobs. Its Linux containers can ask for `cuda`, and only that: `nvenc`, `vulkan` and `opengl` stay with Windows jobs (`--feature windows`). It needs the Linux VM on and a current NVIDIA driver for Windows, 525 or newer. Don't install a Linux driver or the NVIDIA Container Toolkit: the driver's libraries come from Windows through WSL.

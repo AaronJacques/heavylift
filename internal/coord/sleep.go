@@ -129,28 +129,38 @@ func (c *Coordinator) Sleep(name string) error {
 	return c.sleepMachine(name, false)
 }
 
-func (c *Coordinator) sleepMachine(name string, automatic bool) error {
+// maySleep is the machine to put to sleep, and why Takt can't, whatever runs
+// there.
+func (c *Coordinator) maySleep(name string) (model.Machine, error) {
 	m, ok, err := c.store.GetMachine(name)
 	if err != nil {
-		return err
+		return m, err
 	}
 	if !ok {
-		return fmt.Errorf("no machine named %q", name)
+		return m, fmt.Errorf("no machine named %q", name)
 	}
 	if m.Coordinator {
-		return errors.New("the coordinator's own machine never sleeps: every other machine needs it")
+		return m, errors.New("the coordinator's own machine never sleeps: every other machine needs it")
 	}
 	if m.Asleep() {
-		return fmt.Errorf("%s is already asleep (since %s)", name, m.AsleepSince.Local().Format("15:04"))
+		return m, fmt.Errorf("%s is already asleep (since %s)", name, m.AsleepSince.Local().Format("15:04"))
 	}
 	if !m.CommandPower && m.Power != nil && m.Power.SleepsItself {
-		return fmt.Errorf("%s sleeps by Windows' own timer after %d idle minutes; no program can put it to sleep on demand", name, m.Power.IdleSleepMin)
+		return m, fmt.Errorf("%s sleeps by Windows' own timer after %d idle minutes; no program can put it to sleep on demand", name, m.Power.IdleSleepMin)
 	}
 	if !m.Online || !c.hub.Connected(name) {
-		return fmt.Errorf("%s isn't connected, so Takt can't put it to sleep", name)
+		return m, fmt.Errorf("%s isn't connected, so Takt can't put it to sleep", name)
 	}
 	if !m.CommandPower && !m.Power.Ready() {
-		return fmt.Errorf("Takt won't put %s to sleep: %s", name, m.Power.WhyNot())
+		return m, fmt.Errorf("Takt won't put %s to sleep: %s", name, m.Power.WhyNot())
+	}
+	return m, nil
+}
+
+func (c *Coordinator) sleepMachine(name string, automatic bool) error {
+	m, err := c.maySleep(name)
+	if err != nil {
+		return err
 	}
 	if n := c.runningOn(name); n > 0 {
 		return fmt.Errorf("%s is running %d job(s); it sleeps once they finish", name, n)

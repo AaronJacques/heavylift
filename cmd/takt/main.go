@@ -115,19 +115,9 @@ func main() {
 	case "join-command":
 		runJoinCommand(stateDir, args)
 	case "sleep":
-		name := oneArg("sleep", args, "name the machine to put to sleep")
-		if err := coord.NewClient(stateDir).Sleep(context.Background(), name); err != nil {
-			fatal(machineErr(name, err))
-		}
-		fmt.Printf("takt: %s is going to sleep. takt wake %s brings it back.\n", name, name)
+		runSleep(stateDir, args)
 	case "wake":
-		name := oneArg("wake", args, "name the machine to wake")
-		fmt.Printf("takt: waking %s…\n", name)
-		took, err := coord.NewClient(stateDir).Wake(context.Background(), name)
-		if err != nil {
-			fatal(machineErr(name, err))
-		}
-		fmt.Printf("takt: %s is awake (%s)\n", name, took.Round(time.Second))
+		runWake(stateDir, args)
 	case "stop-using", "use-again": // hidden: takt machine set <machine> --jobs off|on's old names
 		if len(args) > 1 {
 			fatal(usageErr(sub, "give at most one machine (none means this one, on a joined machine)"))
@@ -1523,6 +1513,57 @@ func runCancel(stateDir string, args []string) {
 	fmt.Printf("cancelled %s\n", id)
 }
 
+func runSleep(stateDir string, args []string) {
+	fs := newFlags("sleep")
+	requeue := defineSleepFlags(fs)
+	name := oneArg("sleep", parseMixed("sleep", fs, args), "name the machine to put to sleep")
+	client, res := coord.NewClient(stateDir), coord.SleepResult{}
+	var err error
+	if *requeue {
+		res, err = client.SleepRequeue(context.Background(), name)
+	} else {
+		err = client.Sleep(context.Background(), name)
+	}
+	if err != nil {
+		fatal(machineErr(name, err))
+	}
+	jobs := ""
+	if res.Requeued == 1 {
+		jobs = " The job it ran went back to the queue."
+	} else if res.Requeued > 1 {
+		jobs = fmt.Sprintf(" The %d jobs it ran went back to the queue.", res.Requeued)
+	}
+	if res.JobsOff {
+		fmt.Printf("takt: %s is going to sleep.%s Run jobs here is off there now. takt wake %s brings it back, and takt machine set %s --jobs on lets it run jobs again.\n", name, jobs, name, name)
+		return
+	}
+	fmt.Printf("takt: %s is going to sleep. takt wake %s brings it back.\n", name, name)
+}
+
+func runWake(stateDir string, args []string) {
+	fs := newFlags("wake")
+	noWait := defineWakeFlags(fs)
+	name := oneArg("wake", parseMixed("wake", fs, args), "name the machine to wake")
+	if *noWait {
+		awake, err := coord.NewClient(stateDir).WakeNoWait(context.Background(), name)
+		if err != nil {
+			fatal(machineErr(name, err))
+		}
+		if awake {
+			fmt.Printf("takt: %s is awake\n", name)
+		} else {
+			fmt.Printf("takt: waking %s; takt status shows when it is back\n", name)
+		}
+		return
+	}
+	fmt.Printf("takt: waking %s…\n", name)
+	took, err := coord.NewClient(stateDir).Wake(context.Background(), name)
+	if err != nil {
+		fatal(machineErr(name, err))
+	}
+	fmt.Printf("takt: %s is awake (%s)\n", name, took.Round(time.Second))
+}
+
 func runMove(stateDir string, args []string) {
 	fs := newFlags("move")
 	past := defineMoveFlags(fs)
@@ -1968,7 +2009,7 @@ func machineStateLine(m model.Machine) string {
 	state := model.StateReady
 	if m.LidClosed {
 		state = "asleep since " + sched.SinceClock(m.AsleepSince, time.Now()) + " (lid closed)"
-	} else if !m.Online {
+	} else if !m.Online || m.Asleep() {
 		if m.Asleep() {
 			state = "asleep since " + sched.SinceClock(m.AsleepSince, time.Now())
 		} else if m.Off() || m.WaitingForLogin() {

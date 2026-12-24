@@ -114,6 +114,7 @@ type Coordinator struct {
 	powerBusy           map[string]bool
 	sleepFn             func(name string) error // tests replace Sleep and Wake in the power tick
 	wakeFn              func(ctx context.Context, name string) (time.Duration, error)
+	wakesAsked          sync.Map // the machines WakeNoWait is waking
 	uploadsMu           sync.Mutex
 	uploads             map[*upload]bool     // snapshots arriving now
 	data                *dataRelay           // data folders on their way to machines (data.go)
@@ -2432,6 +2433,7 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 	return model.StatusSummary{
 		CoordinatorVersion: model.BuildVersion,
 		PanelActions:       true,
+		JobActions:         true,
 		Draining:           draining,
 		AgentsTaught:       agentsTaught(),
 		CoordinatorGitFix:  coordinatorGitFix(),
@@ -2682,20 +2684,8 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		res, err := c.DrainMachine(r.PathValue("name"), !in.Cancel, in.Remove)
 		writeJSON(w, res, err)
 	}))
-	mux.HandleFunc("POST /machines/{name}/sleep", withVersion(func(w http.ResponseWriter, r *http.Request) {
-		if forbidden(w, c.refuseOtherMachine(clientMachine(r), r.PathValue("name"), "sleep")) {
-			return
-		}
-		err := c.Sleep(r.PathValue("name"))
-		writeJSON(w, map[string]string{"asleep": r.PathValue("name")}, err)
-	}))
-	mux.HandleFunc("POST /machines/{name}/wake", withVersion(func(w http.ResponseWriter, r *http.Request) {
-		if forbidden(w, c.refuseOtherMachine(clientMachine(r), r.PathValue("name"), "wake")) {
-			return
-		}
-		took, err := c.Wake(r.Context(), r.PathValue("name"))
-		writeJSON(w, map[string]any{"awake": r.PathValue("name"), "took_sec": took.Seconds()}, err)
-	}))
+	mux.HandleFunc("POST /machines/{name}/sleep", withVersion(c.serveSleep))
+	mux.HandleFunc("POST /machines/{name}/wake", withVersion(c.serveWake))
 	mux.HandleFunc("POST /machines/{name}/settings", withVersion(func(w http.ResponseWriter, r *http.Request) {
 		if !mayChange(w, r, r.PathValue("name")) {
 			return

@@ -615,9 +615,15 @@ Put a machine to sleep now.
 
 takt wake MACHINE brings it back. So does queued work that needs it, when auto-sleep is on.
 
+A machine that runs jobs is refused. With --requeue, Takt stops them first and puts them back in the queue, and the machine sleeps once it said that they ended. Run jobs here is off there from then on, or the queue could wake it at once: takt machine set MACHINE --jobs on turns it on again. When the jobs don't end within 30 seconds, the machine stays awake with its jobs off, and Takt names them.
+
 ```text
 Usage:
-  takt sleep MACHINE
+  takt sleep MACHINE [--requeue]
+
+Its jobs:
+  --requeue           Sleep it though it runs jobs: they go back to the
+                      queue and start over, and Run jobs here goes off
 
 Global options:
   -h, --help          Print this help
@@ -632,7 +638,11 @@ Takt sends the machine a Wake-on-LAN packet and waits for its worker to come bac
 
 ```text
 Usage:
-  takt wake MACHINE
+  takt wake MACHINE [--no-wait]
+
+Waiting:
+  --no-wait           Return at once: the coordinator goes on waking it, and
+                      says so in the event log if it doesn't come back
 
 Global options:
   -h, --help          Print this help
