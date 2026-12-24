@@ -855,3 +855,16 @@ func TestASpareCargoTargetGoesAfterADayUnused(t *testing.T) {
 		}
 	}
 }
+
+// On macOS a person's own submits keep things in the worker's cache folder.
+func TestTidyKnowsWhatSubmitsKeep(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range append([]string{"theirs"}, SubmitterDirs...) {
+		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := unknownDirs(root); len(SubmitterDirs) != 3 || !slices.Equal(got, []string{"theirs"}) {
+		t.Errorf("not Takt's: %v", got)
+	}
+}

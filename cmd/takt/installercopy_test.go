@@ -68,3 +68,29 @@ func TestRemoveEmptyTree(t *testing.T) {
 		t.Error("removed its parent")
 	}
 }
+
+// What takt run keeps in %LOCALAPPDATA%\takt goes with Takt, and nothing
+// else in there.
+func TestUninstallRemovesWhatSubmitsLeft(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "takt")
+	file := func(name string) string { return filepath.Join(dir, filepath.FromSlash(name)) }
+	for _, name := range []string{"snapshot-locks/a", "data-index/b", "data-locks/c", "state/worker.key"} {
+		_ = os.MkdirAll(filepath.Dir(file(name)), 0o755)
+		if err := os.WriteFile(file(name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeSubmitterDirs(dir)
+	if left, _ := os.ReadDir(dir); len(left) != 1 || left[0].Name() != "state" {
+		t.Errorf("left %v", left)
+	}
+	if _, err := os.Stat(file("state/worker.key")); err != nil {
+		t.Error(err)
+	}
+	if err := os.Remove(file("state/worker.key")); err != nil {
+		t.Fatal(err)
+	}
+	if !removeEmptyTree(dir) {
+		t.Error("the folder stays")
+	}
+}
