@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -127,5 +128,40 @@ func TestServeRefusesUnknownLinkPeers(t *testing.T) {
 	var exit *exec.ExitError
 	if err := cmd.Wait(); !errors.As(err, &exit) || exit.ExitCode() != 2 {
 		t.Errorf("it ended with %v, want exit status 2", err)
+	}
+}
+
+// takt status and takt doctor say which of the coordinator's ports something
+// else has.
+func TestStatusAndDoctorSayABusyPort(t *testing.T) {
+	var ports [2]string
+	for i := range ports {
+		busy, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer busy.Close()
+		ports[i] = busy.Addr().String()
+	}
+	state := shortStateDir(t)
+	serveTakt(t, state, nil, "--web", ports[0], "--link", ports[1])
+	client := coord.NewClient(state)
+	within(t, "word of both ports", func() bool {
+		st, err := client.Status(context.Background())
+		return err == nil && strings.Contains(st.WebProblem, ports[0]) && strings.Contains(st.LinkProblem, ports[1])
+	})
+	out, _, _ := runTakt(t, state, "status")
+	if !strings.Contains(out, "The dashboard isn't up (listen tcp "+ports[0]) || !strings.Contains(out, "No other machine reaches the coordinator (listen tcp "+ports[1]) {
+		t.Errorf("takt status:\n%s", out)
+	}
+	found := map[string]string{}
+	for _, c := range machineChecks(state) {
+		found[c.Name] = c.Status + " " + c.Message
+	}
+	if c := found["dashboard port"]; !strings.HasPrefix(c, checkWarning) || !strings.Contains(c, ports[0]) {
+		t.Errorf("takt doctor on the dashboard: %q", c)
+	}
+	if c := found["coordinator port"]; !strings.HasPrefix(c, checkProblem) || !strings.Contains(c, ports[1]) {
+		t.Errorf("takt doctor on the workers' port: %q", c)
 	}
 }

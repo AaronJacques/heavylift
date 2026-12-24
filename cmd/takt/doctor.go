@@ -239,6 +239,9 @@ func machineChecks(stateDir string) []check {
 	if st.LinkProblem != "" {
 		out = append(out, mk("coordinator port", checkProblem, "No other machine reaches the coordinator ("+st.LinkProblem+"). It keeps trying.", "Stop what else uses that port."))
 	}
+	if st.WebProblem != "" {
+		out = append(out, mk("dashboard port", checkWarning, "The dashboard isn't up ("+st.WebProblem+"). The coordinator keeps trying; jobs run all the same.", "Stop what else uses that port."))
+	}
 
 	var me *model.MachineStatus
 	for _, name := range thisMachineNames() {

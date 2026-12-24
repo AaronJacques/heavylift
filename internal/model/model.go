@@ -1521,6 +1521,8 @@ type StatusSummary struct {
 	// LinkProblem is why no other machine can dial the coordinator now, as
 	// when something else has its port. Empty when they can.
 	LinkProblem string `json:"link_problem,omitempty"`
+	// WebProblem is the same for the dashboard's address.
+	WebProblem string `json:"web_problem,omitempty"`
 }
 
 // PairPending is a machine asking to join, as status shows it.

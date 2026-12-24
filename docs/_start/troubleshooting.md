@@ -46,7 +46,7 @@ sudo firewall-cmd --permanent --add-port=7743/tcp && sudo firewall-cmd --reload 
 sudo ufw allow 7743/tcp                                                            # ufw
 ```
 
-When something else on the coordinator's machine has that port, `takt status` there says so. The coordinator tries again every 5 seconds until the port is free; `sudo lsof -nP -iTCP:7743 -sTCP:LISTEN` shows who has it.
+When something else on the coordinator's machine has that port, `takt status` there says so. The coordinator tries again every 5 seconds until the port is free; `sudo lsof -nP -iTCP:7743 -sTCP:LISTEN` shows who has it. The same goes for the dashboard's port, 7742.
 
 A worker learns the coordinator's current addresses each time it connects. When the coordinator's address changed and none of those the worker knows works any more, join the machine again: the line `takt join-command` prints has the new ones. With Tailscale on both machines that doesn't come up, since tailnet addresses stay. A laptop that joined before the coordinator had Tailscale learns the tailnet address the next time it connects at home.
 

@@ -106,6 +106,7 @@ type Coordinator struct {
 	linkPin             string
 	linkPort            string
 	linkIn              linkListener
+	webProblem          string // why the dashboard isn't served now, "" when it is
 	registry            *registry.Server
 	wokeAt              map[string]time.Time // when Takt last sent a machine a wake packet
 	lidReportAt         map[string]time.Time // when a machine's worker last reported its lid (lid.go)
@@ -2432,6 +2433,7 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 		AgentsTaught:       agentsTaught(),
 		CoordinatorGitFix:  coordinatorGitFix(),
 		LinkProblem:        c.linkProblem(),
+		WebProblem:         c.webProblemNow(),
 		Machines:           ms,
 		Order:              order,
 		Running:            running,

@@ -175,6 +175,49 @@ func TestServeLinkRetriesABusyPort(t *testing.T) {
 	}
 }
 
+// So is the dashboard's.
+func TestServeWebRetriesABusyPort(t *testing.T) {
+	was := linkRetry
+	linkRetry = 20 * time.Millisecond
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() { ended <- c.ServeWeb(ctx, busy.Addr().String()) }()
+	defer func() { cancel(); <-ended; linkRetry = was }()
+
+	problem := func() string {
+		st, err := c.Status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.WebProblem
+	}
+	waitFor(t, "word of the busy port in status", 20*time.Second, func() bool { return strings.Contains(problem(), busy.Addr().String()) })
+	busy.Close()
+	waitFor(t, "the dashboard", 20*time.Second, func() bool {
+		resp, err := http.Get("http://" + busy.Addr().String() + "/")
+		if err == nil {
+			resp.Body.Close()
+		}
+		return err == nil && resp.StatusCode == http.StatusOK
+	})
+	if p := problem(); p != "" {
+		t.Errorf("status still says %q", p)
+	}
+	if err := c.ServeWeb(ctx, "127.0.0.1:nope"); err == nil {
+		t.Error("127.0.0.1:nope was tried for ever")
+	}
+}
+
 // Each worker that links up hears where the coordinator is reached now.
 func TestTheCoordinatorTellsItsAddresses(t *testing.T) {
 	t.Setenv("TAKT_LINK_HOSTS", "192.168.1.77,100.101.102.103")

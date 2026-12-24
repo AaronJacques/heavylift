@@ -47,39 +47,48 @@ func (c *Coordinator) LimitLinkPeers(who string) error {
 	return fmt.Errorf("--link-peers is any or local, not %q", who)
 }
 
-// linkRetry is how long ServeLink waits for a busy port; tests shorten it.
+// linkRetry is how long the coordinator waits for a busy port; tests shorten
+// it.
 var linkRetry = 5 * time.Second
 
-// listenLink listens on addr. A port that is taken, as by a coordinator that
-// is still stopping, or an address this machine doesn't have yet, is tried
-// again until ctx ends: giving up would leave the fleet without a
-// coordinator while this one runs. It returns no listener then.
+// listenLink listens on addr for the workers.
 func (c *Coordinator) listenLink(ctx context.Context, addr string) (net.Listener, error) {
+	ln, err := c.listen(ctx, addr, [2]string{"workers can dial in", "workers can't dial in"}, &c.linkIn.problem)
+	if ln != nil && c.linkIn.localOnly {
+		ln = &localListener{Listener: ln, own: ownPrefixes, said: map[netip.Addr]time.Time{}}
+	}
+	return ln, err
+}
+
+// listen listens on addr. A port that is taken, as by a coordinator that is
+// still stopping, or an address this machine doesn't have yet, is tried
+// again until ctx ends: giving up would leave the fleet without a
+// coordinator, or without its dashboard, while this one runs. It returns no
+// listener then. problem, which c.mu guards, is why it doesn't listen yet, and
+// say what the log calls it once it does and until then.
+func (c *Coordinator) listen(ctx context.Context, addr string, say [2]string, problem *string) (net.Listener, error) {
 	for {
 		ln, err := net.Listen("tcp", addr)
 		var refused *os.SyscallError
 		if err != nil && !errors.As(err, &refused) {
 			return nil, err // no address at all
 		}
-		problem := ""
+		now := ""
 		if err != nil {
-			problem = err.Error()
+			now = err.Error()
 		}
 		c.mu.Lock()
-		said := c.linkIn.problem
-		c.linkIn.problem = problem
+		said := *problem
+		*problem = now
 		c.mu.Unlock()
 		if err == nil {
 			if said != "" {
-				fmt.Fprintf(os.Stderr, "takt: workers can dial in on %s now\n", addr)
-			}
-			if c.linkIn.localOnly {
-				ln = &localListener{Listener: ln, own: ownPrefixes, said: map[netip.Addr]time.Time{}}
+				fmt.Fprintf(os.Stderr, "takt: %s on %s now\n", say[0], addr)
 			}
 			return ln, nil
 		}
-		if problem != said {
-			fmt.Fprintf(os.Stderr, "takt: workers can't dial in on %s (%v); trying again every %s\n", addr, err, linkRetry)
+		if now != said {
+			fmt.Fprintf(os.Stderr, "takt: %s on %s (%v); trying again every %s\n", say[1], addr, err, linkRetry)
 		}
 		select {
 		case <-ctx.Done():
@@ -87,6 +96,12 @@ func (c *Coordinator) listenLink(ctx context.Context, addr string) (net.Listener
 		case <-time.After(linkRetry):
 		}
 	}
+}
+
+func (c *Coordinator) webProblemNow() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.webProblem
 }
 
 func (c *Coordinator) linkProblem() string {

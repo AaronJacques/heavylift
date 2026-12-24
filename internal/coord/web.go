@@ -389,8 +389,8 @@ func (c *Coordinator) ServeWeb(ctx context.Context, addr string) error {
 	if addr == "" {
 		return nil
 	}
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
+	ln, err := c.listen(ctx, addr, [2]string{"the dashboard is up", "the dashboard isn't up"}, &c.webProblem)
+	if ln == nil {
 		return err
 	}
 	srv := &http.Server{Handler: c.WebHandler()}
