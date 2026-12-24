@@ -495,7 +495,13 @@ func startLinuxVMAgent() error {
 
 func linuxVMPidFile() string { return filepath.Join(linuxVMStateDir(), "tart.pid") }
 
+// linuxVMPID is the `tart run` that startLinuxVMDetached started, or 0.
+func linuxVMPID(procs map[int]procInfo) int { return livePID(linuxVMPidFile(), procs) }
+
 func startLinuxVMDetached() error {
+	if linuxVMPID(listProcs()) != 0 {
+		return nil // still booting: the job that started it was stopped
+	}
 	_ = os.MkdirAll(linuxVMStateDir(), 0o755)
 	log, err := os.OpenFile(filepath.Join(linuxVMStateDir(), "vm.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {

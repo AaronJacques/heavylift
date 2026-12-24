@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -247,9 +248,18 @@ func (t *stopTargets) forget(procs map[int]procInfo) {
 }
 
 // more adds the processes of procs that belong to the job and weren't known,
-// and says whether there were any. Those that are no longer the job's go.
+// and says whether there were any. Those that are no longer the job's go. The
+// Mac's Linux VM never is: a system install's runner starts it as a child of
+// its own, but other jobs run in it too.
 func (t *stopTargets) more(procs map[int]procInfo) bool {
 	t.forget(procs)
+	if vm := linuxVMPID(procs); vm != 0 {
+		procs = maps.Clone(procs)
+		for _, p := range descendants(procs, vm) {
+			delete(procs, p.pid)
+		}
+		delete(procs, vm)
+	}
 	was := len(t.pids)
 	for _, p := range t.marked(procs) {
 		t.add(p)
@@ -597,7 +607,12 @@ func startedAt(key string, fallback time.Time) time.Time {
 // the process holding it: the runner writes its pid file as it starts, so a
 // process with that pid that started at another time is someone else's.
 func liveRunnerPID(dir string, procs map[int]procInfo) int {
-	pid := readPIDFile(dir)
+	return livePID(filepath.Join(dir, "pid"), procs)
+}
+
+// livePID is the process in file, which was written as it started, or 0.
+func livePID(file string, procs map[int]procInfo) int {
+	pid := readPID(file)
 	if pid <= 1 {
 		return 0
 	}
@@ -605,7 +620,7 @@ func liveRunnerPID(dir string, procs map[int]procInfo) int {
 	if !ok {
 		return 0
 	}
-	st, err := os.Stat(filepath.Join(dir, "pid"))
+	st, err := os.Stat(file)
 	if err != nil {
 		return 0
 	}

@@ -228,8 +228,10 @@ func Attach(ctx context.Context, jobID string, attempt int, offset int64, out io
 	}
 }
 
-func readPIDFile(dir string) int {
-	data, err := os.ReadFile(filepath.Join(dir, "pid"))
+func readPIDFile(dir string) int { return readPID(filepath.Join(dir, "pid")) }
+
+func readPID(file string) int {
+	data, err := os.ReadFile(file)
 	if err != nil {
 		return 0
 	}
