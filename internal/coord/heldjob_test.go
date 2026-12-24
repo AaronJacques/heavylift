@@ -1094,6 +1094,7 @@ func TestAJobOutlivesALongPowerCutOnTheOnlyMachine(t *testing.T) {
 	}
 	startedTimes(t, winPC, 1)
 	drop() // first: asked in between, win-pc would say that the run is lost
+	waitFor(t, "win-pc's link to drop", 20*time.Second, func() bool { return !c.hub.Connected("win-pc") })
 	winPC.reboot()
 	waitFor(t, "status to say the job is held", 20*time.Second, func() bool {
 		st, err := c.Status()
