@@ -115,6 +115,7 @@ type Coordinator struct {
 	sleepFn             func(name string) error // tests replace Sleep and Wake in the power tick
 	wakeFn              func(ctx context.Context, name string) (time.Duration, error)
 	wakesAsked          sync.Map // the machines WakeNoWait is waking
+	sleepsAsked         sync.Map // machine -> its SleepRequeue on the way (*sleepCall)
 	uploadsMu           sync.Mutex
 	uploads             map[*upload]bool     // snapshots arriving now
 	data                *dataRelay           // data folders on their way to machines (data.go)

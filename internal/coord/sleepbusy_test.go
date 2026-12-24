@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"strings"
@@ -165,6 +166,110 @@ func TestSleepRequeueLeavesAMachineThatKeepsItsJobAwake(t *testing.T) {
 			t.Fatalf("got %+v", m)
 		}
 	})
+}
+
+// While Takt waits for the jobs to end, someone else may change the machine:
+// the answer goes by how it is then, and one that sleeps by then is what was
+// asked for.
+func TestSleepRequeueSaysHowTheMachineIsThen(t *testing.T) {
+	const off = "Run jobs here off: takt machine set win-pc --jobs on turns it on again"
+	for name, tc := range map[string]struct {
+		meanwhile func(p sleepyPC) error
+		want      string // the error, or "" for a machine that sleeps
+	}{
+		"jobs on again": {func(p sleepyPC) error { _, err := p.c.StopUsing("win-pc", false); return err },
+			"Run jobs here was turned on again as Takt stopped the jobs on win-pc. win-pc stays awake, with Run jobs here on"},
+		"data comes": {func(p sleepyPC) error { p.c.data.expect("win-pc", time.Now()); return nil },
+			"win-pc just got data for a job, or is about to; when no more comes, it can sleep in 2 minutes. win-pc stays awake, with " + off},
+		"its link drops": {func(p sleepyPC) error { p.c.hub.Drop("win-pc"); p.drop(); return nil },
+			"win-pc didn't end ID within 2s. Takt can't tell whether win-pc is awake; it has " + off},
+		"it left the fleet": {func(p sleepyPC) error { return p.c.store.DeleteMachine("win-pc") },
+			`no machine named "win-pc". win-pc is no longer in the fleet`},
+		"it sleeps already": {func(p sleepyPC) error { return p.c.setAsleepSince("win-pc", time.Now()) }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSleepyPC(t, nil)
+			stopping, goOn := make(chan struct{}, 1), make(chan struct{})
+			p.f.onStop = func(context.Context) error { stopping <- struct{}{}; <-goOn; return nil }
+			type answer struct {
+				res SleepResult
+				err error
+			}
+			said := make(chan answer, 1)
+			go func() { res, err := p.c.SleepRequeue("win-pc"); said <- answer{res, err} }()
+			<-stopping
+			if err := tc.meanwhile(p); err != nil {
+				t.Fatal(err)
+			}
+			close(goOn)
+			got := <-said
+			if tc.want == "" {
+				if got.err != nil || got.res != (SleepResult{Asleep: "win-pc", Requeued: 1, JobsOff: true}) {
+					t.Fatalf("%+v %v", got.res, got.err)
+				}
+			} else if want := strings.Replace(tc.want, "ID", p.j.ID, 1); got.err == nil || got.err.Error() != want {
+				t.Fatalf("said %v\nwant %s", got.err, want)
+			}
+			if n := p.slept.Load(); n != 0 {
+				t.Fatalf("told to sleep %d times", n)
+			}
+		})
+	}
+}
+
+// Two panels, or two clicks, put a machine to sleep once, and hear the same.
+func TestSleepRequeueAskedTwice(t *testing.T) {
+	p := newSleepyPC(t, nil)
+	stopping, goOn := make(chan struct{}, 2), make(chan struct{})
+	p.f.onStop = func(context.Context) error { stopping <- struct{}{}; <-goOn; return nil }
+	said := make(chan string, 2)
+	ask := func() {
+		res, err := p.c.SleepRequeue("win-pc")
+		said <- fmt.Sprintf("%+v %v", res, err)
+	}
+	go ask()
+	<-stopping
+	go ask()
+	time.Sleep(300 * time.Millisecond) // for the second to be under way
+	close(goOn)
+	want := fmt.Sprintf("%+v %v", SleepResult{Asleep: "win-pc", Requeued: 1, JobsOff: true}, nil)
+	for range 2 {
+		if got := <-said; got != want {
+			t.Errorf("said %s, want %s", got, want)
+		}
+	}
+	if n := p.slept.Load(); n != 1 || p.job().Requeues != 1 {
+		t.Fatalf("told to sleep %d times, the job requeued %d times", n, p.job().Requeues)
+	}
+	// Asked once that is over, it is asleep already.
+	if _, err := p.c.SleepRequeue("win-pc"); err == nil || !strings.HasPrefix(err.Error(), "win-pc is already asleep") {
+		t.Fatalf("asked again: %v", err)
+	}
+}
+
+// A link that drops just before Takt stops the jobs leaves them there: Takt
+// says so at once, and that it can't see the machine.
+func TestSleepRequeueLosesTheLinkFirst(t *testing.T) {
+	p := newSleepyPC(t, nil)
+	p.c.mu.Lock() // which turning its jobs off needs
+	said := make(chan error, 1)
+	go func() { _, err := p.c.SleepRequeue("win-pc"); said <- err }()
+	time.Sleep(300 * time.Millisecond) // for it to find the machine connected
+	p.drop()
+	for i := 0; p.c.hub.Connected("win-pc") && i < 1000; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	p.c.mu.Unlock()
+	begun, want := time.Now(), "win-pc is out of reach, and a job may still run there, so Takt doesn't start it twice (takt cancel gives it up: "+p.j.ID+"). Takt can't tell whether win-pc is awake; it has Run jobs here off: takt machine set win-pc --jobs on turns it on again"
+	if err := <-said; err == nil || err.Error() != want {
+		t.Fatalf("said %v\nwant %s", err, want)
+	}
+	if took := time.Since(begun); took >= SleepStopWait {
+		t.Errorf("it waited %s for a job it can't stop", took)
+	}
+	if j := p.job(); j.Requeues != 0 || p.slept.Load() != 0 {
+		t.Fatalf("%+v", j)
+	}
 }
 
 // A machine that can't sleep in the first place keeps its jobs.

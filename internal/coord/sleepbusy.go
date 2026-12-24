@@ -31,12 +31,33 @@ type SleepResult struct {
 	JobsOff  bool `json:"jobs_off,omitempty"`
 }
 
+// sleepCall is a SleepRequeue on its way, for whoever asks for the same one.
+type sleepCall struct {
+	over chan struct{}
+	res  SleepResult
+	err  error
+}
+
 // SleepRequeue puts a machine to sleep though it runs jobs: it turns Run jobs
 // here off, which sends them back to the queue, and waits for the machine to
 // say that they ended. Jobs stay off, or the queue would wake it at once. A
 // machine that can't sleep keeps its jobs; one whose jobs didn't end stays
-// awake, and the error names them.
+// awake, and the error names them. Asked for twice at once, as by two panels,
+// it is done once, and both hear how it went.
 func (c *Coordinator) SleepRequeue(name string) (SleepResult, error) {
+	call := &sleepCall{over: make(chan struct{})}
+	if first, busy := c.sleepsAsked.LoadOrStore(name, call); busy {
+		call = first.(*sleepCall)
+		<-call.over
+		return call.res, call.err
+	}
+	defer close(call.over)
+	defer c.sleepsAsked.Delete(name)
+	call.res, call.err = c.sleepRequeue(name)
+	return call.res, call.err
+}
+
+func (c *Coordinator) sleepRequeue(name string) (SleepResult, error) {
 	m, err := c.maySleep(name)
 	if err != nil {
 		return SleepResult{}, c.withHeld(m, err)
@@ -48,19 +69,19 @@ func (c *Coordinator) SleepRequeue(name string) (SleepResult, error) {
 	if err != nil {
 		return SleepResult{}, err
 	}
-	awake := func(why string) (SleepResult, error) {
-		return SleepResult{}, fmt.Errorf("%s. %s stays awake, with Run jobs here off: takt machine set %s --jobs on turns it on again", why, name, name)
-	}
 	if len(res.Held) > 0 { // its link went just now
-		return awake(fmt.Sprintf("%s is out of reach%s", name, staysWords(res.Held)))
+		return c.notSlept(name, fmt.Sprintf("%s is out of reach%s", name, staysWords(res.Held)), res.Requeued)
 	}
 	for deadline := time.Now().Add(SleepStopWait); ; {
+		if m, ok, err := c.store.GetMachine(name); err == nil && ok && !m.Paused() {
+			return c.notSlept(name, "Run jobs here was turned on again as Takt stopped the jobs on "+name, res.Requeued)
+		}
 		left := jobIDs(c.jobsOn(name))
 		if len(left) == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			return awake(fmt.Sprintf("%s didn't end %s within %s", name, strings.Join(left, ", "), model.IdleWords(SleepStopWait)))
+			return c.notSlept(name, fmt.Sprintf("%s didn't end %s within %s", name, strings.Join(left, ", "), model.IdleWords(SleepStopWait)), res.Requeued)
 		}
 		select {
 		case <-c.stopCh:
@@ -69,9 +90,40 @@ func (c *Coordinator) SleepRequeue(name string) (SleepResult, error) {
 		}
 	}
 	if err := c.sleepMachine(name, false); err != nil {
-		return awake(err.Error())
+		return c.notSlept(name, err.Error(), res.Requeued)
 	}
-	return SleepResult{Asleep: name, Requeued: res.Requeued, JobsOff: true}, nil
+	return c.sleptNow(name, res.Requeued), nil
+}
+
+// sleptNow is the answer for a machine that went to sleep after n of its jobs
+// went back to the queue.
+func (c *Coordinator) sleptNow(name string, n int) SleepResult {
+	m, _, _ := c.store.GetMachine(name)
+	return SleepResult{Asleep: name, Requeued: n, JobsOff: m.Paused()}
+}
+
+// notSlept is the answer when a machine didn't go to sleep because of why,
+// after n of its jobs went back to the queue. Others may have changed it
+// meanwhile, so it says how the machine is by now: asleep all the same, it is
+// what was asked for.
+func (c *Coordinator) notSlept(name, why string, n int) (SleepResult, error) {
+	m, ok, err := c.store.GetMachine(name)
+	switch {
+	case err != nil:
+		return SleepResult{}, fmt.Errorf("%s (and reading %s: %w)", why, name, err)
+	case !ok:
+		return SleepResult{}, fmt.Errorf("%s. %s is no longer in the fleet", why, name)
+	case m.Asleep():
+		return c.sleptNow(name, n), nil
+	}
+	is := name + " stays awake, with"
+	if !c.hub.Connected(name) {
+		is = "Takt can't tell whether " + name + " is awake; it has"
+	}
+	if !m.Paused() {
+		return SleepResult{}, fmt.Errorf("%s. %s Run jobs here on", why, is)
+	}
+	return SleepResult{}, fmt.Errorf("%s. %s Run jobs here off: takt machine set %s --jobs on turns it on again", why, is, name)
 }
 
 // withHeld is err, why m can't sleep, with the jobs that stay on it while it
