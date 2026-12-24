@@ -67,6 +67,10 @@ func defineLogsFlags(fs *flag.FlagSet) *logsOptions {
 	return o
 }
 
+func defineMoveFlags(fs *flag.FlagSet) *string {
+	return fs.String("past", "", "Move it only if this job is still the one next to it, as when you looked")
+}
+
 type joinOptions struct {
 	name, host                                *string
 	notUsed, noAgents, perUser, whole, tunnel *bool
@@ -291,6 +295,19 @@ var commands = []*command{
 		flags:    func(fs *flag.FlagSet) { defineLogsFlags(fs) },
 		options:  []optionGroup{{"How much", []string{"follow", "until REGEX"}}},
 		internal: []string{"f"},
+	},
+	{
+		name: "move", group: "Jobs",
+		summary: "Move a queued job up or down",
+		about:   "Move a queued job past the one ahead of it or behind it.",
+		details: "takt status --json lists the queue in order. A job moves one place at a time, within the class it queues in: --priority sets that, and a P2 or P3 job that has waited 30 minutes queues one class higher. Its place says when Takt looks for room for it, never where it may run. Any trusted machine can move any job.",
+		examples: []string{
+			"takt move 20261203-142210-8c1f3a2e up",
+			"takt move 20261203-142210-8c1f3a2e up --past 20261203-141955-0b7d6c51",
+		},
+		usage:   []string{"takt move ID up|down [--past ID]"},
+		flags:   func(fs *flag.FlagSet) { defineMoveFlags(fs) },
+		options: []optionGroup{{"The queue", []string{"past ID"}}},
 	},
 	{
 		name: "cancel", group: "Jobs",

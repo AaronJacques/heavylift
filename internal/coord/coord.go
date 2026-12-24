@@ -803,6 +803,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	// The coordinator's own, never the request's.
 	j.SubmitHash, j.Starting, j.Held, j.RunnerLost, j.HandedBack = "", false, false, 0, false
 	j.OnFallback, j.Stopping, j.StopUnheard = false, nil, false
+	j.QueueAt, j.MoveUp, j.MoveDown = time.Time{}, "", ""
 	forgetResult(&j)
 	if j.ID == "" {
 		j.ID = newJobID()
@@ -2381,6 +2382,7 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 		ms = append(ms, item)
 	}
 	sched.SortQueue(queued, now)
+	sched.MarkMoves(queued, now)
 	order := c.machineOrder(machines)
 	model.SortMachines(ms, func(m model.MachineStatus) model.Machine { return m.Machine }, order)
 	for i := range queued {
@@ -2877,6 +2879,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		}
 		writeJSON(w, map[string]string{"status": "cancelled"}, c.Cancel(r.PathValue("id"), reason))
 	}))
+	mux.HandleFunc("POST /jobs/{id}/move", withVersion(admin(c.serveMove)))
 	mux.HandleFunc("POST /jobs/{id}/detach", withVersion(func(w http.ResponseWriter, r *http.Request) {
 		if forbidden(w, c.refuseOthersJob(clientMachine(r), r.PathValue("id"), "detach")) {
 			return

@@ -267,7 +267,7 @@ func (c *Coordinator) stoppingLocked(j model.Job) (model.Job, bool) {
 // with what may have changed on the job meanwhile.
 func lastRun(j model.Job) model.Job {
 	run := *j.Stopping
-	run.LogPath, run.SubmitterPID, run.HandedBack = j.LogPath, j.SubmitterPID, j.HandedBack
+	run.LogPath, run.SubmitterPID, run.HandedBack, run.QueueAt = j.LogPath, j.SubmitterPID, j.HandedBack, j.QueueAt
 	return run
 }
 

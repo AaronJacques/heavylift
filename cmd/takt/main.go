@@ -173,6 +173,8 @@ func main() {
 		}
 	case "logs":
 		runLogs(stateDir, args)
+	case "move":
+		runMove(stateDir, args)
 	case "cancel":
 		runCancel(stateDir, args)
 	case "skill":
@@ -1479,6 +1481,21 @@ func runCancel(stateDir string, args []string) {
 		fatal(jobErr(id, err))
 	}
 	fmt.Printf("cancelled %s\n", id)
+}
+
+func runMove(stateDir string, args []string) {
+	fs := newFlags("move")
+	past := defineMoveFlags(fs)
+	rest := parseMixed("move", fs, args)
+	if len(rest) != 2 || rest[1] != "up" && rest[1] != "down" {
+		fatal(usageErr("move", "give the job's ID, then up or down"))
+	}
+	res, err := coord.NewClient(stateDir).MoveJob(context.Background(), rest[0], rest[1], *past)
+	if err != nil {
+		fatal(jobErr(rest[0], err))
+	}
+	where := map[string]string{"up": "ahead of", "down": "behind"}[res.Direction]
+	fmt.Printf("takt: %s is now %s %s in the queue\n", res.ID, where, res.Past)
 }
 
 // namedJob resolves `takt run <name>` to the takt.yml job of that name.

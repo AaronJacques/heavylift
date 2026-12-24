@@ -1167,6 +1167,14 @@ type Job struct {
 	// failure may only be that stop.
 	StopUnheard bool `json:"stop_unheard,omitempty"`
 
+	// QueueAt is its place among the jobs of its class once someone moved it
+	// (takt move): zero is CreatedAt, which stays what its waits count from.
+	QueueAt time.Time `json:"queue_at,omitzero"`
+	// MoveUp and MoveDown are the jobs it can be moved past, "" at the edge
+	// of its class. Populated live in Status() for queued jobs.
+	MoveUp   string `json:"move_up,omitempty"`
+	MoveDown string `json:"move_down,omitempty"`
+
 	// RunnerLost counts the times it went back to the queue because its
 	// machine restarted under it and lost its run.
 	RunnerLost int `json:"runner_lost,omitempty"`

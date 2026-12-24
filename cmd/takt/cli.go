@@ -155,7 +155,21 @@ func newFlags(name string) *flag.FlagSet {
 func parseFlags(name string, fs *flag.FlagSet, args []string) {
 	fs.BoolVar(&verbose, "v", verbose, "")
 	fs.BoolVar(&verbose, "verbose", verbose, "")
-	err := fs.Parse(args)
+	parsed(name, fs.Parse(args))
+}
+
+// parseMixed is parseFlags for a command whose flags may come before, between
+// or after its arguments, which it returns.
+func parseMixed(name string, fs *flag.FlagSet, args []string) (rest []string) {
+	parseFlags(name, fs, args)
+	for fs.NArg() > 0 {
+		rest = append(rest, fs.Arg(0))
+		parsed(name, fs.Parse(fs.Args()[1:]))
+	}
+	return rest
+}
+
+func parsed(name string, err error) {
 	if err == nil {
 		return
 	}

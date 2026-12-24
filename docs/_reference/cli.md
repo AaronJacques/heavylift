@@ -24,6 +24,7 @@ Jobs:
   run           Run a command as a job and wait for it
   wait          Wait for a job and print how it ended
   logs          Print or follow a job's log
+  move          Move a queued job up or down
   cancel        Cancel a job
   artifacts     Copy a finished job's files back
   status        Your jobs, the machines and the queue
@@ -200,6 +201,29 @@ How much:
                       job's code when it ends. -f for short
   --until REGEX       Wait until a line matches this regular expression,
                       print it, and exit 0. Exits 1 if the job ends first
+
+Global options:
+  -h, --help          Print this help
+  -v, --verbose       Say more, the coordinator's own error details included
+```
+
+### takt move
+
+Move a queued job past the one ahead of it or behind it.
+
+takt status --json lists the queue in order. A job moves one place at a time, within the class it queues in: --priority sets that, and a P2 or P3 job that has waited 30 minutes queues one class higher. Its place says when Takt looks for room for it, never where it may run. Any trusted machine can move any job.
+
+```text
+Examples:
+  takt move 20261203-142210-8c1f3a2e up
+  takt move 20261203-142210-8c1f3a2e up --past 20261203-141955-0b7d6c51
+
+Usage:
+  takt move ID up|down [--past ID]
+
+The queue:
+  --past ID           Move it only if this job is still the one next to it,
+                      as when you looked
 
 Global options:
   -h, --help          Print this help
