@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"takt.now/takt/internal/config"
 	"takt.now/takt/internal/dataset"
 	"takt.now/takt/internal/gitship"
 	"takt.now/takt/internal/link"
@@ -358,7 +359,7 @@ func dataError(machine, call string, cut, err error) (status int, msg string) {
 }
 
 // maxDataFolders is how many data folders one job may have.
-const maxDataFolders = 32
+const maxDataFolders = config.MaxDataFolders
 
 // checkData refuses a job whose data folders a worker couldn't place safely:
 // paths that leave its checkout, or that lie in one another or in a

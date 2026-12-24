@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"takt.now/takt/internal/config"
@@ -135,6 +136,11 @@ func SubmitFromStdin(ctx context.Context, stateDir string, stdin io.Reader, stdo
 	return json.NewEncoder(stdout).Encode(out)
 }
 
+// dataLimits: an agent waits for the answer of a submit, so it sends no
+// more of a data folder than takes a minute or two, and doesn't wait for a
+// person.
+var dataLimits = coord.DataOptions{Most: 1 << 30, HandBack: 30 * time.Second}
+
 // submitJob does a submit's work in this build: the takt.yml job it names,
 // the project shipped to run anywhere, the job queued. Its notes are what
 // the CLI would print on stderr (takt.yml keys this build ignores, a job
@@ -200,7 +206,7 @@ func submitJob(ctx context.Context, client *coord.Client, in SubmitInput, reques
 		notes = append(notes, hint)
 	}
 	if !job.Here {
-		shipCtx, shipped := coord.WithNotes(ctx)
+		shipCtx, shipped := coord.WithNotes(coord.WithDataOptions(ctx, dataLimits))
 		err := client.Ship(shipCtx, &job)
 		notes = appendNew(notes, shipped.Lines()...)
 		if err != nil {

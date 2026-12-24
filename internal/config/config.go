@@ -19,6 +19,7 @@ type Config struct {
 	Windows      WindowsConfig           // what the project's Windows jobs need
 	Exclude      []string                // versioned files that never leave this machine, .gitignore patterns
 	With         []string                // other local repositories every job builds against, absolute
+	Data         []string                // data folders every job gets, slash-separated from takt.yml's folder
 	Move         []string                // project commands that always start a job unless exempted by local
 	Local        []string                // commands the agents' hook lets run in the session (takt hook pre-tool)
 	Hook         string                  // what the agents' hook does with heavy work: "" or "rewrite" (move it into a Takt job), "deny" (refuse it)
@@ -93,6 +94,15 @@ func (c *Config) SecretsFor(job string) map[string]SecretSource {
 		}
 	}
 	return out
+}
+
+// DataFor are the data folders a job gets: the project's, plus (for a named
+// job) the job's own.
+func (c *Config) DataFor(job string) []string {
+	if c == nil {
+		return nil
+	}
+	return union(c.Data, c.Jobs[job].Data)
 }
 
 // FindAndLoad walks up from dir to the repository root looking for

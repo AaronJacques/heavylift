@@ -44,6 +44,8 @@ type Result struct {
 	Manifest    Manifest
 	Hashed      int // files read; the others were unchanged since last time
 	HashedBytes int64
+
+	at map[string]entry // a file with each content, as it was then
 }
 
 const (
@@ -81,11 +83,12 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 		known = readIndex(index)
 	}
 	files := make([]File, len(l.entries))
+	stamps := make([]stamp, len(l.entries))
 	next := make([]indexed, len(l.entries))
 	var toRead []int
 	for i, e := range l.entries {
 		if k, ok := known[e.path]; ok && k.stamp == e.stamp {
-			files[i], next[i] = File{Path: e.path, Size: e.stamp.size, SHA256: k.sha}, k
+			files[i], next[i], stamps[i] = File{Path: e.path, Size: e.stamp.size, SHA256: k.sha}, k, e.stamp
 			continue
 		}
 		toRead = append(toRead, i)
@@ -120,7 +123,7 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 						secret = append(secret, finding{l.folder + "/" + p, true})
 						mu.Unlock()
 					}
-					files[i] = File{Path: p, Size: st.size, SHA256: sha}
+					files[i], stamps[i] = File{Path: p, Size: st.size, SHA256: sha}, st
 					if began.Sub(time.Unix(0, max(st.mtime, st.ctime))) >= freshFor {
 						next[i] = indexed{stamp: st, sha: sha}
 					}
@@ -159,6 +162,10 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 			return Result{}, err
 		}
 	}
+	at := make(map[string]entry, len(files))
+	for i, f := range files {
+		at[f.SHA256] = entry{path: f.Path, stamp: stamps[i]}
+	}
 	m, err := NewManifest(files)
 	if err != nil {
 		return Result{}, fmt.Errorf("%s: %w", l.folder, err)
@@ -167,7 +174,7 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 		// Only a shortcut: without it the next run reads more.
 		_ = writeIndex(index, next, l.entries)
 	}
-	return Result{Manifest: m, Hashed: len(toRead), HashedBytes: bytes.Load()}, nil
+	return Result{Manifest: m, Hashed: len(toRead), HashedBytes: bytes.Load(), at: at}, nil
 }
 
 var (

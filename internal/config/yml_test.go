@@ -169,7 +169,7 @@ func TestLoadYAMLErrorsNameFileLineAndKey(t *testing.T) {
 		"secrets:\n  A: { from_env: X, from_file: y }\n":       "takt.yml:2: secrets.A: set from_env or from_file, not both",
 		"secrets:\n  A: ''\n":                                  "takt.yml:2: secrets.A: is empty",
 		"jobs:\n  test:\n    run: x\n   mem: 1G\n":             "takt.yml: line ",
-		"- just\n- a list\n":                                   "takt.yml:1: expected keys (image, prepare, secrets, windows, with, exclude, local, move, hook, jobs) at the top",
+		"- just\n- a list\n":                                   "takt.yml:1: expected keys (image, prepare, secrets, windows, with, data, exclude, local, move, hook, jobs) at the top",
 		"jobs:\n  test:\n    run: x\n    env: [A=1]\n":         "takt.yml:4: jobs.test.env: expected NAME: value pairs",
 		"jobs:\n  test:\n    run: x\n    here: sometimes\n":    "takt.yml:4: jobs.test.here: expected true or false",
 		"exclude:\n":                                             "takt.yml:1: exclude: names no file",

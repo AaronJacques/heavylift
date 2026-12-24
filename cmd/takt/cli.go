@@ -26,7 +26,8 @@ const (
 	exitUnreachable = 4   // no coordinator answered, or this machine is in no fleet
 	exitInterrupted = 130 // Ctrl-C
 	// takt run and takt wait, printing to no terminal: the job is still
-	// queued and only a person can end its wait.
+	// queued, or no machine can take its data folders, and only a person can
+	// end that wait.
 	exitNeedsPerson = 75
 )
 
@@ -286,6 +287,7 @@ func explain(err error) (msg string, code int) {
 	var refused *coord.RefusedError
 	var lost *coord.UnreachableError
 	var notHere notHereError
+	var waits *coord.DataWaitError
 	switch {
 	case errors.As(err, &usage):
 		return usage.msg, exitUsage
@@ -293,6 +295,8 @@ func explain(err error) (msg string, code int) {
 		return notFound.msg, exitNotFound
 	case errors.Is(err, coord.ErrNotJoined):
 		return err.Error(), exitUnreachable
+	case errors.As(err, &waits):
+		return err.Error(), exitNeedsPerson
 	case errors.As(err, &skew):
 		return err.Error(), exitFailed
 	case errors.As(err, &refused):

@@ -1,0 +1,1029 @@
+package coord
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"takt.now/takt/internal/config"
+	"takt.now/takt/internal/dataset"
+	"takt.now/takt/internal/filelock"
+	"takt.now/takt/internal/gitship"
+	"takt.now/takt/internal/model"
+)
+
+// The submitter's side of data folders (data: in takt.yml). Before a job is
+// submitted, the machine that is to run it gets what it lacks of them:
+// everything is looked at and hashed here first, so a folder that may not
+// travel stops the submit before anything left this machine. A job is only
+// submitted once its data is whole at the other end.
+
+// DataOptions are how a submitter wants its data folders sent.
+type DataOptions struct {
+	// Most is how many bytes may be missing at the other end, 0 for any
+	// number: who waits for the answer may not wait for more.
+	Most int64
+	// HandBack is how long to wait for a machine that only a person can
+	// bring back, 0 for as long as it takes.
+	HandBack time.Duration
+	// Terminal: a person watches stderr, so progress stays on one line.
+	Terminal bool
+}
+
+type dataOptionsKey struct{}
+
+// WithDataOptions returns a context whose submits send data that way.
+func WithDataOptions(ctx context.Context, o DataOptions) context.Context {
+	return context.WithValue(ctx, dataOptionsKey{}, o)
+}
+
+// DataWaitError: no machine can take the job's data folders now, and only a
+// person can change that. Nothing was submitted.
+type DataWaitError struct{ Why string }
+
+func (e *DataWaitError) Error() string {
+	return "nothing was submitted, and only a person can change why: " + e.Why
+}
+
+// Tests change these.
+var (
+	// sendStall is how long a pack may go without a byte leaving. It doesn't
+	// count while the other end works on what it got.
+	sendStall = time.Minute
+	// After a failure a transfer is tried again, with pauses from
+	// dataPauseMin to dataPauseMax between, until nothing worked for
+	// dataGiveUp. A laptop's sleep doesn't count: the clock stands still.
+	dataPauseMin, dataPauseMax = time.Second, 30 * time.Second
+	dataGiveUp                 = 15 * time.Minute
+	// dataElsewhereAfter is how long a machine may be away in the middle of
+	// a transfer before another one gets the data: it may only restart.
+	dataElsewhereAfter = 3 * time.Minute
+	// dataAskEvery is how often a submit asks again where its data can go.
+	dataAskEvery = 2 * time.Second
+	// How often progress is told, to a person watching and to a log.
+	dataProgressLive, dataProgressLog = 2 * time.Second, 30 * time.Second
+	// dataAsked runs between the answer of what is missing and its sending.
+	dataAsked = func() {}
+	// stayAwake keeps this machine from sleeping while it is idle.
+	stayAwake = macStaysAwake
+)
+
+const (
+	// dataLanes are the packs on their way at once.
+	dataLanes = 2
+	// dataReads is how often a folder whose files change is read.
+	dataReads = 3
+	// dataRefusals is how often in a row the other end may turn down what it
+	// is sent, or give an answer nobody understands.
+	dataRefusals = 5
+	// dataWakesFor is how long waking a machine may take.
+	dataWakesFor = 10 * time.Minute
+)
+
+// errElsewhere: another machine is to get the data now.
+var errElsewhere = errors.New("the data goes to another machine")
+
+// jobData are the data folders of a job about to be submitted.
+type jobData struct {
+	cl       *Client
+	opts     DataOptions
+	repoRoot string
+	lists    config.Lists
+	warned   []string // what of lists was said
+	folders  []*dataFolder
+	talk     dataTalk
+}
+
+type dataFolder struct {
+	path    string // from the repository's root, slash-separated
+	root    string // the checkout it is read from
+	list    *dataset.Listing
+	read    dataset.Result
+	session DataSession
+	lacked  map[string]int64 // what of each file had to be sent, by its hash
+	took    time.Duration
+}
+
+// prepareData checks and hashes the data folders cfg gives j, which is to
+// run in spec, and sends nothing: nil when there are none.
+func prepareData(ctx context.Context, cl *Client, cfg *config.Config, cfgRoot, repoRoot string, spec *model.Container, j *model.Job) (*jobData, error) {
+	declared := cfg.DataFor(j.NamedJob)
+	if len(declared) == 0 {
+		return nil, nil
+	}
+	d := &jobData{cl: cl, repoRoot: repoRoot}
+	d.opts, _ = ctx.Value(dataOptionsKey{}).(DataOptions)
+	d.talk.live = d.opts.Terminal
+	in := placeIn(repoRoot, cfgRoot)
+	for _, dir := range declared {
+		dir = path.Join(in, dir)
+		d.folders = append(d.folders, &dataFolder{path: dir, session: DataSession{Token: rand.Text(), Folder: dir}})
+	}
+	if err := d.check(ctx, j); err != nil {
+		return nil, err
+	}
+	// Before gigabytes are read: whether the job can run at all, and a
+	// machine that has to wake for it.
+	probe := *j
+	probe.Container = spec
+	d.describe(&probe)
+	plan, err := cl.PlanData(ctx, probe)
+	if err != nil {
+		return nil, plainRefusal(err)
+	}
+	for _, f := range d.folders {
+		if err := d.readFolder(ctx, f); err != nil {
+			return nil, err
+		}
+	}
+	return d, d.checkNames(plan)
+}
+
+// placeIn is where dir is in repoRoot, slash-separated. Either may name
+// folders on the way there by a link.
+func placeIn(repoRoot, dir string) string {
+	place := ""
+	for !sameDir(dir, repoRoot) && dir != filepath.Dir(dir) {
+		place = path.Join(filepath.Base(dir), place)
+		dir = filepath.Dir(dir)
+	}
+	return place
+}
+
+// inFolder says whether p is folder, or in it. Some machines take Data and
+// data for one.
+func inFolder(p, folder string) bool {
+	p, folder = strings.ToLower(p), strings.ToLower(folder)
+	return p == folder || strings.HasPrefix(p, folder+"/")
+}
+
+// check refuses what no look into the folders is needed for, and finds the
+// checkout each is read from.
+func (d *jobData) check(ctx context.Context, j *model.Job) error {
+	subs, err := gitship.SubmodulePaths(d.repoRoot)
+	if err != nil {
+		return err
+	}
+	from := placeIn(d.repoRoot, j.WorkDir)
+	for _, f := range d.folders {
+		for _, sub := range subs {
+			if inFolder(f.path, sub) || inFolder(sub, f.path) {
+				return fmt.Errorf("data in takt.yml: %s and the submodule %s lie in one another: a data folder has to be this repository's own", f.path, sub)
+			}
+		}
+		for _, pattern := range j.Artifacts {
+			if inFolder(path.Join(from, filepath.ToSlash(pattern)), f.path) {
+				return fmt.Errorf("artifacts %s is in the data folder %s, whose copy goes before artifacts are collected: have the job write it elsewhere", pattern, f.path)
+			}
+		}
+		if f.root, err = dataCheckout(d.repoRoot, f.path); err != nil {
+			return err
+		}
+		if f.root != d.repoRoot {
+			note(ctx, "%s: using the main checkout's copy", f.path)
+		}
+	}
+	return nil
+}
+
+// dataCheckout is the checkout to read a data folder from: the job's own, or
+// for a linked worktree without it the main one, as git leaves what it
+// ignores there.
+func dataCheckout(repoRoot, folder string) (string, error) {
+	here, err := gitship.FilesIn(repoRoot, folder)
+	if err != nil {
+		return "", err
+	}
+	if here.New != "" {
+		return "", fmt.Errorf("%s has files git doesn't ignore (first: %s), so they would travel twice: add %s/ to .gitignore", folder, here.New, folder)
+	}
+	if here.Ignored {
+		return repoRoot, nil
+	}
+	main := config.MainWorktreeRoot(repoRoot)
+	if main == "" || sameDir(main, repoRoot) {
+		return repoRoot, nil
+	}
+	there, err := gitship.FilesIn(main, folder)
+	if err != nil {
+		return "", err
+	}
+	if !there.Ignored {
+		return repoRoot, nil
+	}
+	if here.Tracked || there.Tracked {
+		return "", fmt.Errorf("%s has versioned files, and what git ignores in it is only in the main checkout, which may be on another branch: declare the ignored folder inside it, such as %s/raw", folder, folder)
+	}
+	return main, nil
+}
+
+// readFolder lists, checks and hashes a folder. Nothing takt.yml excludes
+// passes, nor anything that looks like a key (dataset.Scan and Hash).
+func (d *jobData) readFolder(ctx context.Context, f *dataFolder) (err error) {
+	if f.list, err = dataset.Scan(f.root, f.path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("data in takt.yml: %w", err)
+		}
+		return err
+	}
+	for _, line := range f.list.Notes {
+		note(ctx, "%s", line)
+	}
+	paths := f.list.Paths()
+	keeps, err := d.lists.Keeps(d.repoRoot, paths)
+	if err != nil {
+		return err
+	}
+	for _, w := range d.lists.Warnings {
+		if !slices.Contains(d.warned, w) {
+			d.warned = append(d.warned, w)
+			note(ctx, "warning: %s", w)
+		}
+	}
+	if kept := slices.DeleteFunc(paths, func(p string) bool { return !keeps[p] }); len(kept) > 0 {
+		return fmt.Errorf("exclude keeps files of the data folder %s on this machine: %s (%d in all). Takt never sends these: move them out of the folder, or take them off the list", f.path, strings.Join(config.FirstOf(kept, 5), ", "), len(kept))
+	}
+
+	total := f.list.Bytes()
+	var done atomic.Int64
+	stop := d.talk.tell(func() string {
+		return fmt.Sprintf("%s: checking %s, %d%%", f.path, model.DataSize(total), percent(done.Load(), total))
+	})
+	f.read, err = f.list.Hash(ctx, dataset.Options{IndexDir: submitterDir("data-index"),
+		Progress: func(_ int, bytes int64) { done.Store(bytes) }})
+	stop()
+	if err != nil {
+		return err
+	}
+	m := f.read.Manifest
+	rest := ""
+	if f.read.Hashed < len(m.Files) {
+		rest = ", the rest unchanged since last time"
+	}
+	note(ctx, "%s: %d files (%s) checked, %d hashed%s", f.path, len(m.Files), model.DataSize(m.Bytes()), f.read.Hashed, rest)
+	// What was sent before it was read again counts as far as it is still in it.
+	sent := f.lacked
+	f.lacked = map[string]int64{}
+	for _, file := range m.Files {
+		if n, ok := sent[file.SHA256]; ok {
+			f.lacked[file.SHA256] = n
+		}
+	}
+	return nil
+}
+
+func percent(part, whole int64) int64 {
+	if whole <= 0 {
+		return 0
+	}
+	return min(99, part*100/whole)
+}
+
+// describe puts the folders on j, as far as they were read.
+func (d *jobData) describe(j *model.Job) {
+	j.DataDirs, j.Data = nil, nil
+	for _, f := range d.folders {
+		j.DataDirs = append(j.DataDirs, f.path)
+		if f.list == nil {
+			continue
+		}
+		m := f.read.Manifest
+		set := model.DataSet{Path: f.path, ID: m.ID(), Files: len(m.Files), Bytes: m.Bytes(), SentFiles: len(f.lacked), Seconds: f.took.Seconds()}
+		for _, n := range f.lacked {
+			set.SentBytes += n
+		}
+		j.Data = append(j.Data, set)
+	}
+}
+
+// checkNames refuses files that can't exist where plan says the job runs.
+func (d *jobData) checkNames(plan DataPlan) error {
+	for _, f := range d.folders {
+		if plan.WindowsNames {
+			if err := f.read.Manifest.CheckWindowsNames(f.path); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// deliver brings the folders to a machine that can run j and names them on
+// it. What changes here meanwhile is read again, so j never gets half of
+// one state and half of another.
+func (d *jobData) deliver(ctx context.Context, j *model.Job) error {
+	for reads := 1; ; {
+		err := d.deliverOnce(ctx, j)
+		var changed *dataset.ChangedError
+		switch {
+		case errors.Is(err, errElsewhere):
+			for _, f := range d.folders {
+				f.session.Token = rand.Text() // the queue names the machine
+			}
+			continue
+		case !errors.As(err, &changed) || reads == dataReads:
+			return err
+		}
+		reads++
+		d.talk.say("%s changed while it was sent, so its folder is read again", changed.Path)
+		for _, f := range d.folders {
+			if strings.HasPrefix(changed.Path, f.path+"/") {
+				if err := d.readFolder(ctx, f); err != nil {
+					return err
+				}
+			}
+		}
+	}
+}
+
+func (d *jobData) deliverOnce(ctx context.Context, j *model.Job) error {
+	d.describe(j)
+	plan, err := d.place(ctx, *j)
+	if err != nil {
+		return err
+	}
+	if err := d.checkNames(plan); err != nil {
+		return err
+	}
+	at, extra := DataTarget{plan.Machine, plan.Side}, int64(0)
+	if plan.WindowsNames { // the job gets a copy of its own
+		for _, f := range d.folders {
+			extra += f.read.Manifest.Bytes()
+		}
+	}
+	if d.opts.Most > 0 && !plan.Held {
+		if err := d.notTooMuch(ctx, at, extra, j); err != nil {
+			return err
+		}
+	}
+	for _, f := range d.folders {
+		if err := d.send(ctx, at, f, extra, plan.Held, *j); err != nil {
+			return err
+		}
+	}
+	d.describe(j)
+	return nil
+}
+
+// place waits until there is a machine for the data of j.
+func (d *jobData) place(ctx context.Context, j model.Job) (DataPlan, error) {
+	t := d.newTrouble("the coordinator", nil)
+	said := ""
+	var waking, stuck time.Time
+	for {
+		plan, err := d.cl.PlanData(ctx, j)
+		if err != nil {
+			if err := t.over(ctx, err, false); err != nil {
+				return plan, err
+			}
+			continue
+		}
+		t.ended()
+		if plan.Machine != "" && (plan.Held || !plan.Waking) {
+			return plan, nil
+		}
+		if plan.Wait != "" && plan.Wait != said {
+			said = plan.Wait
+			d.talk.say("%s waits: %s", dataNames(j), said)
+		}
+		now := time.Now()
+		if !plan.Waking {
+			waking = time.Time{}
+		} else if waking.IsZero() {
+			waking = now
+		}
+		if plan.Waking && now.Sub(waking) < dataWakesFor {
+			stuck = time.Time{}
+		} else if stuck.IsZero() {
+			stuck = now
+		} else if d.opts.HandBack > 0 && now.Sub(stuck) >= d.opts.HandBack {
+			return plan, &DataWaitError{Why: said}
+		}
+		if err := pause(ctx, dataAskEvery); err != nil {
+			return plan, err
+		}
+	}
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+// notTooMuch refuses to send more than the submitter waits for.
+func (d *jobData) notTooMuch(ctx context.Context, at DataTarget, extra int64, j *model.Job) error {
+	var names []string
+	var bytes int64
+	for _, f := range d.folders {
+		want, err := d.cl.DataMissing(ctx, at, f.read.Manifest, f.session, extra)
+		if err != nil {
+			return plainRefusal(err)
+		}
+		for _, w := range want {
+			bytes += w.Size - w.Have
+		}
+		if len(want) > 0 {
+			names = append(names, f.path)
+		}
+	}
+	if bytes <= d.opts.Most {
+		return nil
+	}
+	cmd := "takt data push"
+	if j.NamedJob != "" {
+		cmd += " " + j.NamedJob
+	}
+	verb := "isn't"
+	if len(names) > 1 {
+		verb = "aren't"
+	}
+	return fmt.Errorf("%s of %s %s on %s yet: run %q in a shell, then submit again", model.DataSize(bytes), joinAnd(names), verb, at.Machine, cmd)
+}
+
+// send brings one folder to at, whole and checked, whatever happens to the
+// connection on the way. held: the coordinator says it is there already.
+func (d *jobData) send(ctx context.Context, at DataTarget, f *dataFolder, extra int64, held bool, j model.Job) error {
+	m, start := f.read.Manifest, time.Now()
+	if held {
+		// Its use is noted there. A machine that is away does that when the
+		// job comes, which wakes it.
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		_, lost, err := d.cl.DataCommit(cctx, at, m, f.session)
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil || len(lost) == 0 {
+			d.report(ctx, at, f, time.Since(start))
+			return nil
+		}
+	}
+	// Agents start several jobs at once: one of them sends the folder, and
+	// the others then find it there.
+	unlock, err := d.lock(ctx, at, f)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	t := d.newTrouble(at.Machine, &j)
+	t.at = at
+	way := &dataWay{jobData: d, at: at, f: f}
+	stop := func() {}
+	defer func() { stop() }()
+	var want []dataset.Wanted
+	for ask, rounds := true, 0; ; {
+		if ask {
+			if want, err = d.cl.DataMissing(ctx, at, m, f.session, extra); err != nil {
+				if err := t.over(ctx, err, false); err != nil {
+					return err
+				}
+				continue
+			}
+			ask = false
+		}
+		if len(want) > 0 {
+			way.lacks(want)
+			if way.meter == nil {
+				way.meter = &speed{}
+				told, sleeps := d.talk.tell(way.progress), stayAwake()
+				stop = sync.OnceFunc(func() { told(); sleeps() })
+			}
+			dataAsked()
+			took, err := way.packs(ctx, want)
+			if took > 0 {
+				t.ended()
+			}
+			if err != nil {
+				if err := t.over(ctx, err, true); err != nil {
+					return err
+				}
+				ask = true
+				continue
+			}
+		}
+		_, still, err := d.cl.DataCommit(ctx, at, m, f.session)
+		if err != nil {
+			if err := t.over(ctx, err, false); err != nil {
+				return err
+			}
+			ask = true
+			continue
+		}
+		if len(still) == 0 {
+			break
+		}
+		if rounds++; rounds > dataRefusals {
+			return fmt.Errorf("%s still lacks %d files of %s after they were sent %d times", at.Machine, len(still), f.path, rounds)
+		}
+		want = still
+	}
+	stop() // before the line that stays
+	d.report(ctx, at, f, time.Since(start))
+	return nil
+}
+
+func (d *jobData) report(ctx context.Context, at DataTarget, f *dataFolder, took time.Duration) {
+	f.took = took
+	var j model.Job
+	(&jobData{folders: []*dataFolder{f}}).describe(&j)
+	how := fmt.Sprintf("%.1fs", took.Seconds())
+	if took >= 10*time.Second {
+		how = took.Round(time.Second).String()
+	}
+	_, line, _ := strings.Cut(sentLine(j.Data[0]), ": ")
+	note(ctx, "%s: on %s: %s, %s", f.path, at.Machine, line, how)
+}
+
+// lock has one submit at a time from this machine send this set there.
+func (d *jobData) lock(ctx context.Context, at DataTarget, f *dataFolder) (unlock func(), err error) {
+	sum := sha256.Sum256([]byte(at.Machine + "/" + at.Side + "/" + f.read.Manifest.ID()))
+	file := filepath.Join(submitterDir("data-locks"), hex.EncodeToString(sum[:16])+".lock")
+	got := make(chan func(), 1)
+	go func() {
+		unlock, err := filelock.Lock(file)
+		if err != nil {
+			got <- func() {} // without it the folder may be sent twice, which does no harm
+			return
+		}
+		got <- func() { filelock.Remove(file, unlock) }
+	}()
+	slow := time.After(time.Second)
+	for {
+		select {
+		case unlock := <-got:
+			return unlock, nil
+		case <-slow:
+			d.talk.say("%s: another takt run is sending it to %s; waiting for that", f.path, at.Machine)
+		case <-ctx.Done():
+			go func() { (<-got)() }()
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// --- Packs ----------------------------------------------------------------------
+
+// dataWay is a folder on its way to a machine.
+type dataWay struct {
+	*jobData
+	at     DataTarget
+	f      *dataFolder
+	meter  *speed
+	total  atomic.Int64 // to send in all
+	there  atomic.Int64 // of those, taken by the machine
+	flying atomic.Int64 // and those that left in packs it hasn't taken yet
+}
+
+// lacks notes what the machine still lacks.
+func (w *dataWay) lacks(want []dataset.Wanted) {
+	left := int64(0)
+	for _, f := range want {
+		left += f.Size - f.Have
+		if _, ok := w.f.lacked[f.SHA256]; !ok {
+			w.f.lacked[f.SHA256] = f.Size - f.Have
+		}
+	}
+	w.total.Store(max(w.total.Load(), left))
+	w.there.Store(w.total.Load() - left)
+}
+
+func (w *dataWay) progress() string {
+	done, total := w.there.Load()+w.flying.Load(), w.total.Load()
+	line := fmt.Sprintf("%s: sending %s to %s, %d%%", w.f.path, model.DataSize(total), w.at.Machine, percent(done, total))
+	rate := w.meter.rate(done, time.Now())
+	if rate < 1 {
+		return line
+	}
+	left := time.Duration(float64(max(total-done, 0)) / rate * float64(time.Second))
+	about := "less than a minute"
+	if left >= time.Hour {
+		about = fmt.Sprintf("about %.1f h", left.Hours())
+	} else if left >= time.Minute {
+		about = fmt.Sprintf("about %d min", int(left.Round(time.Minute).Minutes()))
+	}
+	return line + fmt.Sprintf(", %s/s, %s left", model.DataSize(int64(rate)), about)
+}
+
+// dataPiece is a part of a file, in a pack.
+type dataPiece struct {
+	sha                  string
+	size, offset, length int64
+}
+
+// packQueue is what is still to be put into packs.
+type packQueue struct {
+	mu   sync.Mutex
+	want []dataset.Wanted
+}
+
+// next is what goes into a lane's next pack. A file too big for one stays
+// with its lane, *own: its pieces have to arrive in order.
+func (q *packQueue) next(own **dataset.Wanted) (pieces []dataPiece) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	room := dataset.MaxPackBytes
+	take := func(w *dataset.Wanted) {
+		n := min(w.Size-w.Have, room)
+		pieces = append(pieces, dataPiece{w.SHA256, w.Size, w.Have, n})
+		w.Have += n
+		room -= n
+	}
+	if *own != nil {
+		if take(*own); (*own).Have == (*own).Size {
+			*own = nil
+		}
+	}
+	for room > 0 && len(pieces) < dataset.MaxPackFiles && len(q.want) > 0 {
+		w := q.want[0]
+		left := w.Size - w.Have
+		if left > room && (left <= dataset.MaxPackBytes || *own != nil) {
+			break // whole in the next pack
+		}
+		q.want = q.want[1:]
+		if take(&w); w.Have < w.Size {
+			*own = &w
+		}
+	}
+	return pieces
+}
+
+// packs sends want, a few packs at once, and says how much the machine took.
+// The first failure ends it, once the packs on their way are through.
+func (w *dataWay) packs(ctx context.Context, want []dataset.Wanted) (took int64, err error) {
+	from, err := w.f.list.Open(w.f.read)
+	if err != nil {
+		return 0, &hereError{err}
+	}
+	defer from.Close()
+	q := &packQueue{want: slices.Clone(want)}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for range dataLanes {
+		wg.Go(func() {
+			var own *dataset.Wanted
+			for {
+				mu.Lock()
+				failed := err != nil
+				mu.Unlock()
+				if failed {
+					return
+				}
+				pieces := q.next(&own)
+				if len(pieces) == 0 {
+					return
+				}
+				n, putErr := w.put(ctx, from, pieces)
+				mu.Lock()
+				took += n
+				// A changed file has to be read again, whatever else failed.
+				var changed *dataset.ChangedError
+				if err == nil || errors.As(putErr, &changed) {
+					err = putErr
+				}
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return took, err
+}
+
+// put sends a pack until the machine has a place for it.
+func (w *dataWay) put(ctx context.Context, from *dataset.Contents, pieces []dataPiece) (int64, error) {
+	var bytes int64
+	for _, p := range pieces {
+		bytes += p.length
+	}
+	for since := time.Now(); ; {
+		got, err := w.putOnce(ctx, from, pieces)
+		if err != nil {
+			return 0, err
+		}
+		if got.Busy > 0 {
+			return 0, errBusy
+		}
+		if !got.Full {
+			w.there.Add(bytes)
+			return bytes, nil
+		}
+		if time.Since(since) > dataGiveUp {
+			return 0, &hereError{fmt.Errorf("%s took nothing of %s for %s: it is busy with other transfers, or its disk hangs", w.at.Machine, w.f.path, words(dataGiveUp))}
+		}
+		if err := pause(ctx, dataPauseMin); err != nil {
+			return 0, err
+		}
+	}
+}
+
+// hereError is a failure of this machine's, which no other try mends.
+type hereError struct{ error }
+
+func (e *hereError) Unwrap() error { return e.error }
+
+var (
+	errPackOver = errors.New("the pack was answered")
+	// errBusy: a pack from before a failure still brings the same file.
+	errBusy = errors.New("another transfer is bringing the same file")
+)
+
+func (w *dataWay) putOnce(ctx context.Context, from *dataset.Contents, pieces []dataPiece) (dataset.PutResult, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pr, pw := io.Pipe()
+	written := make(chan error, 1)
+	go func() {
+		p := dataset.NewPackWriter(pw)
+		var err error
+		for _, f := range pieces {
+			if err = from.Add(p, f.sha, f.offset, f.length); err != nil {
+				break
+			}
+		}
+		if err == nil {
+			err = p.Close()
+		}
+		_ = pw.CloseWithError(err)
+		written <- err
+	}()
+	body := &watchedBody{in: pr, flying: &w.flying, stalled: time.AfterFunc(sendStall, cancel)}
+	session := w.f.session
+	session.Total, session.Sent = w.total.Load(), w.there.Load()
+	got, err := w.cl.DataPut(ctx, w.at, session, body)
+	_ = pr.CloseWithError(errPackOver)
+	unsent := <-written
+	body.end()
+	if unsent != nil && !errors.Is(unsent, errPackOver) && !errors.Is(unsent, io.ErrClosedPipe) {
+		var changed *dataset.ChangedError
+		if !errors.As(unsent, &changed) {
+			unsent = &hereError{unsent}
+		}
+		return got, unsent
+	}
+	return got, err
+}
+
+// watchedBody counts what leaves, and ends a request that stops taking it.
+type watchedBody struct {
+	in      io.Reader
+	flying  *atomic.Int64
+	stalled *time.Timer
+
+	mu    sync.Mutex
+	n     int64
+	ended bool
+}
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	n, err := b.in.Read(p)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ended {
+		return n, err
+	}
+	b.n += int64(n)
+	b.flying.Add(int64(n))
+	if b.stalled.Stop(); err == nil { // at its end, the other side works on it
+		b.stalled.Reset(sendStall)
+	}
+	return n, err
+}
+
+// Close is the transport's: it is through with the pack, sent or not.
+func (b *watchedBody) Close() error {
+	b.stalled.Stop()
+	return nil
+}
+
+func (b *watchedBody) end() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ended = true
+	b.stalled.Stop()
+	b.flying.Add(-b.n)
+}
+
+// --- Failures -------------------------------------------------------------------
+
+// trouble decides after a failure whether to try again, and waits before.
+type trouble struct {
+	d        *jobData
+	who      string
+	job      *model.Job // to ask where its data goes now, nil for no such question
+	at       DataTarget
+	since    time.Time // of the failures in a row
+	pause    time.Duration
+	refusals int
+	said     bool
+}
+
+func (d *jobData) newTrouble(who string, j *model.Job) *trouble {
+	return &trouble{d: d, who: who, job: j, pause: dataPauseMin}
+}
+
+// ended: something worked again.
+func (t *trouble) ended() {
+	if t.said {
+		t.d.talk.say("%s: going on", t.who)
+	}
+	t.since, t.pause, t.refusals, t.said = time.Time{}, dataPauseMin, 0, false
+}
+
+// over returns nil when it is time to try again after err, or why there is
+// no use. What the machine says of a pack may only be that a piece is
+// missing, so then what it lacks is asked again.
+func (t *trouble) over(ctx context.Context, err error, pack bool) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var refused *RefusedError
+	var skew *SkewError
+	var here *hereError
+	var changed *dataset.ChangedError
+	away := false
+	switch {
+	case errors.As(err, &skew), errors.As(err, &here), errors.As(err, &changed):
+		return err
+	case errors.As(err, &refused):
+		switch refused.Status {
+		case http.StatusServiceUnavailable:
+			away = true
+		case http.StatusRequestTimeout:
+		default:
+			if t.refusals++; !pack || t.refusals >= dataRefusals {
+				return plainRefusal(err)
+			}
+		}
+	case !Unreachable(err) && !connectionLost(err) && !errors.Is(err, errBusy):
+		if t.refusals++; t.refusals >= dataRefusals {
+			return err
+		}
+	}
+	now := time.Now()
+	if t.since.IsZero() {
+		t.since = now
+	}
+	why := failureWords(err)
+	if now.Sub(t.since) >= dataGiveUp {
+		// Not as an UnreachableError: the job mustn't run here for it.
+		return fmt.Errorf("nothing was submitted: %s didn't answer for %s (%s). What arrived stays there: run it again to go on", t.who, words(dataGiveUp), why)
+	}
+	if t.pause > dataPauseMin && !t.said {
+		t.said = true // not for a blip
+		t.d.talk.say("the way to %s broke (%s); trying again for %s", t.who, why, words(dataGiveUp))
+	}
+	if away && t.job != nil {
+		// Asking wakes it, if it sleeps.
+		if plan, err := t.d.cl.PlanData(ctx, *t.job); err == nil && plan.Machine != "" && (plan.Machine != t.at.Machine || plan.Side != t.at.Side) && now.Sub(t.since) >= dataElsewhereAfter {
+			return errElsewhere
+		}
+	}
+	wait := t.pause
+	t.pause = min(2*t.pause, dataPauseMax)
+	return pause(ctx, wait)
+}
+
+// failureWords is a failure without the URLs in it.
+func failureWords(err error) string {
+	var refused *RefusedError
+	if errors.As(err, &refused) {
+		return refused.Msg
+	}
+	if Unreachable(err) {
+		return UnreachablePlain(err)
+	}
+	return err.Error()
+}
+
+// plainRefusal is what the coordinator or a machine refused, in its words.
+func plainRefusal(err error) error {
+	var refused *RefusedError
+	var skew *SkewError
+	if errors.As(err, &refused) && !errors.As(err, &skew) {
+		return errors.New(refused.Msg)
+	}
+	return err
+}
+
+func words(d time.Duration) string {
+	if d >= time.Minute {
+		return fmt.Sprintf("%d min", int(d.Minutes()))
+	}
+	return d.String()
+}
+
+// --- What the person sees ---------------------------------------------------------
+
+// dataTalk is progress on stderr: on a terminal one line that changes, and a
+// line now and then in a log. What stays there goes through say or note.
+type dataTalk struct {
+	live bool
+	mu   sync.Mutex
+	open bool // a line that changes is there
+}
+
+func (t *dataTalk) clearLocked() {
+	if t.open {
+		fmt.Fprint(os.Stderr, "\r\x1b[K")
+		t.open = false
+	}
+}
+
+func (t *dataTalk) say(format string, args ...any) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.clearLocked()
+	fmt.Fprintf(os.Stderr, "takt: "+format+"\n", args...)
+}
+
+// tell shows line now and then until stop is called, once or more.
+func (t *dataTalk) tell(line func() string) (stop func()) {
+	every := dataProgressLog
+	if t.live {
+		every = dataProgressLive
+	}
+	done, over := make(chan bool), make(chan bool)
+	go func() {
+		defer close(over)
+		tick := time.NewTicker(every)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+			t.mu.Lock()
+			t.clearLocked()
+			fmt.Fprint(os.Stderr, "takt: "+line())
+			if t.open = t.live; !t.live {
+				fmt.Fprintln(os.Stderr)
+			}
+			t.mu.Unlock()
+		}
+	}()
+	return sync.OnceFunc(func() {
+		close(done)
+		<-over
+		t.mu.Lock()
+		t.clearLocked()
+		t.mu.Unlock()
+	})
+}
+
+// macStaysAwake holds off a Mac's idle sleep, not that of a closed lid.
+func macStaysAwake() func() {
+	if runtime.GOOS != "darwin" {
+		return func() {}
+	}
+	c := exec.Command("caffeinate", "-i", "-w", strconv.Itoa(os.Getpid()))
+	if c.Start() != nil {
+		return func() {}
+	}
+	return func() {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+	}
+}
+
+// speed is how fast something goes lately.
+type speed struct{ seen []speedAt }
+
+type speedAt struct {
+	at time.Time
+	n  int64
+}
+
+// rate is the bytes a second of the last half minute, n being there now.
+func (s *speed) rate(n int64, now time.Time) float64 {
+	s.seen = append(s.seen, speedAt{now, n})
+	for len(s.seen) > 2 && now.Sub(s.seen[1].at) > 30*time.Second {
+		s.seen = s.seen[1:]
+	}
+	first := s.seen[0]
+	if since := now.Sub(first.at).Seconds(); since > 0 && n > first.n {
+		return float64(n-first.n) / since
+	}
+	return 0
+}

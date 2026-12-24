@@ -924,12 +924,15 @@ var writeBundle = gitship.WriteBundle
 // snapshotLockDir holds the locks that make this person's pushes of one
 // repository take turns: in their own cache directory, which they can
 // write on a system install too.
-var snapshotLockDir = func() string {
+var snapshotLockDir = func() string { return submitterDir("snapshot-locks") }
+
+// submitterDir is where a person's own submits keep something between runs.
+func submitterDir(name string) string {
 	dir, err := os.UserCacheDir()
 	if err != nil {
 		dir = os.TempDir()
 	}
-	return filepath.Join(dir, "takt", "snapshot-locks")
+	return filepath.Join(dir, "takt", name)
 }
 
 type uploadKey struct{}

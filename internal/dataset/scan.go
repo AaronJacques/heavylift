@@ -43,6 +43,15 @@ type entry struct {
 func (l *Listing) Files() int   { return len(l.entries) }
 func (l *Listing) Bytes() int64 { return l.bytes }
 
+// Paths are its files, slash-separated from the project's folder.
+func (l *Listing) Paths() []string {
+	out := make([]string, len(l.entries))
+	for i, e := range l.entries {
+		out[i] = l.folder + "/" + e.path
+	}
+	return out
+}
+
 // skipped are files desktops leave in every folder they show.
 func skipped(name string) bool {
 	return name == ".DS_Store" || strings.HasPrefix(name, "._") || strings.EqualFold(name, "Thumbs.db") || strings.EqualFold(name, "desktop.ini")

@@ -114,6 +114,15 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 	if cfg != nil && len(cfg.Exclude) > 0 && !sameDir(cfgRoot, repoRoot) {
 		return nil, fmt.Errorf("%s: exclude belongs in the takt.yml at the repository's top, %s, where it holds for every folder", filepath.Join(cfgRoot, "takt.yml"), repoRoot)
 	}
+	if spec != nil {
+		askForGPU(spec, j) // it decides which machine gets the job's data
+	}
+	// Before the snapshot: one of a project whose data folder git doesn't
+	// ignore would take in all of it.
+	data, err := prepareData(ctx, cl, cfg, cfgRoot, repoRoot, spec, j)
+	if err != nil {
+		return nil, err
+	}
 	ships, err := takeSnapshots(repoRoot, cfg, j)
 	if err != nil {
 		return nil, err
@@ -123,7 +132,9 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 		return nil, err
 	}
 	for _, line := range ships.notes() {
-		note(ctx, "%s", line)
+		if data == nil || !slices.Contains(data.warned, strings.TrimPrefix(line, "warning: ")) {
+			note(ctx, "%s", line)
+		}
 	}
 	if own.alone && !own.filtered {
 		note(ctx, "%s is a shallow clone, so the job gets its working tree without the git history (git fetch --unshallow there ships the history too)", filepath.Base(repoRoot))
@@ -149,20 +160,6 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 	}
 
 	if spec != nil {
-		// spec.GPU means Docker's NVIDIA runtime (--gpus all): cuda and
-		// nvenc, or a bare --gpu-mem that names no capability. The other
-		// capabilities get their devices on the worker. A devcontainer's
-		// hostRequirements.gpu means cuda, so the job asks for it.
-		asksGPU := false
-		for _, f := range j.Needs.Features {
-			asksGPU = asksGPU || model.IsGPUCapability(model.GPUCapability(f))
-		}
-		if hasAny(j.Needs.Features, "gpu", "cuda", "nvenc") || (j.Needs.GPUMemMB > 0 && !asksGPU) {
-			spec.GPU = true
-		}
-		if spec.GPU && !hasAny(j.Needs.Features, "gpu", "cuda", "nvenc") {
-			j.Needs.Features = append(j.Needs.Features, "cuda")
-		}
 		if cfg != nil && len(cfg.BuildSecrets) > 0 {
 			declared := cfg.SecretsFor(j.NamedJob)
 			spec.BuildSecrets = map[string]string{}
@@ -205,7 +202,30 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 		}
 		sort.Strings(j.WindowsEnv)
 	}
+	if data != nil {
+		if err := data.deliver(ctx, j); err != nil {
+			return nil, err
+		}
+	}
 	return sealSecrets(ctx, cfg, repoRoot, machines, j), nil
+}
+
+// askForGPU settles whether a container job uses a GPU.
+func askForGPU(spec *model.Container, j *model.Job) {
+	// spec.GPU means Docker's NVIDIA runtime (--gpus all): cuda and
+	// nvenc, or a bare --gpu-mem that names no capability. The other
+	// capabilities get their devices on the worker. A devcontainer's
+	// hostRequirements.gpu means cuda, so the job asks for it.
+	asksGPU := false
+	for _, f := range j.Needs.Features {
+		asksGPU = asksGPU || model.IsGPUCapability(model.GPUCapability(f))
+	}
+	if hasAny(j.Needs.Features, "gpu", "cuda", "nvenc") || (j.Needs.GPUMemMB > 0 && !asksGPU) {
+		spec.GPU = true
+	}
+	if spec.GPU && !hasAny(j.Needs.Features, "gpu", "cuda", "nvenc") {
+		j.Needs.Features = append(j.Needs.Features, "cuda")
+	}
 }
 
 // shipment is a snapshot that was taken and not sent yet.

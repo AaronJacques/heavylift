@@ -1011,7 +1011,7 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		fatal(err)
 	}
 	if !jobReq.Here {
-		if err := client.Ship(context.Background(), &jobReq); err != nil {
+		if err := ship(client, &jobReq); err != nil {
 			noCoordinator(err)
 			return
 		}
@@ -1254,6 +1254,43 @@ func cancelOnCtrlC(stateDir, id string) (stop func()) {
 		signal.Stop(ch)
 		close(done)
 	}
+}
+
+// ship is client.Ship with its data folders, until someone presses Ctrl+C.
+func ship(client *coord.Client, j *model.Job) error {
+	o := coord.DataOptions{Terminal: term.IsTerminal(int(os.Stderr.Fd()))}
+	if noOneWatches() {
+		o.HandBack = handBackAfter
+	}
+	return untilCtrlC(func(ctx context.Context) error {
+		return client.Ship(coord.WithDataOptions(ctx, o), j)
+	}, "Nothing was submitted.")
+}
+
+// untilCtrlC runs do, which may send data folders. Ctrl+C ends that and this
+// command, which exits 130 and says what there is now.
+func untilCtrlC(do func(context.Context) error, now string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := make(chan os.Signal, 2)
+	signal.Notify(ch, os.Interrupt)
+	defer signal.Stop(ch)
+	done := make(chan error, 1)
+	go func() { done <- do(ctx) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ch:
+	}
+	cancel()
+	select { // a moment to clear up, unless Ctrl+C comes again
+	case <-done:
+	case <-ch:
+	case <-time.After(3 * time.Second):
+	}
+	fmt.Fprintf(os.Stderr, "\ntakt: stopped (Ctrl+C). %s What arrived of a data folder stays there: run it again to go on.\n", now)
+	os.Exit(exitInterrupted)
+	return nil
 }
 
 // ranSeconds is how long j ran, 0 when it never started (it failed before

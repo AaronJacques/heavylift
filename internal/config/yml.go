@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +16,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"takt.now/takt/internal/dataset"
+	"takt.now/takt/internal/gitship"
 	"takt.now/takt/internal/model"
 )
 
@@ -35,6 +39,7 @@ type Job struct {
 	Secrets    map[string]SecretSource
 	Artifacts  []string
 	With       []string // other local repositories it builds against, absolute
+	Data       []string // data folders it gets, slash-separated from takt.yml's folder
 }
 
 var jobNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]*$`)
@@ -106,6 +111,10 @@ func LoadYAML(path string) (*Config, error) {
 			if cfg.With, err = p.dirs(v, "with"); err != nil {
 				return nil, err
 			}
+		case "data":
+			if cfg.Data, err = p.data(v, "data"); err != nil {
+				return nil, err
+			}
 		case "move":
 			if cfg.Move, err = p.list(v, "move"); err != nil {
 				return nil, err
@@ -127,6 +136,9 @@ func LoadYAML(path string) (*Config, error) {
 	}
 	if p.meantExclude != nil {
 		return nil, p.meantExclude
+	}
+	if err := p.checkData(cfg); err != nil {
+		return nil, err
 	}
 	if len(p.unknownKeys) > 0 {
 		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: ignoring %s (not a key Takt reads)", p.file, strings.Join(p.unknownKeys, ", ")))
@@ -165,7 +177,7 @@ func (p *ymlParser) top(data []byte) (*yaml.Node, error) {
 	}
 	root := doc.Content[0]
 	if root.Kind != yaml.MappingNode {
-		return nil, p.errf(root, "", "expected keys (image, prepare, secrets, windows, with, exclude, local, move, hook, jobs) at the top")
+		return nil, p.errf(root, "", "expected keys (image, prepare, secrets, windows, with, data, exclude, local, move, hook, jobs) at the top")
 	}
 	if n := mergedExclude(root, 0); n != nil {
 		return nil, p.errf(n, "exclude", "Takt doesn't read what << merges in, so the files it names would be sent; write exclude: itself at the top of takt.yml")
@@ -177,7 +189,8 @@ type ymlParser struct {
 	file         string
 	dir          string
 	unknownKeys  []string
-	meantExclude error // an unknown key that was meant to keep files here
+	meantExclude error                 // an unknown key that was meant to keep files here
+	dataAt       map[string]*yaml.Node // each data key, by its name
 }
 
 func (p *ymlParser) errf(n *yaml.Node, key, format string, args ...any) error {
@@ -254,6 +267,78 @@ func (p *ymlParser) dirs(n *yaml.Node, key string) ([]string, error) {
 		out = append(out, filepath.Clean(d))
 	}
 	return out, nil
+}
+
+// MaxDataFolders is how many data folders one job may have.
+const MaxDataFolders = 32
+
+// data takes folders like list, each below takt.yml's folder: a job finds
+// them at the same place in its checkout.
+func (p *ymlParser) data(n *yaml.Node, key string) ([]string, error) {
+	l, err := p.list(n, key)
+	if err != nil {
+		return nil, err
+	}
+	if len(l) == 0 {
+		return nil, p.errf(n, key, "names no folder")
+	}
+	var out []string
+	for _, d := range l {
+		clean := path.Clean(d)
+		switch {
+		case d == "":
+			return nil, p.errf(n, key, "has an empty entry")
+		case strings.Contains(d, `\`):
+			return nil, p.errf(n, key, "%s: write folders with /", d)
+		case strings.HasPrefix(d, "~"), path.IsAbs(d), filepath.IsAbs(d), clean == "..", strings.HasPrefix(clean, "../"):
+			return nil, p.errf(n, key, "%s: give a folder below takt.yml's, such as data/images", d)
+		case strings.ContainsAny(d, "*?["):
+			return nil, p.errf(n, key, "%s: name the folder itself, without * ? or [", d)
+		case clean == ".":
+			return nil, p.errf(n, key, "%s is the whole project: name the folder in it that git ignores", d)
+		case !dataset.ValidPath(clean) || !gitship.ValidPlace(clean):
+			return nil, p.errf(n, key, "%s can't be a data folder", d)
+		}
+		if !slices.Contains(out, clean) {
+			out = append(out, clean)
+		}
+	}
+	if p.dataAt == nil {
+		p.dataAt = map[string]*yaml.Node{}
+	}
+	p.dataAt[key] = n
+	return out, nil
+}
+
+// checkData refuses folders in one another, and more than a job may have,
+// among those each job gets.
+func (p *ymlParser) checkData(cfg *Config) error {
+	check := func(key string, dirs []string) error {
+		if len(dirs) > MaxDataFolders {
+			return p.errf(p.dataAt[key], key, "%d folders, and a job may have %d: declare one they are all in", len(dirs), MaxDataFolders)
+		}
+		for i, a := range dirs {
+			for _, b := range dirs[i+1:] {
+				// Some machines take Data and data for one folder.
+				x, y := strings.ToLower(a), strings.ToLower(b)
+				if x == y || strings.HasPrefix(x, y+"/") || strings.HasPrefix(y, x+"/") {
+					return p.errf(p.dataAt[key], key, "%s and %s lie in one another: name only the outer one", a, b)
+				}
+			}
+		}
+		return nil
+	}
+	if err := check("data", cfg.Data); err != nil {
+		return err
+	}
+	for _, name := range cfg.JobNames() {
+		if key := "jobs." + name + ".data"; p.dataAt[key] != nil {
+			if err := check(key, cfg.DataFor(name)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // image takes an image reference, a Dockerfile path, or .devcontainer
@@ -469,6 +554,8 @@ func (p *ymlParser) job(name string, n *yaml.Node) (Job, error) {
 			j.Artifacts, err = p.list(v, key)
 		case "with":
 			j.With, err = p.dirs(v, key)
+		case "data":
+			j.Data, err = p.data(v, key)
 		default:
 			p.unknown(k, key)
 		}

@@ -35,7 +35,7 @@ func ResolveSecrets(repoRoot string, srcs map[string]SecretSource) (map[string]s
 			}
 			data, err := os.ReadFile(filepath.Join(repoRoot, clean))
 			if err != nil && os.IsNotExist(err) {
-				if mainRoot := mainWorktreeRoot(repoRoot); mainRoot != "" && mainRoot != repoRoot {
+				if mainRoot := MainWorktreeRoot(repoRoot); mainRoot != "" && mainRoot != repoRoot {
 					data, err = os.ReadFile(filepath.Join(mainRoot, clean))
 				}
 			}
@@ -98,9 +98,9 @@ func expand(repoRoot, v string) (string, error) {
 	return strings.TrimRight(stdout.String(), "\n"), nil
 }
 
-// mainWorktreeRoot returns the main repository root when repoRoot is a linked git worktree,
-// so gitignored secret files (like config/master.key) in the main checkout are still found.
-func mainWorktreeRoot(repoRoot string) string {
+// MainWorktreeRoot returns the main repository root when repoRoot is a linked git worktree,
+// so what git ignores there (secret files like config/master.key, data folders) is still found.
+func MainWorktreeRoot(repoRoot string) string {
 	cmd := exec.Command("git", "-C", repoRoot, "rev-parse", "--git-common-dir")
 	cmd.Env = gitship.OwnEnv()
 	out, err := cmd.Output()

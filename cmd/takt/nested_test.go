@@ -59,6 +59,29 @@ func TestOnlyPlainRequestsRunInTheOuterJob(t *testing.T) {
 			t.Errorf("%s runs in the outer job", name)
 		}
 	}
+	// A job whose data folders the outer one hasn't got is one of its own.
+	dir := t.TempDir()
+	for name, body := range map[string]string{"takt.yml": "jobs: {train: {run: x, data: data/images}}\n", "data/images/a.jpg": "a"} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	train := model.Job{Command: "x", NamedJob: "train", WorkDir: dir}
+	if !runsInOuterJob(train, true) {
+		t.Error("a job whose data is there is one of its own")
+	}
+	if err := os.Remove(filepath.Join(dir, "data/images/a.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	if runsInOuterJob(train, true) {
+		t.Error("a job runs without its data")
+	}
+	if train.NamedJob = "lint"; !runsInOuterJob(train, true) {
+		t.Error("a job without data is one of its own")
+	}
 	if runsInOuterJob(plain, false) {
 		t.Error("--detach runs in the outer job")
 	}

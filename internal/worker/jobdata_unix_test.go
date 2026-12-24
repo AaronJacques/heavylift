@@ -66,7 +66,7 @@ func TestContainerMountsDataReadOnly(t *testing.T) {
 			if at := strings.Index(created, bindVolume(root, root, false)); at < 0 || at > strings.Index(created, req.dataTrees[0].Tree) {
 				t.Errorf("the checkout hides the data:\n%s", created)
 			}
-			if !strings.Contains(out.String(), "takt: data/images: mounted read-only (2 files, 0.0 MB, checked in ") {
+			if !strings.Contains(out.String(), "takt: data/images: mounted read-only (2 files, 6 B, checked in ") {
 				t.Errorf("the log says\n%s", &out)
 			}
 		})

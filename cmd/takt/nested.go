@@ -7,9 +7,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"time"
 
+	"takt.now/takt/internal/config"
 	"takt.now/takt/internal/model"
 )
 
@@ -29,11 +31,26 @@ func insideJob() string {
 // the outer job may lack, so it can run there: no feature (darwin,
 // windows, cuda, browser: the outer job may be a Linux container), no GPU
 // memory, no --with repositories or --artifact to ship and copy back, no
-// --here, no --machine, no --detach. Anything else submits a job of its
-// own, as outside a job.
+// --here, no --machine, no --detach, no data folder that isn't there.
+// Anything else submits a job of its own, as outside a job.
 func runsInOuterJob(j model.Job, block bool) bool {
 	return block && j.Isolation == "" && !j.Here && j.PinMachine == "" && len(j.Needs.Features) == 0 && j.Needs.GPUMemMB == 0 &&
-		len(j.WithDirs) == 0 && len(j.Artifacts) == 0
+		len(j.WithDirs) == 0 && len(j.Artifacts) == 0 && hasItsData(j)
+}
+
+// hasItsData says whether the data folders takt.yml gives j are in this
+// checkout. The outer job has only its own.
+func hasItsData(j model.Job) bool {
+	cfg, dir, err := config.FindAndLoad(j.WorkDir)
+	if err != nil {
+		return true
+	}
+	for _, folder := range cfg.DataFor(j.NamedJob) {
+		if files, _ := os.ReadDir(filepath.Join(dir, filepath.FromSlash(folder))); len(files) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // runInJob runs command in dir as part of job id, the job this takt runs
