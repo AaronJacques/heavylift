@@ -32,6 +32,9 @@ const (
 	logNextHeader   = "X-Takt-Log-Next"
 	logSizeHeader   = "X-Takt-Log-Size"
 	logStateHeader  = "X-Takt-Log-State"
+	// logOpenHeader is how many bytes at the end of the answer are the line
+	// the job is in the middle of, for who asked for it (open=1).
+	logOpenHeader = "X-Takt-Log-Open"
 )
 
 // LogPart is a part of a job's log as text to show (logtext.Clean). The next
@@ -47,18 +50,28 @@ type LogPart struct {
 	// left out.
 	Truncated bool   `json:"truncated"`
 	Text      string `json:"text"`
+	// Open is the line the job is in the middle of, as it stands now: a
+	// progress bar, a prompt. It is no part of Text or of what Next counts,
+	// so the next answer has it again, longer, redrawn or in its Text.
+	Open string `json:"open,omitempty"`
+}
+
+// shown is p of raw, asked for from offset, as text to show.
+func (p LogPart) shown(raw []byte, offset int64) LogPart {
+	p.Truncated, p.Text, p.Open = p.Offset > 0 && p.Offset != offset, logtext.Clean(raw), logtext.Clean([]byte(p.Open))
+	return p
 }
 
 // LogPart is the part of job id's log from offset, or its end when offset is
 // negative.
 func (c *Coordinator) LogPart(id string, offset int64) (LogPart, error) {
 	p, raw, err := c.logPart(id, offset, MaxLogPart)
-	p.Truncated, p.Text = p.Offset > 0 && p.Offset != offset, logtext.Clean(raw)
-	return p, err
+	return p.shown(raw, offset), err
 }
 
 // logPart reads up to limit bytes of job id's log from offset, or its end when
-// offset is negative or past the log, which is then another than it was.
+// offset is negative or past the log, which is then another than it was. Open
+// is as the job wrote it.
 func (c *Coordinator) logPart(id string, offset int64, limit int) (LogPart, []byte, error) {
 	// The state before the log, as followLog does: a job that ended has all
 	// its output in the file by then.
@@ -112,27 +125,44 @@ func (c *Coordinator) logPart(id string, offset int64, limit int) (LogPart, []by
 	if err != nil {
 		return p, nil, err
 	}
-	if !j.State.Terminal() || p.Offset+int64(len(raw)) < p.Size {
-		raw = wholeLines(raw, full)
-	}
 	p.Next = p.Offset + int64(len(raw))
+	if end := p.Next == p.Size; !end || !j.State.Terminal() {
+		whole, drawnOver := wholeLines(raw, full)
+		rest := raw[len(whole)+drawnOver:]
+		p.Next -= int64(len(rest))
+		if raw = whole; end {
+			p.Open = string(wholeRunes(rest))
+		}
+	}
 	return p, raw, nil
 }
 
 // wholeLines is raw up to its last line end: the line after it is still being
-// written, or comes with the next part. With full, a line that a part can't
-// hold is cut between two characters.
-func wholeLines(raw []byte, full bool) []byte {
+// written, or comes with the next part. With full, one line fills the part and
+// more. Of a progress bar, which draws over itself, only the last state is
+// left for the next part, and drawnOver is how many bytes nobody will see.
+// Any other such line is cut between two characters.
+func wholeLines(raw []byte, full bool) (whole []byte, drawnOver int) {
 	if i := bytes.LastIndexByte(raw, '\n'); i >= 0 {
-		return raw[:i+1]
+		return raw[:i+1], 0
 	}
 	if !full {
-		return nil
+		return nil, 0
 	}
+	// What \r took the cursor back over, unless nothing was drawn since.
+	drawn := bytes.TrimRight(raw, "\r ")
+	if i := bytes.LastIndexByte(drawn, '\r'); i >= 0 {
+		return nil, i + 1
+	}
+	return wholeRunes(raw), 0
+}
+
+// wholeRunes is raw without the start of a character at its end.
+func wholeRunes(raw []byte) []byte {
 	for i := len(raw) - 1; i >= max(0, len(raw)-utf8.UTFMax); i-- {
 		if utf8.RuneStart(raw[i]) {
 			if !utf8.FullRune(raw[i:]) {
-				raw = raw[:i]
+				return raw[:i]
 			}
 			break
 		}
@@ -141,7 +171,8 @@ func wholeLines(raw []byte, full bool) []byte {
 }
 
 // serveLogPart answers GET /jobs/{id}/logs with tail=N (its last N bytes), or
-// with limit=N (N bytes from offset), and says whether it was asked to.
+// with limit=N (N bytes from offset), and says whether it was asked to. With
+// open=1 the line the job is in the middle of follows, logOpenHeader long.
 func (c *Coordinator) serveLogPart(w http.ResponseWriter, r *http.Request) bool {
 	q := r.URL.Query()
 	if !q.Has("tail") && !q.Has("limit") {
@@ -169,6 +200,10 @@ func (c *Coordinator) serveLogPart(w http.ResponseWriter, r *http.Request) bool 
 	for name, n := range map[string]int64{logOffsetHeader: p.Offset, logNextHeader: p.Next, logSizeHeader: p.Size} {
 		w.Header().Set(name, strconv.FormatInt(n, 10))
 	}
+	if q.Get("open") == "1" {
+		w.Header().Set(logOpenHeader, strconv.Itoa(len(p.Open)))
+		raw = append(raw, p.Open...)
+	}
 	w.Header().Set(logStateHeader, string(p.State))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write(raw)
@@ -182,6 +217,7 @@ func (c *Client) LogPart(ctx context.Context, id string, offset int64) (LogPart,
 	if offset >= 0 {
 		q = url.Values{"offset": {strconv.FormatInt(offset, 10)}, "limit": {size}}
 	}
+	q.Set("open", "1")
 	req, err := c.newRequest(ctx, "GET", "/jobs/"+url.PathEscape(id)+"/logs?"+q.Encode(), nil)
 	if err != nil {
 		return LogPart{}, err
@@ -208,6 +244,9 @@ func (c *Client) LogPart(ctx context.Context, id string, offset int64) (LogPart,
 	if err != nil {
 		return LogPart{}, err
 	}
-	p.Truncated, p.Text = p.Offset > 0 && p.Offset != offset, logtext.Clean(raw)
-	return p, nil
+	// None from a coordinator that doesn't send it.
+	if open, err := strconv.Atoi(resp.Header.Get(logOpenHeader)); err == nil && open > 0 && open <= len(raw) {
+		p.Open, raw = string(raw[len(raw)-open:]), raw[:len(raw)-open]
+	}
+	return p.shown(raw, offset), nil
 }

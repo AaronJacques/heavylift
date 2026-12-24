@@ -2,6 +2,7 @@ package coord
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -81,6 +82,98 @@ func TestLogPartsMakeTheLog(t *testing.T) {
 	// The dashboard reads it without the client API.
 	if p, err := c.LogPart(j.ID, -1); err != nil || p.Text != "anew\n" || p.Next != 5 {
 		t.Fatalf("on the coordinator: %+v %v", p, err)
+	}
+}
+
+// The line a job is in the middle of shows as it stands, apart from the lines
+// that are whole: a progress bar moves, and nothing of it comes twice.
+func TestLogPartShowsTheOpenLine(t *testing.T) {
+	c, client, j, add := followTestJob(t, "epoch 1\n\x1b[32m10%\r45%")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var text strings.Builder
+	next := int64(-1)
+	for i, step := range []struct {
+		add, text, open string
+		over            bool
+	}{
+		{"", "epoch 1\n", "45%", false},
+		{"", "", "45%", false},
+		{"\r70%\r", "", "70%", false},     // not drawn again yet
+		{"\r90% \xc3", "", "90% ", false}, // half an ü
+		{"\xbc", "", "90% ü", false},
+		{"\r100%\nepoch 2\n", "100%\nepoch 2\n", "", false},
+		{"Continue? \u202e", "", "Continue? ", false},
+		{"", "Continue? ", "", true},
+	} {
+		add(step.add)
+		if step.over {
+			endJob(t, c, j, model.StateDone, 0)
+		}
+		here, err := c.LogPart(j.ID, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := client.LogPart(ctx, j.ID, next)
+		if err != nil || p != here {
+			t.Fatalf("step %d: the client got %+v (%v), the coordinator %+v", i, p, err, here)
+		}
+		if p.Text != step.text || p.Open != step.open {
+			t.Fatalf("step %d: %q and the open line %q, want %q and %q", i, p.Text, p.Open, step.text, step.open)
+		}
+		if next >= 0 && p.Offset != next {
+			t.Fatalf("step %d: from %d, asked from %d", i, p.Offset, next)
+		}
+		next = p.Next
+		text.WriteString(p.Text)
+	}
+	if want := "epoch 1\n100%\nepoch 2\nContinue? "; text.String() != want {
+		t.Fatalf("all of it: %q, want %q", text.String(), want)
+	}
+	// Who doesn't ask for the open line gets the whole ones only, as before.
+	w := httptest.NewRecorder()
+	j.State = model.StateRunning
+	if err := c.store.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	c.routes().ServeHTTP(w, httptest.NewRequest("GET", "/jobs/"+j.ID+"/logs?offset=0&limit=1000", nil))
+	if body := w.Body.String(); !strings.HasSuffix(body, "epoch 2\n") || w.Header().Get(logOpenHeader) != "" {
+		t.Fatalf("not asked for it: %q, %v", body, w.Header())
+	}
+}
+
+// A progress bar that drew more than a part holds leaves only its last state,
+// not one state stuck to the next.
+func TestLogPartOfALongProgressBar(t *testing.T) {
+	var bar strings.Builder
+	for i := range 15_000 { // 11 bytes each
+		fmt.Fprintf(&bar, "\r%05d/x ü", i)
+	}
+	c, _, j, add := followTestJob(t, "start\n"+bar.String())
+	read := func(next int64) (text, open string, parts int) {
+		t.Helper()
+		for {
+			p, err := c.LogPart(j.ID, next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts++
+			text, open = text+p.Text, p.Open
+			if p.Next == next || p.Next == p.Size || parts > 9 {
+				return text, open, parts
+			}
+			next = p.Next
+		}
+	}
+	if text, open, parts := read(0); text != "start\n" || open != "14999/x ü" || parts > 5 {
+		t.Fatalf("from the start: %q, open %q, %d parts", text, open, parts)
+	}
+	if text, open, _ := read(-1); text != "" || open != "14999/x ü" {
+		t.Fatalf("its end: %q, open %q", text, open)
+	}
+	add("\rdone\nnext\n")
+	if text, open, _ := read(0); text != "start\ndone\nnext\n" || open != "" {
+		t.Fatalf("over: %q, open %q", text, open)
 	}
 }
 

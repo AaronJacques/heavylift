@@ -187,7 +187,7 @@ Plain takt logs prints the log so far. --follow prints it as the job writes it a
 
 --until waits for a line partway through a running job, such as a dev server's ready line. It prints the first line that matches and exits 0, while the job runs on. If the job ends first, it says how the job ended, prints the end of its log, and exits 1. Use it instead of a loop of takt logs and sleep.
 
---json is for programs that show a log as it grows. It prints one object: id, state, offset and next (the bytes this part covers), size (the log's length), truncated (whether earlier lines are left out) and text. The part ends with a whole line. Ask again with --offset next for what came since. An answer with another offset than that is a new log: start over with it.
+--json is for programs that show a log as it grows. It prints one object: id, state, offset and next (the bytes this part covers), size (the log's length), truncated (whether earlier lines are left out) and text. The part ends with a whole line. The line the job is in the middle of, such as a progress bar, comes as open, as it stands now: it isn't counted in next, and the next answer has it again. Ask again with --offset next for what came since. An answer with another offset than that is a new log: start over with it.
 
 ```text
 Examples:
