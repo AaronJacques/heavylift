@@ -26,6 +26,7 @@ Jobs:
   logs          Print or follow a job's log
   move          Move a queued job up or down
   cancel        Cancel a job
+  data          Send data folders ahead of a job, or list them
   artifacts     Copy a finished job's files back
   status        Your jobs, the machines and the queue
   capabilities  What jobs can ask for, and where it runs
@@ -248,6 +249,72 @@ A queued job leaves the queue. A running one gets TERM, then KILL 10 seconds lat
 ```text
 Usage:
   takt cancel ID
+
+Global options:
+  -h, --help          Print this help
+  -v, --verbose       Say more, the coordinator's own error details included
+```
+
+### takt data
+
+Send the data folders takt.yml declares, or list what machines have.
+
+A data folder is one git ignores, such as a training set, that data in takt.yml names. takt run sends what a machine lacks of it by itself. takt data push does so without a job, which suits the first time a big folder goes.
+
+```text
+Usage:
+  takt data push [--verify] [--machine MACHINE] [JOB]
+  takt data status [--json]
+
+Commands:
+  takt data push    Send the data folders of a job, or of all jobs
+  takt data status  List the data folders each machine has
+
+Global options:
+  -h, --help          Print this help
+  -v, --verbose       Say more, the coordinator's own error details included
+```
+
+### takt data push
+
+Send the data folders of a takt.yml job to the machine that would run it.
+
+Without JOB it does so for every job in takt.yml that has data folders. It sends only files the machine doesn't have, says how many it checked, sent and found there, and submits nothing. Stopped with Ctrl+C, or by a lost connection, it goes on where it was the next time.
+
+--verify reads every file, here and on the machine, instead of trusting sizes and times. What is damaged there is sent again.
+
+```text
+Examples:
+  takt data push
+  takt data push train
+  takt data push --verify train
+
+Usage:
+  takt data push [--verify] [--machine MACHINE] [JOB]
+
+How:
+  --verify            Read every file, here and on the machine, and send
+                      again what is damaged
+  --machine MACHINE   Send them to this machine, not the one a job would go
+                      to now
+
+Global options:
+  -h, --help          Print this help
+  -v, --verbose       Say more, the coordinator's own error details included
+```
+
+### takt data status
+
+List the data folders each machine has, with their size and last use.
+
+Each state of a folder that was sent is listed by itself. Takt removes one that no job used for 30 days, and sooner when the disk runs short or they take more than 100 GB or a fifth of it. The one a machine keeps of its own folder takes no room of its own, and goes after 7 days.
+
+```text
+Usage:
+  takt data status [--json]
+
+Output:
+  --json              Print JSON instead, which is stable to parse
 
 Global options:
   -h, --help          Print this help

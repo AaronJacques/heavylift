@@ -39,6 +39,28 @@ func (cl *Client) Ship(ctx context.Context, j *model.Job) error {
 	return err
 }
 
+// PushData brings the data folders of j to the machine that would run it now,
+// as Ship does, and nothing else of its project.
+func (cl *Client) PushData(ctx context.Context, j *model.Job) error {
+	machines, err := cl.Machines(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot check coordinator capabilities: %w", err)
+	}
+	if machines, _, err = submissionMachines(machines, cl.worker, j); err != nil {
+		return err
+	}
+	p, err := findProject(ctx, machines, j)
+	if err != nil {
+		return err
+	}
+	data, err := prepareData(ctx, cl, p, j)
+	if data == nil || err != nil {
+		return err
+	}
+	j.Container = p.spec
+	return data.deliver(ctx, j)
+}
+
 // ShipProject ships a clean checkout for the selected OS or project image.
 // Local execution requires an explicit request. A shipment failure must
 // never change the selected environment.
@@ -50,76 +72,14 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 		return nil, fmt.Errorf("shipping a job requires a working directory")
 	}
 	ctx = ForJob(ctx, j) // its snapshots show in the queue as this job, uploading
-	if err := j.ResolveExecution(); err != nil {
+	p, err := findProject(ctx, machines, j)
+	if err != nil {
 		return nil, err
 	}
-	windows := j.Needs.Windows()
-	repoRoot, rerr := gitship.RepoRoot(j.WorkDir)
-	cfg, cfgRoot, cfgErr := config.FindAndLoad(j.WorkDir)
-	if cfgErr != nil {
-		// Ignoring an invalid Windows setup can turn a VM job into a native job.
-		return nil, cfgErr
-	}
-	if cfg != nil {
-		if windows && cfg.Windows.Declared() && j.Needs.Sandbox() {
-			return nil, fmt.Errorf("takt.yml windows setup requires a Windows VM. Use isolated execution or explicitly request native execution to skip setup")
-		}
-		for _, w := range cfg.Warnings {
-			note(ctx, "%s", w)
-		}
-	}
-	if (rerr != nil || repoRoot == "") && cfgRoot != "" {
-		repoRoot = cfgRoot
-	}
-	if repoRoot == "" {
-		if notAProject(j.WorkDir) {
-			return nil, fmt.Errorf("run Takt inside a Git project. Use --here only for an intentional local command")
-		}
-		if missing, install := gitship.GitMissing(); missing {
-			return nil, fmt.Errorf("this job needs a Git snapshot and git isn't installed on this machine: %s", install)
-		}
-		return nil, fmt.Errorf("%s is not in a git repository. Run inside a project or use git init there. Local commands require --here", j.WorkDir)
-	}
-	if err := resolvePlatform(j, machines, cfg != nil && cfg.Windows.Declared()); err != nil {
-		return nil, err
-	}
-
-	var spec *model.Container
-	if !j.Needs.Mac() && !windows && !j.Needs.LinuxHost() {
-		image, dockerfile := "", ""
-		if cfg != nil {
-			image, dockerfile = cfg.Image, cfg.Dockerfile
-		}
-		if spec, err = container.Detect(repoRoot, image, dockerfile); err != nil {
-			return nil, err
-		}
-		if container.IsMachineDefault(spec) {
-			note(ctx, "%s has no image, so this job runs in the machine default devcontainer %s, not an offline MXC sandbox. %s", filepath.Base(repoRoot), spec.Source, container.AddImage)
-		}
-		if spec == nil {
-			if j.Isolation == "isolated" {
-				return nil, fmt.Errorf("isolated job needs a project image. %s", container.AddImage)
-			}
-			j.Isolation = "sandbox"
-			if err := j.ResolveExecution(); err != nil {
-				return nil, err
-			}
-			note(ctx, "%s has no image, so this job requires an offline Linux MXC sandbox. %s", filepath.Base(repoRoot), container.AddImage)
-			if !slices.ContainsFunc(machines, func(m model.Machine) bool { return m.HasFeature("linux-sandbox") && m.HasFeature("mxc") }) {
-				return nil, fmt.Errorf("no Linux MXC sandbox advertised. Check the coordinator and takt capabilities, or add a project image")
-			}
-		}
-	}
-
-	if cfg != nil && len(cfg.Exclude) > 0 && !sameDir(cfgRoot, repoRoot) {
-		return nil, fmt.Errorf("%s: exclude belongs in the takt.yml at the repository's top, %s, where it holds for every folder", filepath.Join(cfgRoot, "takt.yml"), repoRoot)
-	}
-	if spec != nil {
-		askForGPU(spec, j) // it decides which machine gets the job's data
-	}
+	repoRoot, cfg, spec, windows := p.repoRoot, p.cfg, p.spec, p.windows
 	// Before the snapshot: one of a project whose data folder git doesn't
 	// ignore would take in all of it.
-	data, err := prepareData(ctx, cl, cfg, cfgRoot, repoRoot, spec, j)
+	data, err := prepareData(ctx, cl, p, j)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +168,88 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 		}
 	}
 	return sealSecrets(ctx, cfg, repoRoot, machines, j), nil
+}
+
+// project is where a job comes from, and the container it runs in.
+type project struct {
+	repoRoot, cfgRoot string // cfgRoot is takt.yml's folder
+	cfg               *config.Config
+	spec              *model.Container
+	windows           bool // the job asked for Windows
+}
+
+// findProject finds the project of j and what it runs in, and settles what j
+// needs for that.
+func findProject(ctx context.Context, machines []model.Machine, j *model.Job) (*project, error) {
+	if err := j.ResolveExecution(); err != nil {
+		return nil, err
+	}
+	windows := j.Needs.Windows()
+	repoRoot, rerr := gitship.RepoRoot(j.WorkDir)
+	cfg, cfgRoot, cfgErr := config.FindAndLoad(j.WorkDir)
+	if cfgErr != nil {
+		// Ignoring an invalid Windows setup can turn a VM job into a native job.
+		return nil, cfgErr
+	}
+	if cfg != nil {
+		if windows && cfg.Windows.Declared() && j.Needs.Sandbox() {
+			return nil, fmt.Errorf("takt.yml windows setup requires a Windows VM. Use isolated execution or explicitly request native execution to skip setup")
+		}
+		for _, w := range cfg.Warnings {
+			note(ctx, "%s", w)
+		}
+	}
+	if (rerr != nil || repoRoot == "") && cfgRoot != "" {
+		repoRoot = cfgRoot
+	}
+	if repoRoot == "" {
+		if notAProject(j.WorkDir) {
+			return nil, fmt.Errorf("run Takt inside a Git project. Use --here only for an intentional local command")
+		}
+		if missing, install := gitship.GitMissing(); missing {
+			return nil, fmt.Errorf("this job needs a Git snapshot and git isn't installed on this machine: %s", install)
+		}
+		return nil, fmt.Errorf("%s is not in a git repository. Run inside a project or use git init there. Local commands require --here", j.WorkDir)
+	}
+	if err := resolvePlatform(j, machines, cfg != nil && cfg.Windows.Declared()); err != nil {
+		return nil, err
+	}
+
+	var spec *model.Container
+	if !j.Needs.Mac() && !windows && !j.Needs.LinuxHost() {
+		image, dockerfile := "", ""
+		if cfg != nil {
+			image, dockerfile = cfg.Image, cfg.Dockerfile
+		}
+		var err error
+		if spec, err = container.Detect(repoRoot, image, dockerfile); err != nil {
+			return nil, err
+		}
+		if container.IsMachineDefault(spec) {
+			note(ctx, "%s has no image, so this job runs in the machine default devcontainer %s, not an offline MXC sandbox. %s", filepath.Base(repoRoot), spec.Source, container.AddImage)
+		}
+		if spec == nil {
+			if j.Isolation == "isolated" {
+				return nil, fmt.Errorf("isolated job needs a project image. %s", container.AddImage)
+			}
+			j.Isolation = "sandbox"
+			if err := j.ResolveExecution(); err != nil {
+				return nil, err
+			}
+			note(ctx, "%s has no image, so this job requires an offline Linux MXC sandbox. %s", filepath.Base(repoRoot), container.AddImage)
+			if !slices.ContainsFunc(machines, func(m model.Machine) bool { return m.HasFeature("linux-sandbox") && m.HasFeature("mxc") }) {
+				return nil, fmt.Errorf("no Linux MXC sandbox advertised. Check the coordinator and takt capabilities, or add a project image")
+			}
+		}
+	}
+
+	if cfg != nil && len(cfg.Exclude) > 0 && !sameDir(cfgRoot, repoRoot) {
+		return nil, fmt.Errorf("%s: exclude belongs in the takt.yml at the repository's top, %s, where it holds for every folder", filepath.Join(cfgRoot, "takt.yml"), repoRoot)
+	}
+	if spec != nil {
+		askForGPU(spec, j) // it decides which machine gets the job's data
+	}
+	return &project{repoRoot: repoRoot, cfgRoot: cfgRoot, cfg: cfg, spec: spec, windows: windows}, nil
 }
 
 // askForGPU settles whether a container job uses a GPU.

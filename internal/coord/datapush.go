@@ -44,6 +44,11 @@ type DataOptions struct {
 	// HandBack is how long to wait for a machine that only a person can
 	// bring back, 0 for as long as it takes.
 	HandBack time.Duration
+	// Alone: no job is submitted, only its data goes.
+	Alone bool
+	// Verify reads every file, here whatever the index says, and at the
+	// other end. What is damaged there is sent again.
+	Verify bool
 	// Terminal: a person watches stderr, so progress stays on one line.
 	Terminal bool
 }
@@ -57,10 +62,17 @@ func WithDataOptions(ctx context.Context, o DataOptions) context.Context {
 
 // DataWaitError: no machine can take the job's data folders now, and only a
 // person can change that. Nothing was submitted.
-type DataWaitError struct{ Why string }
+type DataWaitError struct {
+	Why   string
+	alone bool
+}
 
 func (e *DataWaitError) Error() string {
-	return "nothing was submitted, and only a person can change why: " + e.Why
+	nothing := "nothing was submitted"
+	if e.alone {
+		nothing = "nothing was sent"
+	}
+	return nothing + ", and only a person can change why: " + e.Why
 }
 
 // Tests change these.
@@ -126,17 +138,17 @@ type dataFolder struct {
 	took    time.Duration
 }
 
-// prepareData checks and hashes the data folders cfg gives j, which is to
-// run in spec, and sends nothing: nil when there are none.
-func prepareData(ctx context.Context, cl *Client, cfg *config.Config, cfgRoot, repoRoot string, spec *model.Container, j *model.Job) (*jobData, error) {
-	declared := cfg.DataFor(j.NamedJob)
+// prepareData checks and hashes the data folders p gives j, and sends
+// nothing: nil when there are none.
+func prepareData(ctx context.Context, cl *Client, p *project, j *model.Job) (*jobData, error) {
+	declared := p.cfg.DataFor(j.NamedJob)
 	if len(declared) == 0 {
 		return nil, nil
 	}
-	d := &jobData{cl: cl, repoRoot: repoRoot}
+	d := &jobData{cl: cl, repoRoot: p.repoRoot}
 	d.opts, _ = ctx.Value(dataOptionsKey{}).(DataOptions)
 	d.talk.live = d.opts.Terminal
-	in := placeIn(repoRoot, cfgRoot)
+	in := placeIn(p.repoRoot, p.cfgRoot)
 	for _, dir := range declared {
 		dir = path.Join(in, dir)
 		d.folders = append(d.folders, &dataFolder{path: dir, session: DataSession{Token: rand.Text(), Folder: dir}})
@@ -147,7 +159,7 @@ func prepareData(ctx context.Context, cl *Client, cfg *config.Config, cfgRoot, r
 	// Before gigabytes are read: whether the job can run at all, and a
 	// machine that has to wake for it.
 	probe := *j
-	probe.Container = spec
+	probe.Container = p.spec
 	d.describe(&probe)
 	plan, err := cl.PlanData(ctx, probe)
 	if err != nil {
@@ -271,7 +283,7 @@ func (d *jobData) readFolder(ctx context.Context, f *dataFolder) (err error) {
 	stop := d.talk.tell(func() string {
 		return fmt.Sprintf("%s: checking %s, %d%%", f.path, model.DataSize(total), percent(done.Load(), total))
 	})
-	f.read, err = f.list.Hash(ctx, dataset.Options{IndexDir: submitterDir("data-index"),
+	f.read, err = f.list.Hash(ctx, dataset.Options{IndexDir: submitterDir("data-index"), ReadAll: d.opts.Verify,
 		Progress: func(_ int, bytes int64) { done.Store(bytes) }})
 	stop()
 	if err != nil {
@@ -396,6 +408,11 @@ func (d *jobData) deliverOnce(ctx context.Context, j *model.Job) error {
 		if err := d.send(ctx, at, f, extra, plan.Held, *j); err != nil {
 			return err
 		}
+		if d.opts.Verify {
+			if err := d.verify(ctx, at, f, extra, *j); err != nil {
+				return err
+			}
+		}
 	}
 	if !own && plan.SelfSide == model.DataOnHost {
 		if err := d.standIn(ctx, plan); err != nil {
@@ -484,7 +501,7 @@ func (d *jobData) place(ctx context.Context, j model.Job) (DataPlan, error) {
 		} else if stuck.IsZero() {
 			stuck = now
 		} else if d.opts.HandBack > 0 && now.Sub(stuck) >= d.opts.HandBack {
-			return plan, &DataWaitError{Why: said}
+			return plan, &DataWaitError{Why: said, alone: d.opts.Alone}
 		}
 		if err := pause(ctx, dataAskEvery); err != nil {
 			return plan, err
@@ -612,6 +629,37 @@ func (d *jobData) send(ctx context.Context, at DataTarget, f *dataFolder, extra 
 	stop() // before the line that stays
 	d.report(ctx, at, f, time.Since(start))
 	return nil
+}
+
+// verify has the machine read all it has of a folder, and sends it anew what
+// is damaged.
+func (d *jobData) verify(ctx context.Context, at DataTarget, f *dataFolder, extra int64, j model.Job) error {
+	t := d.newTrouble(at.Machine, nil)
+	woken := false
+	for {
+		stop := d.talk.tell(func() string { return fmt.Sprintf("%s: %s reads what it has", f.path, at.Machine) })
+		found, err := d.cl.DataVerify(ctx, at, f.read.Manifest)
+		stop()
+		var away *RefusedError
+		if errors.As(err, &away) && away.Status == http.StatusServiceUnavailable && !woken {
+			woken = true
+			if _, err := d.cl.Wake(ctx, at.Machine); err != nil && ctx.Err() == nil {
+				return fmt.Errorf("%s is away, so nobody can read what it has of %s: %w", at.Machine, f.path, plainRefusal(err))
+			}
+			continue
+		}
+		if err != nil {
+			if err := t.over(ctx, err, false); err != nil {
+				return err
+			}
+			continue
+		}
+		note(ctx, "%s: %s read all %d files (%s), %d damaged", f.path, at.Machine, found.Files, model.DataSize(found.Bytes), found.Damaged)
+		if found.Damaged > 0 {
+			return d.send(ctx, at, f, extra, false, j)
+		}
+		return nil
+	}
 }
 
 func (d *jobData) report(ctx context.Context, at DataTarget, f *dataFolder, took time.Duration) {
@@ -957,7 +1005,11 @@ func (t *trouble) over(ctx context.Context, err error, pack bool) error {
 	why := failureWords(err)
 	if now.Sub(t.since) >= dataGiveUp {
 		// Not as an UnreachableError: the job mustn't run here for it.
-		return fmt.Errorf("nothing was submitted: %s didn't answer for %s (%s). What arrived stays there: run it again to go on", t.who, words(dataGiveUp), why)
+		nothing := "nothing was submitted: "
+		if t.d.opts.Alone {
+			nothing = ""
+		}
+		return fmt.Errorf(nothing+"%s didn't answer for %s (%s). What arrived stays there: run it again to go on", t.who, words(dataGiveUp), why)
 	}
 	if t.pause > dataPauseMin && !t.said {
 		t.said = true // not for a blip

@@ -168,6 +168,8 @@ func main() {
 		runMove(stateDir, args)
 	case "cancel":
 		runCancel(stateDir, args)
+	case "data":
+		runData(stateDir, args)
 	case "skill":
 		runSkill(args)
 	case "drain":
@@ -1258,13 +1260,18 @@ func cancelOnCtrlC(stateDir, id string) (stop func()) {
 
 // ship is client.Ship with its data folders, until someone presses Ctrl+C.
 func ship(client *coord.Client, j *model.Job) error {
+	return untilCtrlC(func(ctx context.Context) error {
+		return client.Ship(coord.WithDataOptions(ctx, dataOptions()), j)
+	}, "Nothing was submitted.")
+}
+
+// dataOptions are how this command sends data folders.
+func dataOptions() coord.DataOptions {
 	o := coord.DataOptions{Terminal: term.IsTerminal(int(os.Stderr.Fd()))}
 	if noOneWatches() {
 		o.HandBack = handBackAfter
 	}
-	return untilCtrlC(func(ctx context.Context) error {
-		return client.Ship(coord.WithDataOptions(ctx, o), j)
-	}, "Nothing was submitted.")
+	return o
 }
 
 // untilCtrlC runs do, which may send data folders. Ctrl+C ends that and this

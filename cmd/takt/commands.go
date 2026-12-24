@@ -329,6 +329,33 @@ var commands = []*command{
 		usage:   []string{"takt cancel ID"},
 	},
 	{
+		name: "data", group: "Jobs",
+		summary: "Send data folders ahead of a job, or list them",
+		about:   "Send the data folders takt.yml declares, or list what machines have.",
+		details: "A data folder is one git ignores, such as a training set, that data in takt.yml names. takt run sends what a machine lacks of it by itself. takt data push does so without a job, which suits the first time a big folder goes.",
+		usage:   []string{"takt data push [--verify] [--machine MACHINE] [JOB]", "takt data status [--json]"},
+	},
+	{
+		name:    "data push",
+		summary: "Send the data folders of a job, or of all jobs",
+		about:   "Send the data folders of a takt.yml job to the machine that would run it.",
+		details: "Without JOB it does so for every job in takt.yml that has data folders. It sends only files the machine doesn't have, says how many it checked, sent and found there, and submits nothing. Stopped with Ctrl+C, or by a lost connection, it goes on where it was the next time." +
+			"\n\n--verify reads every file, here and on the machine, instead of trusting sizes and times. What is damaged there is sent again.",
+		examples: []string{"takt data push", "takt data push train", "takt data push --verify train"},
+		usage:    []string{"takt data push [--verify] [--machine MACHINE] [JOB]"},
+		flags:    func(fs *flag.FlagSet) { defineDataPushFlags(fs) },
+		options:  []optionGroup{{"How", []string{"verify", "machine MACHINE"}}},
+	},
+	{
+		name:    "data status",
+		summary: "List the data folders each machine has",
+		about:   "List the data folders each machine has, with their size and last use.",
+		details: "Each state of a folder that was sent is listed by itself. Takt removes one that no job used for 30 days, and sooner when the disk runs short or they take more than 100 GB or a fifth of it. The one a machine keeps of its own folder takes no room of its own, and goes after 7 days.",
+		usage:   []string{"takt data status [--json]"},
+		flags:   func(fs *flag.FlagSet) { defineJSONFlag(fs) },
+		options: []optionGroup{{"Output", []string{"json"}}},
+	},
+	{
 		name: "artifacts", group: "Jobs",
 		summary: "Copy a finished job's files back",
 		about:   "Copy a finished job's --artifact files into its checkout.",

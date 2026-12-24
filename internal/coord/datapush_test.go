@@ -716,3 +716,63 @@ func TestAWorkerWithAnotherStoreIsSentItsData(t *testing.T) {
 		t.Errorf("left where no worker looks: %q", left)
 	}
 }
+
+// A full check reads both ends: a file changed there with its size and time
+// kept is found and sent again, one changed here in the same way too.
+func TestDataPushVerify(t *testing.T) {
+	f := newDataFleet(t)
+	dir := dataProject(t, 5)
+	push := func(verify bool) (model.Job, []string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		ctx, notes := WithNotes(WithDataOptions(ctx, DataOptions{Alone: true, Verify: verify}))
+		j := model.Job{Command: "true", WorkDir: dir}
+		if err := f.cl.PushData(ctx, &j); err != nil {
+			t.Fatal(err)
+		}
+		return j, notes.Lines()
+	}
+	if j, _ := push(false); j.Data[0].SentFiles != 5 {
+		t.Fatalf("%+v", j.Data)
+	}
+	if jobs, _ := f.c.store.ListJobsByStates(model.StateQueued, model.StateRunning, model.StateDone); len(jobs) > 0 {
+		t.Errorf("a job was submitted: %+v", jobs)
+	}
+	if repos, _ := os.ReadDir(filepath.Join(f.c.stateDir, "repos")); len(repos) > 0 {
+		t.Error("a snapshot was sent")
+	}
+	_, notes := push(true)
+	if !says(notes, "data/images: 5 files (55 B) checked, 5 hashed") || !says(notes, "data/images: win-pc read all 5 files (55 B), 0 damaged") {
+		t.Errorf("a whole one: %q", notes)
+	}
+	sha := shaOf(picture(2))
+	blob := filepath.Join(os.Getenv("TAKT_CACHE_DIR"), "data", "blobs", sha[:2], sha)
+	info, err := os.Stat(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(blob, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blob, []byte("PICTURE 002"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(blob, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	f.arrived()
+	if j, _ := push(false); j.Data[0].SentFiles != 0 {
+		t.Errorf("a quick look found it: %+v", j.Data)
+	}
+	j, notes := push(true)
+	if came := f.arrived(); j.Data[0].SentFiles != 1 || came[sha] != 1 || len(came) != 1 || !says(notes, "win-pc read all 5 files (55 B), 1 damaged") {
+		t.Errorf("%+v %v %q", j.Data, came, notes)
+	}
+	if b, _ := os.ReadFile(blob); string(b) != picture(2) {
+		t.Errorf("it holds %q", b)
+	}
+	if _, notes := push(true); !says(notes, "0 damaged") {
+		t.Errorf("afterwards: %q", notes)
+	}
+}
