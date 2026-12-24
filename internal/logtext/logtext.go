@@ -26,11 +26,12 @@ func Clean(raw []byte) string {
 
 func cleanLine(s string) string {
 	var line, before []rune // before is what \r last took the cursor back over
-	for len(s) > 0 {
-		r, n := utf8.DecodeRuneInString(s)
+	ends := codeEnds{s: s, st: -1, bell: -1}
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
 		switch {
 		case r == '\x1b':
-			n = escape(s)
+			n = ends.escape(i)
 		case r == '\r':
 			if !blank(line) {
 				before = line
@@ -48,7 +49,7 @@ func cleanLine(s string) string {
 		default:
 			line = append(line, r)
 		}
-		s = s[n:]
+		i += n
 	}
 	if blank(line) && len(before) > 0 {
 		line = before
@@ -68,10 +69,32 @@ func blank(line []rune) bool {
 	return true
 }
 
-// escape is how long the terminal code is that s starts with. One that
+// codeEnds finds where the terminal codes in line s end. It remembers the next
+// end of a text from where it last looked, len(s) for none, so that a line
+// full of codes that never end is looked through once and not for each.
+type codeEnds struct {
+	s        string
+	st, bell int
+}
+
+// next is where end comes first in s from i on, given that at was the first
+// from an earlier place on.
+func (e *codeEnds) next(at *int, i int, end string) int {
+	if *at < i {
+		if *at = len(e.s); i < len(e.s) {
+			if n := strings.Index(e.s[i:], end); n >= 0 {
+				*at = i + n
+			}
+		}
+	}
+	return *at
+}
+
+// escape is how long the terminal code is that starts at from. One that
 // doesn't end within the line loses only its start: the rest is shown, not
 // hidden with it.
-func escape(s string) int {
+func (e *codeEnds) escape(from int) int {
+	s := e.s[from:]
 	in := func(i int, lo, hi byte) bool { return i < len(s) && s[i] >= lo && s[i] <= hi }
 	i := 1
 	switch {
@@ -81,16 +104,16 @@ func escape(s string) int {
 	case in(1, ']', ']'), in(1, 'P', 'P'), in(1, 'X', 'X'), in(1, '^', '_'):
 		// OSC (a window title, a link) and DCS and its like: a text up to
 		// ESC \, or for OSC a bell.
-		end := strings.Index(s[2:], "\x1b\\")
+		end, size := e.next(&e.st, from+2, "\x1b\\"), 2
 		if s[1] == ']' {
-			if bell := strings.IndexByte(s[2:], '\a'); bell >= 0 && (end < 0 || bell < end) {
-				return 2 + bell + 1
+			if bell := e.next(&e.bell, from+2, "\a"); bell < end {
+				end, size = bell, 1
 			}
 		}
-		if end >= 0 {
-			return 2 + end + 2
+		if end == len(e.s) {
+			return 2
 		}
-		return 2
+		return end + size - from
 	default:
 		for ; in(i, 0x20, 0x2f); i++ {
 		}

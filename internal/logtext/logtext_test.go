@@ -3,6 +3,7 @@ package logtext
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -17,6 +18,8 @@ func TestClean(t *testing.T) {
 		"a link":                    {"see \x1b]8;;https://example.com/x\x1b\\the docs\x1b]8;;\x1b\\.", "see the docs."},
 		"DCS and a charset":         {"\x1bPq#0~\x1b\\a\x1b(Bb\x1b7c\x1b=d", "abcd"},
 		"a title that never ends":   {"\x1b]0;rm -rf\nnext", "0;rm -rf\nnext"},
+		"titles, one never ends":    {"\x1b]0;a\ab\x1b]0;c\x1b\\d\x1bPe\x1b\\f\x1b]g\x1bPh", "bdfgh"},
+		"a bell ends no DCS":        {"\x1bPa\ab\x1b]c\ad", "abd"},
 		"a color cut short":         {"red \x1b[31", "red "},
 		"an escape at the end":      {"end\x1b", "end"},
 		"progress":                  {"10%\r50%\r100%\ndone", "100%\ndone"},
@@ -37,6 +40,28 @@ func TestClean(t *testing.T) {
 	} {
 		if got := Clean([]byte(tc.in)); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// A line full of codes that never end, or that end only far on, takes as long
+// as any other: a megabyte of them is a matter of milliseconds, and was one of
+// minutes when each looked through the rest of the line.
+func TestCleanTakesNoLongerForCodesThatNeverEnd(t *testing.T) {
+	const size = 1 << 20
+	for name, line := range map[string]string{
+		"titles":                 strings.Repeat("\x1b]", size/2),
+		"DCS":                    strings.Repeat("\x1bP", size/2),
+		"DCS, a bell at the end": strings.Repeat("\x1bP", size/2) + "\a",
+		"titles ended by a bell": strings.Repeat("\x1b]\a", size/3),
+		"titles ended by ESC":    strings.Repeat("\x1b]\x1b\\", size/4),
+	} {
+		done := make(chan struct{})
+		go func() { Clean([]byte(line)); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: a line of 1 MB takes more than 5s", name)
 		}
 	}
 }
