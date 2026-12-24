@@ -151,6 +151,9 @@ func dockerWords(j model.Job, n model.Needs, takes []model.MachineStatus, all []
 	switch at := sched.SinceClock(until, now); {
 	case up || !gone:
 	case sched.WakesForWork(m):
+		if later := restsUntil(j.UnwaitedSince, until); !later.IsZero() {
+			at = sched.SinceClock(later, now)
+		}
 		w.why += ". Takt wakes " + label + " at " + at + " to look again"
 	case standIn != "":
 		w.why += ". " + standIn + ", the fallback machine, takes it at " + at + " unless " + label + " is back"

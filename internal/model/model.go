@@ -1191,6 +1191,10 @@ type Job struct {
 	// machine restarted under it and lost its run.
 	RunnerLost int `json:"runner_lost,omitempty"`
 
+	// UnwaitedSince is since when nobody has waited for a queued job that
+	// machines needn't stay awake for all the while. Live in Status only.
+	UnwaitedSince time.Time `json:"-"`
+
 	// LimitThere says that only its machine ends it at its time limit: a
 	// --here job that was out of sight, whose machine may have slept with it.
 	LimitThere bool `json:"limit_there,omitempty"`

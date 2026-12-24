@@ -992,14 +992,9 @@ const localWaiterGrace = 2 * time.Minute
 // when the last one waiting left, or from its submit, and starts afresh
 // with the coordinator, which can't know who waited before it. "" keeps it.
 func (c *Coordinator) abandonedLocked(j model.Job, now time.Time) string {
-	if j.SubmitterPID > 0 || len(c.waiters[j.ID]) > 0 {
+	since := c.unwaitedSinceLocked(j)
+	if since.IsZero() {
 		return ""
-	}
-	since := j.CreatedAt
-	for _, t := range []time.Time{c.startedAt, c.waiterLeft[j.ID]} {
-		if t.After(since) {
-			since = t
-		}
 	}
 	if j.Submitter != "" || j.HandedBack {
 		if now.Sub(since) >= AbandonedAfter {
@@ -2369,6 +2364,9 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 
 	c.mu.Lock()
 	c.sealedForLocked(queued) // their wait reasons name machines without their secrets
+	for i := range queued {
+		queued[i].UnwaitedSince = c.restingSinceLocked(queued[i])
+	}
 	for i := range machines {
 		machines[i].LinkedSince = c.connectedAt[machines[i].Name]
 	}

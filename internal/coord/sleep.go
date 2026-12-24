@@ -515,6 +515,7 @@ func (c *Coordinator) powerTickLocked(machines []model.Machine, running, unplace
 	c.powerTickForLocked(machines, running, unplaced, history, now, nil)
 }
 func (c *Coordinator) powerTickForLocked(machines []model.Machine, running, unplaced []model.Job, history map[string]model.HistoryStats, now time.Time, targets map[string]string) {
+	unplaced = c.worthWakingLocked(unplaced, targets, now)
 	if c.lastBusy == nil {
 		c.lastBusy = map[string]time.Time{}
 	}
