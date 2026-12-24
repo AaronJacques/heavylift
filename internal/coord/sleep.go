@@ -165,8 +165,8 @@ func (c *Coordinator) sleepMachine(name string, automatic bool) error {
 	if n := c.runningOn(name); n > 0 {
 		return fmt.Errorf("%s is running %d job(s); it sleeps once they finish", name, n)
 	}
-	if c.data.receiving(name, time.Now()) {
-		return fmt.Errorf("%s is receiving data for a job; it sleeps once that is there", name)
+	if why := c.data.keepsAwake(name, time.Now()); why != "" {
+		return fmt.Errorf("%s %s", name, why)
 	}
 	if m.CommandPower {
 		if err := c.reservePower(name); err != nil {
@@ -210,8 +210,8 @@ func (c *Coordinator) beginSleep(name string, automatic bool) error {
 	if slices.ContainsFunc(live, func(j model.Job) bool { return onMachine(j, name) }) {
 		return fmt.Errorf("%s is running jobs", name)
 	}
-	if c.data.receiving(name, time.Now()) {
-		return fmt.Errorf("%s is receiving data", name)
+	if why := c.data.keepsAwake(name, time.Now()); why != "" {
+		return fmt.Errorf("%s %s", name, why)
 	}
 	m.AsleepSince = time.Now()
 	return c.store.UpdateMachine(m)

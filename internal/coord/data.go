@@ -89,10 +89,23 @@ func newDataRelay() *dataRelay {
 
 // receiving says whether data goes to the machine, or did a moment ago.
 func (d *dataRelay) receiving(machine string, now time.Time) bool {
+	return d.keepsAwake(machine, now) != ""
+}
+
+// keepsAwake is why the machine must not sleep over data, after its name, or
+// "": some goes there, or did a moment ago (dataAwakeFor).
+func (d *dataRelay) keepsAwake(machine string, now time.Time) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	at, ok := d.last[machine]
-	return d.busy[machine] > 0 || ok && now.Sub(at) < dataAwakeFor
+	left := dataAwakeFor - now.Sub(at)
+	switch {
+	case d.busy[machine] > 0:
+		return "is receiving data for a job; it can sleep once that is there"
+	case ok && left > 0:
+		return "just got data for a job, or is about to; when no more comes, it can sleep in " + model.IdleWords(max(left.Round(time.Second), time.Second))
+	}
+	return ""
 }
 
 // expect keeps the machine awake for data about to come.

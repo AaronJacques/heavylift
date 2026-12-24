@@ -41,8 +41,8 @@ func (c *Coordinator) SleepRequeue(name string) (SleepResult, error) {
 	if err != nil {
 		return SleepResult{}, c.withHeld(m, err)
 	}
-	if c.data.receiving(name, time.Now()) {
-		return SleepResult{}, fmt.Errorf("%s is receiving data for a job; it can sleep once that is there", name)
+	if why := c.data.keepsAwake(name, time.Now()); why != "" {
+		return SleepResult{}, fmt.Errorf("%s %s", name, why)
 	}
 	res, err := c.StopUsing(name, true)
 	if err != nil {

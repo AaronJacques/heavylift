@@ -187,6 +187,39 @@ func TestSleepRequeueLooksFirst(t *testing.T) {
 	}
 }
 
+// A machine that data goes to, or went to a moment ago, can't sleep, and keeps
+// its jobs: none is stopped for a sleep that is refused then.
+func TestSleepRequeueWaitsForData(t *testing.T) {
+	p := newSleepyPC(t, nil)
+	leave, err := p.c.data.enter(context.Background(), "win-pc", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(when, want string) {
+		t.Helper()
+		if _, err := p.c.SleepRequeue("win-pc"); err == nil || !strings.HasPrefix(err.Error(), want) || strings.Contains(err.Error(), "stays awake") {
+			t.Errorf("%s: %v", when, err)
+		}
+		if err := p.c.Sleep("win-pc"); err == nil || !strings.HasPrefix(err.Error(), "win-pc is running 1 job(s)") {
+			t.Errorf("%s, a plain sleep: %v", when, err)
+		}
+		if m, j := p.machine(), p.job(); m.Paused() || m.Asleep() || j.State != model.StateRunning || j.Requeues != 0 || len(p.f.stops()) != 0 {
+			t.Fatalf("%s: jobs off %v, asleep %v, the job %s, stopped %v", when, m.Paused(), m.Asleep(), j.State, p.f.stops())
+		}
+	}
+	refused("on its way", "win-pc is receiving data for a job; it can sleep once that is there")
+	leave()
+	refused("a moment ago", "win-pc just got data for a job, or is about to; when no more comes, it can sleep in ")
+	p.c.data.expect("win-pc", time.Now().Add(-100*time.Second))
+	if why := p.c.data.keepsAwake("win-pc", time.Now()); !strings.HasSuffix(why, " in 20s") {
+		t.Errorf("100s later: %q", why)
+	}
+	p.c.data.expect("win-pc", time.Now().Add(-dataAwakeFor))
+	if res, err := p.c.SleepRequeue("win-pc"); err != nil || res.Requeued != 1 {
+		t.Fatalf("2 minutes later: %+v %v", res, err)
+	}
+}
+
 // powerRoute posts to a machine's sleep or wake route and decodes the answer.
 func powerRoute(c *Coordinator, path, body string) (int, map[string]any, string) {
 	w := httptest.NewRecorder()
