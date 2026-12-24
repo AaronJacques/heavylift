@@ -44,6 +44,8 @@ type DataOptions struct {
 	// HandBack is how long to wait for a machine that only a person can
 	// bring back, 0 for as long as it takes.
 	HandBack time.Duration
+	// Declared, if set, turns true once the job is known to have data folders.
+	Declared *atomic.Bool
 	// Alone: no job is submitted, only its data goes.
 	Alone bool
 	// Verify reads every file, here whatever the index says, and at the
@@ -233,6 +235,9 @@ func prepareData(ctx context.Context, cl *Client, p *project, j *model.Job) (*jo
 	d := &jobData{cl: cl, repoRoot: p.repoRoot}
 	d.opts, _ = ctx.Value(dataOptionsKey{}).(DataOptions)
 	d.talk.live = d.opts.Terminal
+	if d.opts.Declared != nil {
+		d.opts.Declared.Store(true)
+	}
 	d.secrets = config.SecretFiles(p.repoRoot, p.cfg)
 	in := placeIn(p.repoRoot, p.cfgRoot)
 	for _, dir := range declared {

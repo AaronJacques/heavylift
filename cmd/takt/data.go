@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"text/tabwriter"
 	"time"
 
@@ -70,7 +71,7 @@ func runDataPush(stateDir string, args []string) {
 	}
 	client := coord.NewClient(stateDir)
 	opts := dataOptions()
-	opts.Alone, opts.Verify = true, *o.verify
+	opts.Alone, opts.Verify, opts.Declared = true, *o.verify, new(atomic.Bool)
 	failed := 0
 	for _, j := range jobs {
 		j.PinMachine = *o.machine
@@ -79,7 +80,7 @@ func runDataPush(stateDir string, args []string) {
 		}
 		if err := untilCtrlC(func(ctx context.Context) error {
 			return client.PushData(coord.WithDataOptions(ctx, opts), &j)
-		}, "No job was submitted."); err != nil {
+		}, func() string { return "No job was submitted." + resumes(opts) }); err != nil {
 			if len(jobs) == 1 || coord.Unreachable(err) || errors.Is(err, coord.ErrNotJoined) {
 				fatal(err) // nor would another get further
 			}

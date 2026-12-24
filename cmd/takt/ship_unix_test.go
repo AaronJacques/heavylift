@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,10 +33,14 @@ func TestCtrlCWhileDataIsSent(t *testing.T) {
 			<-ctx.Done()
 			fmt.Println("cleared up")
 			return ctx.Err()
-		}, "Nothing was submitted.")
+		}, func() string {
+			o := coord.DataOptions{Declared: new(atomic.Bool)}
+			o.Declared.Store(mode != "ends, no data")
+			return "Nothing was submitted." + resumes(o)
+		})
 		os.Exit(0)
 	}
-	for mode, times := range map[string]int{"ends": 1, "hangs": 2} {
+	for mode, times := range map[string]int{"ends": 1, "ends, no data": 1, "hangs": 2} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestCtrlCWhileDataIsSent$")
 		cmd.Env = append(os.Environ(), "TAKT_CTRLC_SHIP="+mode)
 		log := filepath.Join(t.TempDir(), "out")
@@ -59,7 +64,11 @@ func TestCtrlCWhileDataIsSent(t *testing.T) {
 		}
 		err = cmd.Wait()
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != exitInterrupted || !strings.Contains(out(), "takt: stopped (Ctrl+C). Nothing was submitted. What arrived of a data folder stays there: run it again to go on.") {
+		said := "takt: stopped (Ctrl+C). Nothing was submitted. What arrived of a data folder stays there: run it again to go on.\n"
+		if mode == "ends, no data" {
+			said = "takt: stopped (Ctrl+C). Nothing was submitted.\n"
+		}
+		if !errors.As(err, &exit) || exit.ExitCode() != exitInterrupted || !strings.Contains(out(), said) {
 			t.Errorf("%s: %v\n%s", mode, err, out())
 		}
 		if mode == "ends" && !strings.Contains(out(), "cleared up") || mode == "hangs" && time.Since(start) > 2*time.Second {

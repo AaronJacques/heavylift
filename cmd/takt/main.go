@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -1260,9 +1261,19 @@ func cancelOnCtrlC(stateDir, id string) (stop func()) {
 
 // ship is client.Ship with its data folders, until someone presses Ctrl+C.
 func ship(client *coord.Client, j *model.Job) error {
+	opts := dataOptions()
+	opts.Declared = new(atomic.Bool)
 	return untilCtrlC(func(ctx context.Context) error {
-		return client.Ship(coord.WithDataOptions(ctx, dataOptions()), j)
-	}, "Nothing was submitted.")
+		return client.Ship(coord.WithDataOptions(ctx, opts), j)
+	}, func() string { return "Nothing was submitted." + resumes(opts) })
+}
+
+// resumes is what Ctrl+C leaves of data folders, when there are some.
+func resumes(o coord.DataOptions) string {
+	if !o.Declared.Load() {
+		return ""
+	}
+	return " What arrived of a data folder stays there: run it again to go on."
 }
 
 // dataOptions are how this command sends data folders.
@@ -1276,7 +1287,7 @@ func dataOptions() coord.DataOptions {
 
 // untilCtrlC runs do, which may send data folders. Ctrl+C ends that and this
 // command, which exits 130 and says what there is now.
-func untilCtrlC(do func(context.Context) error, now string) error {
+func untilCtrlC(do func(context.Context) error, now func() string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ch := make(chan os.Signal, 2)
@@ -1295,7 +1306,7 @@ func untilCtrlC(do func(context.Context) error, now string) error {
 	case <-ch:
 	case <-time.After(3 * time.Second):
 	}
-	fmt.Fprintf(os.Stderr, "\ntakt: stopped (Ctrl+C). %s What arrived of a data folder stays there: run it again to go on.\n", now)
+	fmt.Fprintf(os.Stderr, "\ntakt: stopped (Ctrl+C). %s\n", now())
 	os.Exit(exitInterrupted)
 	return nil
 }
