@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/worker"
 )
@@ -271,6 +273,8 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 			// to the queue, with nothing counted against the host.
 		case linkLost && c.workerRestarted(host):
 			c.backToQueueAfterRestart(j, host, logFile)
+		case link.LinkFailed(err):
+			c.requeueForLink(j, host, logFile, err)
 		default:
 			c.handleInfraFailure(j, host, "Windows VM: "+err.Error(), 0)
 		}
@@ -295,6 +299,10 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 	fmt.Fprintf(logFile, "takt: the Windows VM on %s is up after %.0fs (takt %s on Windows); running the job there\n", machineLabelFor(host), time.Since(start).Seconds()-started.SetupSec, vm.Version)
 	if j.SnapshotRef != "" && j.RepoID != "" {
 		if err := c.shipBundle(ctx, vm, j); err != nil {
+			if link.LinkFailed(err) {
+				c.requeueForVMLink(j, host, logFile, err)
+				return true
+			}
 			c.handleInfraFailure(j, host, "ship git bundle to the Windows VM: "+err.Error(), 0)
 			return true
 		}
@@ -304,19 +312,58 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 		// The VM's worker is a fresh one: it needs the staged build too, as
 		// the host did, or a canary job could never run on Windows.
 		if err := c.fetchCanary(ctx, vm, j.Canary); err != nil {
+			if link.LinkFailed(err) {
+				c.requeueForVMLink(j, host, logFile, err)
+				return true
+			}
 			c.handleInfraFailure(j, host, "canary build on the Windows VM: "+err.Error(), 0)
 			return true
 		}
 	}
-	if err := c.remoteFor(vm).StartDetachedJob(ctx, req); err != nil {
-		c.handleInfraFailure(j, host, "start on the Windows VM: "+err.Error(), 0)
+	missed := c.remoteFor(vm).StartDetachedJob(ctx, req)
+	switch {
+	case missed == nil:
+		j = c.noteStarted(j)
+	case !link.LinkFailed(missed):
+		c.handleInfraFailure(j, host, "start on the Windows VM: "+missed.Error(), 0)
 		return true
+	case errors.Is(missed, link.ErrNotConnected):
+		c.requeueForVMLink(j, host, logFile, missed) // the start never went out
+		return true
+	case !c.currentAttempt(j.ID, j.Attempt()):
+		return true // that is what broke it off, and the VM goes
 	}
+	// With the link broken only the answer may be lost: the VM is asked.
 	c.tokens.markStarted(name)
-	j = c.noteStarted(j)
 	_ = logFile.Close()
-	c.attachAndFinish(j, vm, 0, capMem, nil)
+	c.attachAndFinish(j, vm, 0, capMem, missed)
 	return true
+}
+
+// requeueForVMLink sends j back to the queue when the link to its VM on host
+// failed before the job started there: host's network dropped, or host is
+// going down, and neither is the job's failure. Past RunnerLostRequeues it
+// may be the VM that fails, which counts as one.
+func (c *Coordinator) requeueForVMLink(j model.Job, host model.Machine, logFile io.Writer, err error) {
+	if c.isStopping() {
+		return // the next coordinator sends it back to the queue
+	}
+	if cur, _, _ := c.store.GetJob(j.ID); cur.RunnerLost >= RunnerLostRequeues {
+		c.handleInfraFailure(j, host, "the link to the Windows VM: "+err.Error(), 0)
+		return
+	}
+	if !c.hub.Connected(host.Name) {
+		c.markOffline(host.Name)
+	}
+	why := fmt.Sprintf("the link to the Windows VM on %s failed before the job started there; back to the queue", host.Name)
+	if _, ok := c.updateRun(j, func(cur *model.Job) {
+		backToQueue(cur)
+		cur.RunnerLost++
+		cur.Reason = why
+	}); ok {
+		_, _ = fmt.Fprintf(logFile, "takt: %s (%v)\n", why, err)
+		c.triggerTick()
+	}
 }
 
 // WorkerRestartWait is how long a host whose link dropped mid-start has to
