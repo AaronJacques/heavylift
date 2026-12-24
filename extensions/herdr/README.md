@@ -69,7 +69,7 @@ the contents of any replacement preview.
 
 Compare Fleet with `internal/coord/dashboard.html` at the same viewport
 width. Use the Herdr pane width as the viewport. The desktop panel uses
-native controls, compact history graphs and a read-only job summary.
+native controls, compact history graphs and one summary per job.
 Keep each collapsed job on one line. Move optional fields to its details
 before truncating the name. Keep the queue in place when empty, with
 one 32px slot for the first job. Use 6px card corners and a straight
@@ -85,7 +85,25 @@ reorder machines within a group, and asks for the installer code on
 pair requests. The web view uses streaming updates and drag handles.
 Use a separate test coordinator for machine changes and never approve
 a real join request to test the UI.
-Commands, environment variables and secret names stay on the host.
+Commands, environment variables and secret names stay on the host. So does
+a job's log until someone selects **Log**: the panel then reads that one log
+with `takt logs JOB --json`, a part at a time, and draws it as plain text.
+It stops when the log is closed, the job ends, or the host or tab changes.
+
+An opened job has the web dashboard's buttons in its order: **Log**, **↑**,
+**↓**, **Cancel job**. `takt panel --json fleet` names the neighbours a job may
+move past and carries the words of every question, so the panels decide
+nothing themselves. Without `job_actions` (an older coordinator, or a machine
+that isn't trusted) the buttons stay away, as do sleep under running jobs and
+`takt wake --no-wait`. Differences from the web dashboard:
+
+- A question replaces the list until it is answered, as every Herdr
+  confirmation does, and shows the exact command. The web asks in the row.
+- Turning **Run jobs here** off asks first and says how many jobs go back to
+  the queue. The web says so beside the switch.
+- One command runs at a time. Refreshes go on beside it, and the row it is
+  about shows what is on its way, how long it takes, and what came of it.
+- The panel can't read an artifact error's folder: it says "its folder".
 The Hardware details drawer reports the worker's hourly Takt storage
 estimate in both views. Herdr renders the fields as native text under a
 single heading, while the browser uses label and value columns. Both
@@ -99,6 +117,8 @@ muted line. Herdr supplies the theme and provider icons.
 
 Controls stay active during background refreshes. A confirmed command takes
 precedence over a pending read, and a late response cannot replace its result.
+A command that fails leaves the list in place and shows what Takt said about
+it. A failed refresh shows only how to check it, never the host's output.
 
 The visible desktop pane checks Fleet every two seconds and Accounts
 every ten. Refreshes never overlap or run over a confirmation. Provider

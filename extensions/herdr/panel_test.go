@@ -505,3 +505,93 @@ func TestFleetNeedsOnlyBlockingFixes(t *testing.T) {
 		t.Fatalf("during restart: %+v", p)
 	}
 }
+
+func TestJobActionsNeedAnAdminAndANewCoordinator(t *testing.T) {
+	for _, c := range []struct{ local, admin, able, want bool }{
+		{true, false, true, true}, {false, true, true, true}, {false, false, true, false}, {true, true, false, false},
+	} {
+		var s snapshot
+		s.permit(model.StatusSummary{Admin: c.admin, JobActions: c.able}, c.local)
+		if s.JobActions != c.want {
+			t.Fatalf("%+v: %v", c, s.JobActions)
+		}
+	}
+}
+
+func TestQueuedJobsNameTheirNeighbours(t *testing.T) {
+	queued := func(id, up, down string) model.Job {
+		return model.Job{ID: id, State: model.StateQueued, MoveUp: up, MoveDown: down}
+	}
+	s := fleet(model.StatusSummary{JobActions: true, Queued: []model.Job{queued("a", "", "b"), queued("b", "a", ""), queued("c", "", "")}}, time.Now())
+	for i, want := range [][2]string{{"", "b"}, {"a", ""}, {"", ""}} {
+		if r := s.Rows[i]; r.Up != want[0] || r.Down != want[1] {
+			t.Fatal(r.ID, r.Up, r.Down)
+		}
+	}
+	if s.JobActions {
+		t.Fatal("only load knows who is asking")
+	}
+}
+
+func TestQuestionsSayWhatHappensToJobs(t *testing.T) {
+	pc := model.MachineStatus{Machine: model.Machine{Name: "win-pc", Online: true}, StandIns: []string{"laptop"}}
+	job := func(id string) model.Job { return model.Job{ID: id, Machine: "win-pc", State: model.StateRunning} }
+	twin := job("c")
+	twin.AttachedTo = "a"
+	ask := func(m model.MachineStatus, jobs ...model.Job) (*machinePanel, []row) {
+		s := fleet(model.StatusSummary{Machines: []model.MachineStatus{m}, Running: jobs}, time.Now())
+		return s.Rows[0].Host, s.Rows[1:]
+	}
+
+	h, _ := ask(pc)
+	if h.SleepAsk != "" || h.JobsOffAsk != "" || h.Requeue {
+		t.Fatal("an idle machine loses nothing", h)
+	}
+	h, rows := ask(pc, job("a"), job("b"), twin)
+	if want := "2 running jobs go back to the queue and start over. Run jobs here stays off until you turn it on. " + model.StandInWords(pc.StandIns); h.SleepAsk != want || !h.Requeue {
+		t.Fatal(h.SleepAsk)
+	}
+	if h.JobsOffAsk != "2 running jobs go back to the queue and start over." {
+		t.Fatal(h.JobsOffAsk)
+	}
+	if rows[0].Ask != "It runs on win-pc and stops now." || rows[2].Ask != "It shares the run of job a, which goes on." {
+		t.Fatal(rows[0].Ask, rows[2].Ask)
+	}
+	h, _ = ask(pc, job("a"))
+	if !strings.HasPrefix(h.SleepAsk, "1 running job goes back to the queue and starts over.") {
+		t.Fatal(h.SleepAsk)
+	}
+	pc.Online = false
+	h, rows = ask(pc, job("a"))
+	if h.JobsOffAsk != "Takt can't reach it, and 1 job may still run there, so Takt doesn't start it twice." || !strings.HasPrefix(rows[0].Ask, "Takt can't reach win-pc: it gives the job up now") {
+		t.Fatal(h.JobsOffAsk, rows[0].Ask)
+	}
+	pc.PausedSince = time.Now()
+	if h, _ = ask(pc, job("a")); h.JobsNote != "Takt starts nothing here, but can't reach it, and 1 job may still run there" || h.JobsOffAsk != "" {
+		t.Fatal(h.JobsNote, h.JobsOffAsk)
+	}
+	if got := cancelAsk(model.Job{State: model.StateQueued}, nil); got != "It leaves the queue." {
+		t.Fatal(got)
+	}
+}
+
+func TestJobDetailsSayWhereItRunsAndWhatIsMissing(t *testing.T) {
+	j := model.Job{ID: "one", State: model.StateDone, Machine: "laptop", WorkDir: "/private-field/app", PlaceNote: "on the fallback machine laptop: win-pc is offline",
+		ArtifactsMissing: "no file matches /private-field/app/dist"}
+	s := fleet(model.StatusSummary{Recent: []model.Job{j}}, time.Now())
+	d := s.Log[0].Job
+	if d.Placed != j.PlaceNote || d.Artifacts != "didn't come back: no file matches its folder/dist" || s.Log[0].Warning != "its artifacts didn't come back" {
+		t.Fatalf("%+v %q", d, s.Log[0].Warning)
+	}
+	j.Machine, j.State = "", model.StateQueued
+	if jobRow(j, nil, time.Now()).Job.Placed != "" {
+		t.Fatal("a job that waits runs nowhere")
+	}
+}
+
+func TestTheTerminalShowsConnectionProblems(t *testing.T) {
+	s := fleet(model.StatusSummary{LinkProblem: "address in use"}, time.Now())
+	if out := (&screen{snapshot: s}).render(60, 0, false); !strings.Contains(strings.Join(strings.Fields(out), " "), "address in use") {
+		t.Fatal(out)
+	}
+}

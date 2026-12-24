@@ -300,6 +300,11 @@ func (s *screen) render(w, h int, interactive bool) string {
 	}
 	lines := []string{header, strings.Join(tabs, "  "), muted(strings.Repeat("─", w))}
 	body := []string{}
+	for _, problem := range s.Problems {
+		for _, line := range wrap(problem, w) {
+			body = append(body, style("33", line))
+		}
+	}
 	start, end := 0, 0
 	for i, r := range s.Rows {
 		focused := interactive && i == s.index

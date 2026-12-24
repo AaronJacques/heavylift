@@ -2,13 +2,15 @@ package panel
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"takt.now/takt/internal/model"
 )
 
 // Only expose the fields used by the dashboard. Job commands, credentials,
-// environment, log output and pairing codes stay on the selected machine.
+// environment and pairing codes stay on the selected machine. So does a job's
+// log until someone opens it: the panel then asks takt logs for it.
 type detailCard struct {
 	Title string    `json:"title"`
 	Hint  string    `json:"hint,omitempty"`
@@ -54,6 +56,14 @@ type machinePanel struct {
 	KeepCores   int                `json:"keep_cores"`
 	KeepMem     int                `json:"keep_mem"`
 	SleepAfter  int                `json:"sleep_after"`
+
+	// What to know before the machine sleeps or stops running jobs, "" when
+	// that changes nothing for a job, and what is still true with them off.
+	SleepAsk   string `json:"sleep_ask,omitempty"`
+	JobsOffAsk string `json:"jobs_off_ask,omitempty"`
+	JobsNote   string `json:"jobs_note,omitempty"`
+	// Requeue: jobs run here, so it sleeps only once they are back in the queue.
+	Requeue bool `json:"requeue,omitempty"`
 }
 
 func machinePanelFor(m model.MachineStatus) *machinePanel {
@@ -192,11 +202,43 @@ func machinePanelFor(m model.MachineStatus) *machinePanel {
 	return p
 }
 
+// asks fills in what a person should know before m, running jobs of the
+// fleet's, sleeps or stops running them. The words about sleep are the web
+// dashboard's (sleepQuestion).
+func (p *machinePanel) asks(m model.MachineStatus, jobs int) {
+	p.Requeue = jobs > 0
+	back := fmt.Sprintf("%d running jobs go back to the queue and start over.", jobs)
+	may, once := fmt.Sprintf("%d jobs may still run there", jobs), ", so Takt doesn't start them twice."
+	if jobs == 1 {
+		back = "1 running job goes back to the queue and starts over."
+		may, once = "1 job may still run there", ", so Takt doesn't start it twice."
+	}
+	standIn := clean(model.StandInWords(m.StandIns))
+	switch {
+	case jobs > 0:
+		p.SleepAsk = strings.TrimSpace(back + " Run jobs here stays off until you turn it on. " + standIn)
+	case p.Paused:
+		p.SleepAsk = standIn
+	}
+	switch {
+	case jobs == 0:
+	case m.Online:
+		p.JobsOffAsk = back
+	case p.Paused:
+		p.JobsNote = "Takt starts nothing here, but can't reach it, and " + may
+	default:
+		p.JobsOffAsk = "Takt can't reach it, and " + may + once
+	}
+}
+
 func (s *snapshot) dashboard(st model.StatusSummary, now time.Time) {
 	s.Taught = st.AgentsTaught
 	s.Draining = st.Draining
 	s.PendingPairs = len(st.Pairs)
 	s.GitFix = clean(st.CoordinatorGitFix)
+	for _, problem := range st.Problems() {
+		s.Problems = append(s.Problems, clean(problem))
+	}
 	for _, j := range st.Recent {
 		r := jobRow(j, nil, now)
 		r.Kind = "recent"
@@ -208,6 +250,9 @@ func (s *snapshot) dashboard(st model.StatusSummary, now time.Time) {
 			at = j.CreatedAt
 		}
 		r.At = at.UnixMilli()
+		if j.ArtifactsMissing != "" {
+			r.Warning = "its artifacts didn't come back"
+		}
 		r.Detail = join(j.Project, j.Machine, j.RequestedBy)
 		r.Hint = ""
 		if !j.StartedAt.IsZero() && j.EndedAt.After(j.StartedAt) {
@@ -216,7 +261,7 @@ func (s *snapshot) dashboard(st model.StatusSummary, now time.Time) {
 		s.Log = append(s.Log, r)
 	}
 	for _, e := range st.Events {
-		s.Log = append(s.Log, row{Retryable: e.Retryable, Kind: "event", ID: fmt.Sprint(e.ID), Title: join(e.Machine, e.Kind), Detail: clean(e.Text), Badge: "failed", At: e.At.UnixMilli()})
+		s.Log = append(s.Log, row{Retryable: e.Retryable, Kind: "event", Machine: clean(e.Machine), ID: fmt.Sprint(e.ID), Title: join(e.Machine, e.Kind), Detail: clean(e.Text), Badge: "failed", At: e.At.UnixMilli()})
 	}
 }
 

@@ -14,7 +14,7 @@ const context = createContext();
 const mod = new SourceTextModule(source + "\nexport { " + names.join(", ") + ", liveState };", { context });
 const stubs = {
   "gpui-kit": ["View", "div", "svg", "image", "PathBuilder"],
-  "gpui-base": ["h_flex", "v_flex", "InputState", "Input", "Switch"],
+  "gpui-base": ["h_flex", "v_flex", "InputState", "Input", "ScrollHandle", "Switch"],
   "herdr": ["layout", "layouts", "shared", "appHome", "readTextFile", "closeOverlay", "panes", "run", "checking", "exec", "props", "spaces", "theme", "window"],
 };
 await mod.link(name => new SyntheticModule(stubs[name], function () {

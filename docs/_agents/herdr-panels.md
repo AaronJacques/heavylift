@@ -241,6 +241,7 @@ prints a single snapshot. Use `takt panel --json fleet` for JSON.
   **Needs you** lists setup steps that block jobs and require your help.
   Each job takes one line. The colored edge shows priority. Select the job
   for its requester, project, features, resources, timing and any wait reason.
+  If a [fallback machine]({{ '/add-machines/' | relative_url }}#a-laptop-you-work-on) runs it, **Placed** says why.
   Raw commands and working directories stay on the host. The queue
   sits alongside the machines above 980 px and below them otherwise.
   Its first row stays in place even when no jobs are waiting.
@@ -262,6 +263,21 @@ Select **•••** beside a machine to change settings. Review the selected
 host, the target machine and the exact command before confirming. Settings
 use the permissions of the selected host. Some changes require the
 coordinator. Switching hosts cancels an outstanding confirmation.
+
+Open a job to manage it. **Log** reads its output, while it runs or after,
+and keeps the last 2,000 lines. The arrows move a waiting job past its
+neighbour in the same priority class. **Cancel job** says what happens to the
+job and asks first.
+
+**Sleep now** in the machine's menu works under running jobs too. The question
+says how many go back to the queue and start over, and which
+fallback machine may take over. **Run jobs here** then stays off until you turn
+it on. Ending the jobs can take up to 45 seconds. The machine shows what is on
+its way, and Takt's own words if it is refused. If Takt can't reach a machine
+when you turn its jobs off, the panel names the jobs that may still run there.
+
+These job controls need a coordinator that supports them and a host that may
+manage the fleet.
 
 On a coordinator with panel support, use the arrows to change the order
 within an availability group. The web dashboard and `takt status` use the
@@ -315,6 +331,7 @@ runs `takt panel` in a terminal on its server. The panels require no extra
 listening port, SSH keys, password manager or fleet membership changes.
 
 Displayed data includes profile names, limits, job names, requesters, machine events and host metrics.
+A job's log holds whatever its command printed. The panel reads it only when you select **Log**.
 Cleanup returns folder paths to the client and displays only counts. Account refreshes can contact configured providers. Account
 tokens and job environment variables stay out of the panel response.
 [Job secrets]({{ '/secrets/' | relative_url }}) still go to the worker selected for that job.

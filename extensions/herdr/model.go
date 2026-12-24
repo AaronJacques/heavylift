@@ -31,10 +31,16 @@ type snapshot struct {
 	Rows         []row                 `json:"rows"`
 	Empty        string                `json:"empty,omitempty"`
 	Demo         bool                  `json:"demo,omitempty"`
+
+	// JobActions: this person may manage jobs here, and the coordinator is
+	// new enough to be asked.
+	JobActions bool     `json:"job_actions,omitempty"`
+	Problems   []string `json:"problems,omitempty"`
 }
 
 // jobDetails is an allowlist, separate from model.Job. Free-form exit and
 // attachment reasons can contain a command, working directory or secret name.
+// Why artifacts are missing is shown without the job's directory.
 type jobDetails struct {
 	HasCommand  bool     `json:"has_command,omitempty"`
 	RequestedBy string   `json:"requested_by,omitempty"`
@@ -44,6 +50,8 @@ type jobDetails struct {
 	VM          string   `json:"vm,omitempty"`
 	Pin         string   `json:"pin,omitempty"`
 	Step        string   `json:"step,omitempty"`
+	Placed      string   `json:"placed,omitempty"`
+	Artifacts   string   `json:"artifacts,omitempty"`
 	Shares      string   `json:"shares,omitempty"`
 	Requeues    int      `json:"requeues,omitempty"`
 	Cores       int      `json:"cores,omitempty"`
@@ -80,6 +88,12 @@ type row struct {
 	Memory      int           `json:"memory,omitempty"`
 	Cores       int           `json:"cores,omitempty"`
 	TotalMB     int           `json:"total_mb,omitempty"`
+
+	// Up and Down are the jobs a queued one may move past, and Ask is what
+	// cancelling it does.
+	Up   string `json:"up,omitempty"`
+	Down string `json:"down,omitempty"`
+	Ask  string `json:"ask,omitempty"`
 
 	Title    string `json:"title"`
 	Subtitle string `json:"subtitle,omitempty"`
@@ -161,8 +175,7 @@ func load(ctx context.Context, stateDir, view string, demo bool) (snapshot, erro
 			return snapshot{}, fmt.Errorf("coordinator unavailable, check takt status")
 		}
 		s := fleet(st, now)
-		s.Admin = !client.Remote() || st.Admin
-		s.PanelActions = s.Admin && st.PanelActions
+		s.permit(st, !client.Remote())
 		return s, nil
 	}
 	if view == "accounts" {
@@ -179,6 +192,14 @@ func load(ctx context.Context, stateDir, view string, demo bool) (snapshot, erro
 		return accountRows(a, now, demo), nil
 	}
 	return snapshot{}, fmt.Errorf("unknown view %q", view)
+}
+
+// permit says what the person looking may do: the coordinator's own machine
+// manages the fleet, another one only when it is trusted.
+func (s *snapshot) permit(st model.StatusSummary, local bool) {
+	s.Admin = local || st.Admin
+	s.PanelActions = s.Admin && st.PanelActions
+	s.JobActions = s.Admin && st.JobActions
 }
 
 func accountRows(data accounts.Snapshot, now time.Time, demo bool) snapshot {
@@ -348,6 +369,12 @@ func fleet(st model.StatusSummary, now time.Time) snapshot {
 	s.Wait = "wait p50 " + fleetDuration(time.Duration(st.MedianSubmitSec*1e9)) + " · p90 " + fleetDuration(time.Duration(st.P90SubmitSec*1e9))
 	s.dashboard(st, now)
 	hosts := make(map[string]*model.MachineStatus)
+	busy := make(map[string]int)
+	for _, j := range st.Running {
+		if j.AttachedTo == "" {
+			busy[j.Machine]++
+		}
+	}
 	for i := range st.Machines {
 		m := &st.Machines[i]
 		hosts[m.Name] = m
@@ -356,6 +383,7 @@ func fleet(st model.StatusSummary, now time.Time) snapshot {
 			state = m.MachineState()
 		}
 		r := row{Group: model.MachineGroup(state), Host: machinePanelFor(*m), Kind: "machine", Cores: m.Cores, TotalMB: m.MemTotalMB, Title: clean(m.Name), Subtitle: join(m.OS, m.Arch, count(m.RunningJobs, "job")), Badge: clean(state), Highlight: state == model.StateReady}
+		r.Host.asks(*m, busy[m.Name])
 		if !m.Online && !m.AsleepSince.IsZero() {
 			r.At = m.AsleepSince.UnixMilli()
 			r.Badge = "Asleep"
@@ -396,7 +424,9 @@ func fleet(st model.StatusSummary, now time.Time) snapshot {
 	}
 	for _, jobs := range [][]model.Job{st.Running, st.Queued} {
 		for _, j := range jobs {
-			s.Rows = append(s.Rows, jobRow(j, hosts[j.Machine], now))
+			r := jobRow(j, hosts[j.Machine], now)
+			r.Up, r.Down, r.Ask = clean(j.MoveUp), clean(j.MoveDown), cancelAsk(j, hosts[j.Machine])
+			s.Rows = append(s.Rows, r)
 		}
 	}
 	// A job whose files are still arriving waits too: it is in the queue,
@@ -408,6 +438,21 @@ func fleet(st model.StatusSummary, now time.Time) snapshot {
 		s.Empty = "No workers connected. Run takt doctor to check this host."
 	}
 	return s
+}
+
+// cancelAsk is what cancelling j does, for the question before it. The words
+// are the web dashboard's (cancelQuestion).
+func cancelAsk(j model.Job, m *model.MachineStatus) string {
+	machine := clean(j.Machine)
+	switch {
+	case j.AttachedTo != "":
+		return "It shares the run of job " + clean(j.AttachedTo) + ", which goes on."
+	case j.State == model.StateQueued:
+		return "It leaves the queue."
+	case m != nil && !m.Online:
+		return fmt.Sprintf("Takt can't reach %s: it gives the job up now, and stops it there once %s is back.", machine, machine)
+	}
+	return "It runs on " + machine + " and stops now."
 }
 
 func requester(by string) string {
@@ -448,6 +493,15 @@ func jobRow(j model.Job, m *model.MachineStatus, now time.Time) row {
 		VM: clean(j.VM), Pin: clean(j.PinMachine), Shares: clean(j.AttachedTo), Requeues: j.Requeues,
 		AskedCores: j.AskedCores, PeakMemory: j.PeakMemMB, PeakGPU: j.PeakGPUMemMB, AverageCPU: j.AvgCPUCores,
 		Sizing: clean(j.SizingHint), Clamp: clean(j.ClampNote),
+	}
+	if j.Machine != "" {
+		r.Job.Placed = clean(j.PlaceNote)
+	}
+	if why := j.ArtifactsMissing; why != "" {
+		if j.WorkDir != "" {
+			why = strings.ReplaceAll(why, j.WorkDir, "its folder")
+		}
+		r.Job.Artifacts = "didn't come back: " + clean(why)
 	}
 	if !j.CreatedAt.IsZero() {
 		r.Job.Created = j.CreatedAt.UnixMilli()

@@ -1,7 +1,7 @@
 // The selected space is the only machine selector. Never retry a remote
 // command on the client or move a pending confirmation to a different host.
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
-import { h_flex, v_flex, InputState, Input, Switch } from "gpui-base";
+import { h_flex, v_flex, InputState, Input, ScrollHandle, Switch } from "gpui-base";
 import { layout, layouts, shared, appHome, readTextFile, closeOverlay, panes, run, checking, exec, props as currentProps, spaces, theme, window } from "herdr";
 
 const views = ["fleet", "accounts"];
@@ -10,6 +10,11 @@ const target = () => spaces().find(space => space.active)?.machine;
 const hostName = host => host === null ? "This computer" : host;
 // 12345.6 → "12,345", the same on every host.
 const thousands = n => String(Math.floor(n)).replace(/\B(?=(\d{3})+$)/g, ",");
+const elapsed = ms => ms < 60000 ? Math.floor(ms/1000) + "s"
+  : Math.floor(ms/60000) + "m" + String(Math.floor(ms/1000)%60).padStart(2,"0") + "s";
+const jobID = /^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$/;
+// A command that ends jobs or puts a machine to sleep can take 45 seconds.
+const actionTimeout = 90000;
 const label = text => div().min_w(0).truncate().child(text);
 const button = (id, text, click, t) => h_flex().id(id).flex_none().items_center()
   .justify_center().rounded(6).px(8).h(25).text_size(12).font_medium().cursor_pointer()
@@ -56,6 +61,48 @@ function logSummary(log, matches, filter) {
   return count + (events ? " · " + events + (events === 1 ? " event" : " events") : "");
 }
 
+// What takt printed, as one line of plain text without its own name. Commands
+// for a terminal at the end are left out: the panel has its own buttons.
+function said(text) {
+  return String(text || "").replace(/\x1b\[[0-9;]*[A-Za-z]/g,"").replace(/[\p{Cc}\p{Cf}\s]+/gu," ").trim()
+    .replace(/^takt( [a-z]+)?: /,"").replace(/ takt (wake|machine set) \S+ (brings|--jobs on lets) .*$/,"").slice(0,400);
+}
+
+// The same function as in dashboard.html.
+// mergeLog adds a part of a log to what is shown of it, the last 2000 lines
+// or 256 KB. A part from elsewhere than asked for is another log's: it
+// replaces what is there. The line the job is in the middle of (open) comes
+// with every part, and is never added to the text.
+function mergeLog(log, part) {
+  const same = !!log && part.offset === log.next;
+  let text = (same ? log.text : "") + part.text, cut = same ? log.cut : part.offset > 0;
+  const lines = text.split("\n");
+  if (lines.length > 2001) {
+    text = lines.slice(-2001).join("\n");
+    cut = true;
+  }
+  if (text.length > 262144) {
+    text = text.slice(-262144);
+    text = text.slice(text.indexOf("\n") + 1);
+    cut = true;
+  }
+  const more = part.next > part.offset && part.next < part.size;
+  return { text, open: part.open || "", next: part.next, cut, more, over: !more && part.state !== "queued" && part.state !== "running" };
+}
+
+// The line above an open log, "" for none.
+function logHint(id, log) {
+  if (!log.text && !log.open) return log.over ? "It wrote no output" : "No output yet";
+  return log.cut ? "Earlier lines: takt logs " + id : "";
+}
+
+// A live job in the event log has its buttons on its own row.
+function jobButtons(j) {
+  if (!jobID.test(j.id || "") || j.kind === "recent" && ["queued","running"].includes(j.badge)) return [];
+  if (j.kind === "recent") return ["log"];
+  return ["log", j.up && "up", j.down && "down", "cancel"].filter(Boolean);
+}
+
 function jobInfo(j) {
   return [j.title, [j.priority, ...(j.tags || [])].filter(Boolean).join(" · "), j.warning,
     ...(j.facts || []), j.kind === "recent" && [j.machine, new Date(j.at).toTimeString().slice(0,8),
@@ -86,6 +133,7 @@ function jobFields(j) {
   add("Features",d.features?.join(", ") || "none");
   add("Machine",j.machine ? j.machine+(d.vm ? " ("+d.vm+")" : "") : d.pin && "only "+d.pin);
   if (d.step) add("Step","building its "+d.step+" (its timeout starts after)");
+  if (j.machine) add("Placed",d.placed);
   const live = j.measured_cpu || j.measured_mem || d.gpu;
   if (!d.shares) {
     const asked = d.asked_cores && d.asked_cores !== d.cores ? " (asked "+d.asked_cores+" cores)" : "";
@@ -103,13 +151,16 @@ function jobFields(j) {
   const at = (name,ms) => ms && name+" "+new Date(ms).toTimeString().slice(0,8);
   add("Times",[at("queued",d.created),at("started",d.started),at("ended",d.ended)].filter(Boolean).join(" · "));
   if (j.kind === "recent") add("Exit",j.badge+" · exit "+(j.exit_code || 0));
+  add("Artifacts",d.artifacts);
   add("Sizing",d.sizing);
   add("Memory",d.clamp);
   add("Job",j.id);
   return fields;
 }
 
-function expandedJob(j, width, t) {
+// Selecting the details closes the row again. What is under them, the job's
+// buttons and its log, has clicks of its own.
+function expandedJob(j, width, t, close, under = []) {
   const line = h_flex().flex_wrap().items_center().gap(6)
     .child(mono(j.priority).px(5).py(2).rounded(4).bg(priorityColor(j.priority,t)).text_color("#14171c"))
     .child(div().min_w(0).font_semibold().child(j.title));
@@ -135,7 +186,10 @@ function expandedJob(j, width, t) {
     details.child(pair);
   }
   return v_flex().relative().flex_none().gap(8).px(10).py(6).rounded(6)
-    .bg(t.dark ? "#ffffff0b" : "#0000000a").child(heading.child(line).child(meta)).child(details)
+    .bg(t.dark ? "#ffffff0b" : "#0000000a")
+    .child(v_flex().id("close-"+j.kind+"-"+j.id).gap(8).when(!!close, el => el.cursor_pointer().on_click((_,cx) => close(cx)))
+      .child(heading.child(line).child(meta)).child(details))
+    .children(under)
     .child(div().absolute().left(0).top(0).w(3).h(32).rounded(2).bg(priorityColor(j.priority,t)));
 }
 
@@ -179,7 +233,7 @@ function jobCard(j, width, t) {
   if (j.kind === "queue") {
     const why = queueLabel(j);
     line.child(label(why).w(reasonWidth(width)).flex_none().text_size(11).text_color(t.muted));
-  } else if (j.warning) line.child(label(width >= 560 ? j.warning : "!").max_w(160).text_color(t.amber));
+  } else if (j.warning) line.child(label(width >= 560 ? j.warning : "!").max_w(200).text_color(t.amber));
   else if (columns.size) {
     line.child(mono(j.memory ? +(j.cpu || 0).toFixed(1) + (j.cpu === 1 ? " core" : " cores") : "shared").w(65).text_right().text_color(t.muted))
       .child(mono(j.memory ? memory(j.memory) : "").w(40).text_right().text_color(t.muted));
@@ -434,13 +488,14 @@ function lane(panel, machine, jobs, width, t) {
     title.child(label(machine.highlight ? jobs.length ? "Running" : "Idle" : machine.badge).text_size(12).text_color(h?.readiness?.length ? t.amber : t.muted));
   }
   header.child(title);
-  if (h?.can_wake && !panel.demo && (open || panel.hovered === machine.title))
-    header.child(button("wake-"+machine.title, "Wake", cx => panel.machineAction(machine, "Wake", ["wake", machine.title], cx), t));
+  if (h?.can_wake && !panel.demo && !panel.waking.has(machine.title) && (open || panel.hovered === machine.title))
+    header.child(button("wake-"+machine.title, "Wake", cx => panel.wake(machine, cx), t));
   if (h) header.child(button("settings-"+machine.title, "•••", cx => {
     panel.openMenu(machine); cx.notify();
   }, t).text_color(t.muted).tooltip("Machine settings"));
   block.child(header);
   if (panel.menu === machine.title && h) block.child(panel.settings(machine, t));
+  block.children(panel.note("m:"+machine.title, t));
   if (h?.upgrade) block.child(label(h.upgrade).text_color(t.muted).text_size(12));
   for (const item of machineNotes(h, open)) block.child(div().text_color(t.amber).text_size(12).child(item));
   if (open && h) {
@@ -566,6 +621,8 @@ export default class Takt extends View {
     this.width = 354;
     this.token = 0;
     this.due = 0;
+    this.waking = new Map();
+    this.said = new Map();
     if (checking()) return;
     // Herdr gives mod splits their folder name and has no mod icon slot.
     // Only label unnamed Takt splits, never the focused terminal or a custom title.
@@ -575,6 +632,8 @@ export default class Takt extends View {
       }
     });
     cx.timer.every(1000, cx => {
+      // The time that something on its way has taken.
+      if (this.acting || this.waking.size) cx.notify();
       if (window()?.visible && Date.now() >= this.due && !this.busy && !this.pending) {
         this.fetchData(cx);
       }
@@ -582,6 +641,14 @@ export default class Takt extends View {
   }
 
   reset(host, view) {
+    // What is on its way on this host stays on it when the tab changes. On
+    // another host nothing of it is shown.
+    if (this.host !== host) {
+      this.acting = null;
+      this.waking = new Map();
+      this.said = new Map();
+    }
+    this.log = null;
     this.hovered = this.code = this.menu = this.search = null;
     this.invalidCode = false;
     this.adjustments = new Map();
@@ -600,6 +667,7 @@ export default class Takt extends View {
   }
 
   fetchData(cx, action = null) {
+    if (action && this.view === "fleet") return this.act(cx, action);
     if (checking() || this.busy || this.pending || (!action && this.refreshing) || this.host === undefined || target() !== this.host) return;
     if (action && (this.demo || action.host !== this.host || action.token !== this.token)) return;
     // A background read mustn't swallow clicks. A confirmed action takes
@@ -651,12 +719,12 @@ export default class Takt extends View {
             }
           }
           if (!data.pending_pairs) this.code = null;
+          if (view === "fleet") this.watchWaking();
         }
       } catch {
         if (this.token !== token || this.pending) return;
         this.data = null;
         this.problem = action?.args[0] === "gc" ? "Check takt gc --dry-run on this host."
-          : action && view === "fleet" ? "Check takt status on this host before trying again."
           : action ? "Check takt accounts on this host before trying again."
           : "Can’t load " + view + ". Check the connection and run takt panel --json " + view + " on this host.";
       } finally {
@@ -670,6 +738,158 @@ export default class Takt extends View {
         }
       }
     });
+  }
+
+  // Run a Fleet command beside the refreshes, so the panel stays live while
+  // it takes its time, and show it on the row it is about ("m:" and a
+  // machine, "j:" and a job, or "" for the top).
+  act(cx, action) {
+    if (checking() || this.acting || this.pending || this.demo || !this.data || this.data.demo || this.view !== "fleet" ||
+        action.host !== this.host || target() !== this.host || action.token !== this.token) return;
+    const {key = "", args, host} = action;
+    const run = this.acting = {key, text: action.doing || "Working…", since: Date.now()};
+    this.said.delete(key);
+    // A read from before must not overwrite what follows the command.
+    this.token++;
+    this.refreshing = this.busy = false;
+    cx.notify();
+    cx.spawn(async cx => {
+      let result = null;
+      try {
+        result = await exec("takt", args, { on: host, timeout: action.timeout || actionTimeout });
+      } catch {}
+      if (this.acting !== run) return;
+      this.acting = null;
+      if (!result || result.code !== 0) this.said.set(key, {bad: true,
+        text: said(result?.stderr) || "Takt gave no answer. Check takt status on this host before trying again."});
+      else if (action.wake) this.waking.set(action.wake, {since: run.since, events: action.events});
+      else if (action.tell && said(result.stdout)) this.said.set(key, {text: said(result.stdout), bad: /can't reach/.test(result.stdout), asleep: args[0] === "sleep" && "soon"});
+      this.token++;
+      this.refreshing = this.busy = false;
+      this.due = 0;
+      cx.notify();
+      if (target() === host) this.fetchData(cx);
+    });
+  }
+
+  // takt wake --no-wait only starts it. The machine is awake once it is
+  // online, and its coordinator says so in an event when it doesn't come.
+  watchWaking() {
+    // "is going to sleep" is over once the machine slept and is back.
+    for (const [key, say] of this.said) if (say.asleep) {
+      const online = this.data.rows.find(r => r.kind === "machine" && "m:"+r.title === key)?.host?.online;
+      if (!online) say.asleep = "now";
+      else if (say.asleep === "now") this.said.delete(key);
+    }
+    for (const [name, wake] of this.waking) {
+      const m = this.data.rows.find(r => r.kind === "machine" && r.title === name);
+      const event = (this.data.log || []).find(r => r.kind === "event" && r.machine === name && !wake.events.includes(r.id));
+      const late = Date.now() - wake.since > 200000;
+      if (m && !m.host?.online && !event && !late) continue;
+      this.waking.delete(name);
+      if (m?.host?.online) this.said.set("m:"+name, {text: name + " is awake"});
+      else if (m) this.said.set("m:"+name, {bad: true, text: event?.detail || name + " didn't come back yet. Check takt status on this host."});
+    }
+  }
+
+  // What is on its way or came of it, for one row.
+  note(key, t) {
+    const line = (text, tone) => div().text_size(12).text_color(tone).child(text);
+    const out = [];
+    const wake = key.startsWith("m:") && this.waking.get(key.slice(2));
+    if (this.acting?.key === key) out.push(line(this.acting.text + " " + elapsed(Date.now()-this.acting.since), t.muted));
+    else if (wake) out.push(line("Waking " + key.slice(2) + "… " + elapsed(Date.now()-wake.since), t.muted));
+    const say = this.said.get(key);
+    if (say) out.push(h_flex().flex_none().items_start().gap(6)
+      .child(line(say.text, say.bad ? t.amber : t.muted).flex_1().min_w(0))
+      .child(button("said-"+key, "×", cx => { this.said.delete(key); cx.notify(); }, t).h(18).text_color(t.muted).tooltip("Dismiss")));
+    return out;
+  }
+
+  // One log at a time, read only once someone opens it.
+  toggleJobLog(j, cx) {
+    if (this.log?.id === j.id) {
+      this.log = null;
+      cx.notify();
+      return;
+    }
+    if (!this.managesJobs() || !jobID.test(j.id)) return;
+    this.log = {id: j.id, host: this.host, log: null, hint: "Reading the log…", scroll: ScrollHandle.new()};
+    this.readLog(this.log, cx);
+    cx.notify();
+  }
+
+  readLog(view, cx) {
+    if (this.log !== view) return;
+    if (target() !== view.host) {
+      this.log = null;
+      cx.notify();
+      return;
+    }
+    const again = ms => cx.timer.after(ms, cx => this.readLog(view, cx));
+    if (view.log && !window()?.visible) return again(2000);
+    cx.spawn(async cx => {
+      let part = null, failure = "";
+      try {
+        const args = ["logs", view.id, "--json"];
+        if (view.log) args.push("--offset", String(view.log.next));
+        const result = await exec("takt", args, { on: view.host, timeout: 30000 });
+        if (result.code === 0) part = JSON.parse(result.stdout);
+        else failure = said(result.stderr);
+      } catch {}
+      if (this.log !== view) return;
+      if (target() !== view.host) this.log = null;
+      else if (typeof part?.text !== "string") {
+        // Nothing read yet: say why and leave it at that.
+        view.hint = view.log ? "Can't read the log now. Trying again…" : failure || "Can't read the log. Check takt logs " + view.id + " on this host.";
+        if (view.log) again(5000);
+      } else {
+        const s = view.scroll;
+        const end = !view.log || s.offset().y + s.viewport_size().height >= s.content_size().height - 4;
+        view.log = mergeLog(view.log, part);
+        view.hint = logHint(view.id, view.log);
+        if (end) s.scroll_to_item(2);
+        if (!view.log.over) again(view.log.more ? 1 : 2000);
+      }
+      cx.notify();
+    });
+  }
+
+  managesJobs() {
+    return !!this.data?.job_actions && !this.demo && !this.data.demo && this.view === "fleet" && target() === this.host;
+  }
+
+  jobAction(j, what, cx) {
+    if (!this.managesJobs() || !jobButtons(j).includes(what)) return;
+    if (what === "log") return this.toggleJobLog(j, cx);
+    if (this.acting || this.busy || this.pending || !this.data.rows.includes(j)) return;
+    const action = {key: "j:"+j.id, host: this.host, token: this.token};
+    if (what === "cancel") return this.confirmFleet("Cancel " + j.title + "?", ["cancel",j.id], cx,
+      {...action, note: j.ask, doing: "Cancelling…", yes: "Cancel job", no: "Keep it"});
+    if (jobID.test(j[what])) this.act(cx, {...action, args: ["move",j.id,what,"--past",j[what]], doing: "Moving…"});
+  }
+
+  // What a person can do with an opened job, what came of it, and its log.
+  jobControls(j, t) {
+    const names = this.managesJobs() ? jobButtons(j) : [];
+    if (!names.length) return [];
+    const words = {log: "Log", up: "↑", down: "↓", cancel: "Cancel job"};
+    const open = this.log?.id === j.id;
+    const out = [h_flex().flex_none().flex_wrap().gap(6).children(names.map(name =>
+      button(name+"-"+j.id, words[name], cx => this.jobAction(j,name,cx), t).border_1().border_color(t.border)
+        .when(name === "log" && open, el => el.bg(t.hover).border_color(t.muted))
+        .when(name === "up" || name === "down", el => el.tooltip("Move " + name + " in the queue").accessibility_label("Move " + name + " in the queue"))
+        .when(name !== "log" && !!this.acting, el => el.text_color(t.muted)))),
+      ...this.note("j:"+j.id, t)];
+    if (!open) return out;
+    const {log, hint, scroll} = this.log;
+    if (hint) out.push(div().text_size(11).text_color(t.muted).child(hint));
+    if (log?.text || log?.open) out.push(v_flex().id("log-"+j.id).flex_none().max_h(320).overflow_y_scroll().track_scroll(scroll)
+      .px(10).py(8).rounded(6).border_1().border_color(t.border).bg(t.background).font_family("JetBrains Mono").text_size(11)
+      .child(div().flex_none().child(log.text.replace(/\n$/,"")))
+      .child(div().flex_none().text_color(t.muted).child(log.open))
+      .child(div().flex_none().h(1)));
+    return out;
   }
 
   reviewScratch(cx) {
@@ -810,10 +1030,11 @@ export default class Takt extends View {
     return v_flex().flex_none().p(12).gap(6).rounded(10).bg(t.raised)
       .child(div().font_semibold().child(action.title))
       .child(div().text_size(12).text_color(t.muted).child(hostName(action.host)))
-      .when(!!action.impact, el => el.child(div().text_size(12).child(action.impact)))
+      .when(!!action.note, el => el.child(div().text_size(12).child(action.note)))
+      .when(!!action.impact, el => el.child(div().text_size(12).when(!!action.note, el => el.text_color(t.muted)).child(action.impact)))
       .child(h_flex().justify_end().gap(6)
-        .child(button("cancel", "Cancel", cx => { this.pending = null; cx.notify(); }, t))
-        .child(button("confirm", "Confirm", cx => {
+        .child(button("cancel", action.no || "Cancel", cx => { this.pending = null; cx.notify(); }, t))
+        .child(button("confirm", action.yes || "Confirm", cx => {
           if (this.pending !== action) return;
           this.pending = null;
           if (Date.now() < action.expires) this.fetchData(cx, action);
@@ -821,24 +1042,39 @@ export default class Takt extends View {
         }, t).text_color(t.accent).bg(t.background)));
   }
 
-  machineAction(m, title, args, cx) {
+  machineAction(m, title, args, cx, more = {}) {
     if (this.demo || this.data?.demo || this.busy || this.pending || this.view !== "fleet" ||
         target() !== this.host || !this.data?.rows.includes(m) || m.kind !== "machine" ||
         !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(m.title)) return;
-    this.confirmFleet(title + " on " + m.title + "?", args, cx);
+    this.confirmFleet(more.title || title + " on " + m.title + "?", args, cx, {key: "m:"+m.title, doing: "Changing " + m.title + "…", ...more});
+  }
+
+  wake(m, cx) {
+    if (!this.data?.job_actions) return this.machineAction(m, "Wake", ["wake",m.title], cx, {doing: "Waking " + m.title + "…", tell: true, timeout: 200000});
+    this.machineAction(m, "Wake", ["wake",m.title,"--no-wait"], cx, {doing: "Waking " + m.title + "…", wake: m.title,
+      events: (this.data.log || []).filter(r => r.kind === "event").map(r => r.id)});
+  }
+
+  // Under its jobs a machine sleeps only once they are back in the queue.
+  sleep(m, cx) {
+    const h = m.host, manage = !!this.data?.job_actions;
+    this.machineAction(m, "Request sleep", ["sleep",m.title,...(manage && h.requeue ? ["--requeue"] : [])], cx,
+      {title: "Put " + m.title + " to sleep?", note: manage ? h.sleep_ask : "", doing: "Putting " + m.title + " to sleep…",
+        yes: "Sleep", no: "Leave it awake", tell: true});
   }
 
   eventAction(r, action, cx) {
     if (!this.data?.panel_actions || !this.data.log?.includes(r) || r.kind !== "event" ||
         !/^[1-9][0-9]*$/.test(r.id) || !(action === "dismiss" || (action === "retry" && r.retryable))) return;
-    this.confirmFleet((action === "retry" ? "Retry " : "Dismiss ") + r.title + "?", ["panel",action,r.id], cx);
+    this.confirmFleet((action === "retry" ? "Retry " : "Dismiss ") + r.title + "?", ["panel",action,r.id], cx,
+      {doing: action === "retry" ? "Retrying…" : "Dismissing…"});
   }
 
-  confirmFleet(title, args, cx) {
-    if (this.demo || !this.data || this.data.demo || this.busy || this.pending || this.view !== "fleet" ||
+  confirmFleet(title, args, cx, more = {}) {
+    if (this.demo || !this.data || this.data.demo || this.busy || this.acting || this.pending || this.view !== "fleet" ||
         target() !== this.host) return;
     this.pending = {
-      host: this.host, token: this.token, expires: Date.now() + 30000,
+      ...more, host: this.host, token: this.token, expires: Date.now() + 30000,
       title, impact: "takt " + args.join(" "), args
     };
     this.watchConfirmation(this.pending, cx);
@@ -858,14 +1094,14 @@ export default class Takt extends View {
   settings(m, t) {
     const h = m.host;
     const box = v_flex().flex_none().gap(6).p(10).bg(t.raised).rounded(8).text_size(12);
-    const toggle = (name, key, on, reason) => {
+    const toggle = (name, key, on, reason, more) => {
       const mode = on ? "off" : "on";
       const title = "Turn " + name + " " + mode;
       box.child(h_flex().items_center().gap(6)
         .child(label(name).flex_1())
         .child(reason ? label("Unavailable").text_color(t.muted) :
           button(key, on ? "On" : "Off", cx => this.machineAction(m, title,
-            ["machine", "set", m.title, "--" + key, mode], cx), t).bg(t.background).text_color(on ? t.green : t.muted)));
+            ["machine", "set", m.title, "--" + key, mode], cx, more), t).bg(t.background).text_color(on ? t.green : t.muted)));
       if (reason) box.child(div().text_color(t.muted).child(reason));
     };
     const adjust = (key, name, suffix) => {
@@ -882,7 +1118,9 @@ export default class Takt extends View {
         .child(button(key+"-reset", "Reset", cx => this.machineAction(m, "Reset " + name,
           ["machine","set",m.title,"--"+key,"default"],cx),t)));
     };
-    toggle("Take jobs", "jobs", !h.paused);
+    toggle("Run jobs here", "jobs", !h.paused, "", h.paused ? {title: "Turn on Run jobs here on " + m.title + "?", doing: "Turning jobs on for " + m.title + "…"}
+      : {title: "Turn off Run jobs here on " + m.title + "?", note: h.jobs_off_ask, doing: "Stopping the jobs on " + m.title + "…", tell: true});
+    if (h.jobs_note) box.child(div().text_color(t.muted).child(h.jobs_note));
     if (!h.coordinator) {
       toggle("Auto-sleep", "auto-sleep", h.auto_sleep, h.sleep_block);
       if (!h.sleep_block) adjust("auto-sleep-after","Idle minutes","m");
@@ -899,8 +1137,8 @@ export default class Takt extends View {
     const actions = h_flex().gap(6);
     if (h.online) actions.child(button("check", "Check again", cx =>
       this.machineAction(m, "Check readiness", ["machine", "check", m.title], cx), t).bg(t.background));
-    if (h.online && !h.coordinator && !h.sleep_block) actions.child(button("sleep", "Sleep", cx =>
-      this.machineAction(m, "Request sleep", ["sleep", m.title], cx), t).bg(t.background));
+    if (h.online && !h.coordinator && !h.sleep_block) actions.child(button("sleep", "Sleep now", cx =>
+      this.sleep(m, cx), t).bg(t.background));
     if (this.data.panel_actions) {
       const group = this.data.rows.filter(r => r.kind === "machine" && r.group === m.group);
       const idx = group.indexOf(m);
@@ -911,15 +1149,17 @@ export default class Takt extends View {
   }
 
   job(j, t, width = this.width) {
-    const key = j.kind + "-" + j.id;
-    const card = this.expanded.has(key) ? expandedJob(j,width,t) : jobCard(j,width,t);
+    // A row stays open when its job leaves the queue and starts.
+    const key = (j.kind === "recent" ? "recent-" : "job-") + j.id;
+    if (this.expanded.has(key)) return expandedJob(j, width, t, cx => {
+      this.expanded.delete(key);
+      if (this.log?.id === j.id) this.log = null;
+      cx.notify();
+    }, this.jobControls(j,t));
+    const card = jobCard(j,width,t);
     if (!j.id) return card;
     return v_flex().id(key).flex_none().cursor_pointer()
-      .on_click((_, cx) => {
-        if (this.expanded.has(key)) this.expanded.delete(key);
-        else this.expanded.add(key);
-        cx.notify();
-      }).child(card);
+      .on_click((_, cx) => { this.expanded.add(key); cx.notify(); }).child(card);
   }
 
   toggleLog() {
@@ -984,6 +1224,12 @@ export default class Takt extends View {
       .child(label(summary).font_semibold())
       .child(label(this.data.wait || "").text_color(t.muted));
     content.child(counts);
+    for (const problem of this.data.problems || []) content.child(div().pt(4).text_size(12).text_color(t.amber).child(problem));
+    // What came of something whose row is gone, or that has none.
+    const has = key => !!key && (key.startsWith("m:") ? hosts.some(m => m.title === key.slice(2))
+      : [...running,...queue,...(this.data.log || [])].some(r => r.id === key.slice(2) && jobButtons(r).length));
+    for (const key of new Set([this.acting?.key, ...this.said.keys()]))
+      if (key !== undefined && !has(key)) content.children(this.note(key,t));
     if (this.data.draining) content.child(div().text_color(t.amber).child("Draining · no new jobs start"));
     if (this.data.pending_pairs) {
       const pairs = v_flex().flex_none().gap(5).p(10).mt(8).rounded(8).bg(t.raised)
@@ -999,7 +1245,7 @@ export default class Takt extends View {
           if (!/^[A-Z2-9]{3}-?[A-Z2-9]{3}$/.test(code)) { this.invalidCode = true; cx.notify(); return; }
           this.invalidCode = false;
           this.code = null;
-          this.confirmFleet(action === "approve" ? "Allow the machine with this code to join?" : "Deny this request?",[action,code],cx);
+          this.confirmFleet(action === "approve" ? "Allow the machine with this code to join?" : "Deny this request?",[action,code],cx,{doing: "Answering the request…"});
         };
         pairs.child(div().text_size(12).child("Enter the code from the machine you want to join."))
           .child(Input.new(this.code).h(32).px(6).rounded(5).bg(t.background))

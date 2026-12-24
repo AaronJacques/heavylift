@@ -9,7 +9,9 @@ const source = await readFile(new URL("mods/takt/main.js", import.meta.url), "ut
 
 async function setup(props = {}, checking = false) {
   const commands = [], tasks = [], timers = [];
-  const host = { name: "remote", result: null, panes: [] };
+  const host = { name: "remote", result: null, panes: [], visible: true, scroll: {
+    y: 0, items: [], offset() { return {x: 0, y: this.y}; }, viewport_size: () => ({width: 300, height: 100}),
+    content_size: () => ({width: 300, height: 400}), scroll_to_item(i) { this.items.push(i); } } };
   const cx = {
     spawn(task) { tasks.push(task(cx)); },
     notify() {},
@@ -17,7 +19,7 @@ async function setup(props = {}, checking = false) {
   };
   const imports = {
     "gpui-kit": { View: class {}, div: null, svg: null, image: null, PathBuilder: null },
-    "gpui-base": { Switch: null, h_flex: null, v_flex: null, InputState: { new: () => {
+    "gpui-base": { Switch: null, h_flex: null, v_flex: null, ScrollHandle: { new: () => host.scroll }, InputState: { new: () => {
       const handlers = {};
       let text = "";
       return { on(event, fn) { handlers[event] = fn; }, value: () => text, set_value(next) { text = next; }, focus() {},
@@ -26,7 +28,7 @@ async function setup(props = {}, checking = false) {
     "herdr": {
       layout:null, layouts:null, shared:null, appHome:null, readTextFile:null, closeOverlay:null,
       checking: () => checking,
-      window: () => ({ visible: true }),
+      window: () => ({ visible: host.visible }),
       theme: () => ({}),
       props: () => props,
       spaces: () => [{ id: "s1", active: true, machine: host.name }, { id: "s2", machine: "other" }],
@@ -37,12 +39,14 @@ async function setup(props = {}, checking = false) {
         const data = { view: props.view || "fleet", rows: [
           { title: "Test", provider: "claude", account: "Work", name: "Work", switch: true, auto: false }
         ] };
+        const answer = host.answers?.[argv[0]];
+        if (answer) return typeof answer === "function" ? answer(argv) : answer;
         return host.result || { code: 0, stdout: JSON.stringify(data) };
       },
     },
   };
   const context = createContext();
-  const mod = new SourceTextModule(source + "\nexport { priorityColor, shares, logSummary, summaryStats, statSpace, jobColumns, sidebarPlan, queueLabel, liveState, jobInfo, jobFields, memory };", { context });
+  const mod = new SourceTextModule(source + "\nexport { priorityColor, shares, logSummary, summaryStats, statSpace, jobColumns, sidebarPlan, queueLabel, liveState, jobInfo, jobFields, memory, jobButtons, mergeLog, logHint, said };", { context });
   await mod.link(name => new SyntheticModule(Object.keys(imports[name]), function() {
     for (const [key, fn] of Object.entries(imports[name])) this.setExport(key, fn);
   }, { context }));
@@ -363,6 +367,11 @@ test("expanded jobs follow the web field order and values", async () => {
     [{state:"queued",wait_reason:"CPU · memory"}, {}, {kind:"queue",warning:"CPU · memory",job}],
     [{state:"done",exit_code:0,peak_gpu_mem_mb:512}, {}, {kind:"recent",badge:"done",job:{...job,peak_gpu_mem_mb:512}}],
     [{state:"queued",attached_to:"one"}, {}, {kind:"queue",job:{...job,shares:"one"}}],
+    [{state:"running",machine:"laptop",place_note:"on the fallback machine laptop: win-pc is offline"}, {},
+      {kind:"job",machine:"laptop",job:{...job,placed:"on the fallback machine laptop: win-pc is offline"}}],
+    [{state:"queued",place_note:"from its last run"}, {}, {kind:"queue",job:{...job,placed:"from its last run"}}],
+    [{state:"done",exit_code:0,artifacts_missing:"no file matches dist"}, {},
+      {kind:"recent",badge:"done",job:{...job,artifacts:"didn't come back: no file matches dist"}}],
   ]) {
     const fields = [...web({...base,...j},use).matchAll(/<dt>(.*?)<\/dt><dd[^>]*>(.*?)<\/dd>/g)];
     assert.deepEqual(Array.from(helpers.jobFields({id:base.id,...row}), pair=>Array.from(pair)),
@@ -522,4 +531,238 @@ test("an account confirmation stays tied to the visible row through a background
   await Promise.all(tasks);
   assert.equal(view.pending?.title, "Switch Test to Work?");
   assert.equal(view.data.rows[0], row);
+});
+
+const A = "20260101-000000-0000000a", B = "20260101-000000-0000000b", C = "20260101-000000-0000000c";
+// A Fleet with one machine, a running job and two queued ones.
+async function managed(data = {}) {
+  const all = await setup();
+  const rows = [
+    {kind:"machine", title:"win-pc", host:{online:true, sleep_ask:"1 running job goes back.", jobs_off_ask:"1 running job goes back.", requeue:true}},
+    {kind:"job", id:A, title:"build", badge:"running", machine:"win-pc", ask:"It runs on win-pc and stops now."},
+    {kind:"queue", id:B, title:"lint", badge:"queued", down:C, ask:"It leaves the queue."},
+    {kind:"queue", id:C, title:"docs", badge:"queued", up:B, ask:"It leaves the queue."},
+  ];
+  const fleet = {view:"fleet", admin:true, panel_actions:true, job_actions:true, rows, log:[], ...data};
+  all.host.answers = {panel: () => ({code:0, stdout:JSON.stringify(fleet)})};
+  all.settle = async () => { for (let n = 0; n < all.tasks.length; n++) await all.tasks[n]; };
+  all.view.fetchData(all.cx);
+  await all.settle();
+  all.commands.length = all.timers.length = 0;
+  all.row = id => all.view.data.rows.find(r => r.id === id || r.title === id);
+  all.confirm = async () => {
+    const action = all.view.pending;
+    all.view.pending = null;
+    all.view.fetchData(all.cx, action);
+    await all.settle();
+  };
+  all.fleet = fleet;
+  all.ran = () => all.commands.filter(c => c[1] !== "panel").map(c => c.slice(1).join(" "));
+  return all;
+}
+
+test("job buttons follow the job and the coordinator", async () => {
+  const {helpers} = await setup();
+  const names = j => Array.from(helpers.jobButtons({id:A,...j}));
+  assert.deepEqual(names({kind:"job",badge:"running"}), ["log","cancel"]);
+  assert.deepEqual(names({kind:"queue",badge:"queued",up:B,down:C}), ["log","up","down","cancel"]);
+  assert.deepEqual(names({kind:"queue",badge:"queued",down:C}), ["log","down","cancel"]);
+  assert.deepEqual(names({kind:"recent",badge:"done"}), ["log"]);
+  assert.deepEqual(names({kind:"recent",badge:"queued"}), [], "a live job has its buttons on its own row");
+  assert.deepEqual(names({kind:"queue",id:undefined}), [], "an upload has no ID");
+  assert.deepEqual(names({kind:"queue",id:"--help"}), []);
+  for (const data of [{job_actions:false}, {demo:true}]) {
+    const {view, cx, row, ran} = await managed(data);
+    for (const what of ["log","up","down","cancel"]) view.jobAction(row(B), what, cx);
+    assert.deepEqual([view.pending, view.log, view.acting], [null, null, null]);
+    assert.deepEqual(ran(), []);
+  }
+});
+
+test("moving a job is one click, past the neighbour the person saw", async () => {
+  const {view, cx, row, ran, settle, host} = await managed();
+  view.jobAction(row(B), "up", cx);
+  assert.deepEqual(ran(), [], "nothing is above it");
+  view.jobAction(row(B), "down", cx);
+  assert.equal(view.acting.key, "j:"+B);
+  view.jobAction(row(C), "up", cx);
+  await settle();
+  assert.deepEqual(ran(), [`move ${B} down --past ${C} remote`], "one action at a time");
+  assert.equal(view.acting, null);
+  host.answers.move = {code:1, stdout:"", stderr:"takt: the queue changed\n"};
+  view.jobAction(row(C), "up", cx);
+  await settle();
+  assert.deepEqual({...view.said.get("j:"+C)}, {bad:true, text:"the queue changed"});
+  assert.equal(view.data.rows.length, 4, "the fleet stays visible after a refusal");
+  assert.equal(view.problem, null);
+});
+
+test("cancelling a job asks first, and the question expires", async () => {
+  const {view, cx, row, ran, confirm, timers} = await managed();
+  view.jobAction(row(A), "cancel", cx);
+  assert.equal(view.pending.title, "Cancel build?");
+  assert.equal(view.pending.note, "It runs on win-pc and stops now.");
+  assert.deepEqual([view.pending.no, view.pending.yes], ["Keep it", "Cancel job"]);
+  view.pending.expires = Date.now() - 1;
+  timers.pop()();
+  assert.equal(view.pending, null);
+  assert.deepEqual(ran(), []);
+  view.fetchData(cx);
+  await Promise.resolve();
+  view.jobAction(row(A), "cancel", cx);
+  await confirm();
+  assert.deepEqual(ran(), [`cancel ${A} remote`]);
+});
+
+test("a machine sleeps under its jobs only once they are back in the queue", async () => {
+  for (const [data, want, note] of [[{}, "sleep win-pc --requeue remote", "1 running job goes back."], [{job_actions:false}, "sleep win-pc remote", ""]]) {
+    const {view, cx, row, ran, confirm, host} = await managed(data);
+    host.answers.sleep = {code:0, stdout:"takt: win-pc is going to sleep. The job it ran went back to the queue. Run jobs here is off there now. takt wake win-pc brings it back, and takt machine set win-pc --jobs on lets it run jobs again.\n"};
+    view.sleep(row("win-pc"), cx);
+    assert.equal(view.pending.title, "Put win-pc to sleep?");
+    assert.equal(view.pending.note, note);
+    await confirm();
+    assert.deepEqual(ran(), [want]);
+    const {bad, text} = view.said.get("m:win-pc");
+    assert.deepEqual([bad, text], [false, "win-pc is going to sleep. The job it ran went back to the queue. Run jobs here is off there now."]);
+    for (const [online, said] of [[true, true], [false, true], [true, false]]) {
+      row("win-pc").host.online = online;
+      view.watchWaking();
+      assert.equal(view.said.has("m:win-pc"), said, "it says so until the machine slept and is back");
+    }
+  }
+});
+
+test("refreshes go on while a machine falls asleep, and another host shows none of it", async () => {
+  const {view, cx, row, host, tasks, commands} = await managed();
+  let done;
+  host.answers.sleep = () => new Promise(resolve => { done = resolve; });
+  view.sleep(row("win-pc"), cx);
+  const action = view.pending;
+  view.pending = null;
+  view.fetchData(cx, action);
+  assert.match(view.acting.text, /^Putting win-pc to sleep/);
+  view.fetchData(cx);
+  await tasks.at(-1);
+  assert.equal(commands.at(-1)[1], "panel");
+  assert.ok(view.acting, "a refresh doesn't end it");
+  view.jobAction(row(A), "cancel", cx);
+  assert.equal(view.pending, null, "one action at a time");
+  view.reset("remote", "accounts");
+  assert.ok(view.acting, "nor does the other tab");
+  view.reset("other", "fleet");
+  assert.equal(view.acting, null);
+  done({code:1, stdout:"", stderr:"takt: it failed"});
+  await Promise.all(tasks);
+  assert.equal(view.said.size, 0, "what happened on one host isn't said on another");
+});
+
+test("jobs held on a machine out of reach are named", async () => {
+  const {view, cx, row, host, confirm} = await managed();
+  host.answers.machine = {code:0, stdout:`takt: jobs off on win-pc since 12:03: Takt starts nothing there and doesn't sleep or wake it; Takt can't reach it, and 1 job may still run there, so Takt doesn't start it twice (takt cancel ${A} gives it up). takt machine set win-pc --jobs on lets it run jobs again\n`};
+  view.machineAction(row("win-pc"), "Turn Run jobs here off", ["machine","set","win-pc","--jobs","off"], cx, {tell:true});
+  await confirm();
+  const say = view.said.get("m:win-pc");
+  assert.ok(say.bad);
+  assert.match(say.text, new RegExp(`takt cancel ${A} gives it up\\)\\.$`));
+});
+
+test("waking goes on without the command, until the machine is there or its event says why not", async () => {
+  for (const [change, want] of [
+    [f => { f.rows[0].host.online = true; }, {text:"win-pc is awake"}],
+    [f => { f.log.push({kind:"event",id:"8",machine:"win-pc",title:"win-pc",detail:"didn't come back"}); }, {bad:true,text:"didn't come back"}],
+  ]) {
+    const all = await managed({log:[{kind:"event",id:"7",machine:"win-pc",title:"win-pc",detail:"an older one"}]});
+    const {view, cx, row, ran, confirm, fleet, settle} = all;
+    fleet.rows[0].host.online = false;
+    view.data.rows[0].host.online = false;
+    view.wake(row("win-pc"), cx);
+    await confirm();
+    assert.deepEqual(ran(), ["wake win-pc --no-wait remote"]);
+    assert.ok(view.waking.has("win-pc"));
+    change(fleet);
+    view.fetchData(cx);
+    await settle();
+    assert.equal(view.waking.size, 0);
+    assert.deepEqual({...view.said.get("m:win-pc")}, want);
+  }
+  const {view, cx, row, ran, confirm} = await managed({job_actions:false});
+  view.wake(row("win-pc"), cx);
+  await confirm();
+  assert.deepEqual(ran(), ["wake win-pc remote"], "an older coordinator knows no --no-wait");
+});
+
+test("a log is read once someone opens it, as text, from where it stopped", async () => {
+  const {view, cx, row, ran, settle, host, timers} = await managed();
+  const parts = [
+    {offset:0, next:30, size:60, state:"running", text:"<img onerror=x>\n", open:""},
+    {offset:30, next:60, size:60, state:"running", text:"two\n", open:"chunk 1"},
+    {offset:60, next:60, size:60, state:"running", text:"", open:"chunk 2"},
+    {offset:60, next:70, size:70, state:"done", text:"three\n", open:""},
+  ];
+  host.answers.logs = () => ({code:0, stdout:JSON.stringify(parts.shift())});
+  assert.deepEqual(ran(), []);
+  view.jobAction(row(A), "log", cx);
+  const step = async () => { timers.pop()(); await settle(); };
+  await settle();
+  assert.equal(view.log.log.text, "<img onerror=x>\n");
+  await step();
+  assert.deepEqual([view.log.log.text, view.log.log.open], ["<img onerror=x>\ntwo\n", "chunk 1"]);
+  assert.equal(host.scroll.items.length, 1, "someone who scrolled up stays there");
+  host.scroll.y = 300;
+  await step();
+  assert.equal(host.scroll.items.length, 2, "at its end the log follows");
+  assert.equal(view.log.log.open, "chunk 2", "the open line is replaced");
+  await step();
+  assert.equal(view.log.log.text, "<img onerror=x>\ntwo\nthree\n");
+  assert.deepEqual(ran(), [`logs ${A} --json remote`, `logs ${A} --json --offset 30 remote`, `logs ${A} --json --offset 60 remote`, `logs ${A} --json --offset 60 remote`]);
+  assert.equal(timers.length, 0, "a job that ended writes no more");
+  view.jobAction(row(A), "log", cx);
+  assert.equal(view.log, null, "the button closes it too");
+});
+
+test("a log ends with its host and says why it can't be read", async () => {
+  const {view, cx, row, ran, settle, host, timers} = await managed();
+  host.answers.logs = {code:0, stdout:JSON.stringify({offset:0, next:2, size:2, state:"running", text:"a\n"})};
+  view.jobAction(row(A), "log", cx);
+  await settle();
+  host.visible = false;
+  timers.pop()();
+  assert.equal(ran().length, 1, "a hidden window reads nothing");
+  host.visible = true;
+  host.name = "other";
+  timers.pop()();
+  assert.equal(view.log, null);
+  assert.equal(ran().length, 1);
+  host.name = "remote";
+  host.answers.logs = {code:1, stdout:"", stderr:"takt: the log was removed after 14 days\n"};
+  view.jobAction(row(A), "log", cx);
+  await settle();
+  assert.equal(view.log.hint, "the log was removed after 14 days");
+  assert.equal(timers.length, 0);
+});
+
+test("logs merge as on the web dashboard", async () => {
+  const {helpers} = await setup();
+  const html = await readFile(new URL("../../../internal/coord/dashboard.html", import.meta.url), "utf8");
+  const start = html.indexOf("function mergeLog(");
+  const web = runInNewContext("(" + html.slice(start, html.indexOf("\n}",start)+2) + ")");
+  const before = {text:"one\n", next:4, cut:false};
+  for (const [log, part] of [
+    [null, {offset:0,next:4,size:9,state:"running",text:"one\n",open:"tw"}],
+    [null, {offset:90,next:94,size:94,state:"done",text:"end\n"}],
+    [before, {offset:4,next:8,size:8,state:"running",text:"two\n",open:"50%"}],
+    [before, {offset:0,next:2,size:2,state:"queued",text:"a\n"}],
+    [before, {offset:4,next:9000,size:9000,state:"done",text:"x\n".repeat(3000)}],
+    [before, {offset:4,next:300004,size:300004,state:"done",text:"y".repeat(299000)+"\nlast\n"}],
+  ]) assert.deepEqual({...helpers.mergeLog(log,part)}, {...web(log,part)});
+  assert.equal(helpers.logHint(A,{text:"",open:"",over:true}), "It wrote no output");
+  assert.equal(helpers.logHint(A,{text:"a",cut:true}), "Earlier lines: takt logs "+A);
+});
+
+test("a refusal is one plain line", async () => {
+  const {helpers} = await setup();
+  assert.equal(helpers.said("takt: \u001b[31mno\u001b[0m\n  such job\u202e\n"), "no such job");
+  assert.equal(helpers.said(undefined), "");
+  assert.equal(helpers.said("x".repeat(999)).length, 400);
 });
