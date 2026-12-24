@@ -28,7 +28,7 @@ Binding is late: a job stays in the central queue until a machine has room, and 
 
 ## Queue order and priority classes
 
-Four priority classes: `P0` (landing a change), `P1` (checks, the default), `P2` (exploration), `P3` (idle). The queue is ordered by priority, then age. To keep a steady stream of checks from holding exploration back forever, a `P2` or `P3` job that has waited 30 minutes queues one class higher (`P3` as `P2`, `P2` as `P1`); `P1` never ages into `P0`, which stays for landing. A job that can't be placed doesn't block the jobs behind it: each scheduling pass considers every queued job, so a small job runs as soon as it fits somewhere (no head-of-line blocking).
+Four priority classes: `P0` (landing a change), `P1` (checks, the default), `P2` (exploration), `P3` (idle). The queue is ordered by priority, then age. To keep a steady stream of checks from holding exploration back forever, a `P2` or `P3` job that has waited 30 minutes queues one class higher (`P3` as `P2`, `P2` as `P1`); `P1` never ages into `P0`, which stays for landing. The dashboard and `takt status --json` list the queue in this order; `takt status` lists your own jobs first, the newest on top. A job that can't be placed doesn't block the jobs behind it: each scheduling pass considers every queued job, so a small job runs as soon as it fits somewhere (no head-of-line blocking).
 
 Takt never stops a running job to make room for a more urgent one. A higher priority starts first when room frees up, and gets a larger CPU weight while it runs. Only a machine short of memory sends a job back to the queue ([below](#when-memory-runs-short)).
 

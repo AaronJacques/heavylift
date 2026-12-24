@@ -2380,6 +2380,7 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 		}
 		ms = append(ms, item)
 	}
+	sched.SortQueue(queued, now)
 	order := c.machineOrder(machines)
 	model.SortMachines(ms, func(m model.MachineStatus) model.Machine { return m.Machine }, order)
 	for i := range queued {

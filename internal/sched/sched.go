@@ -620,15 +620,8 @@ func Plan(snap Snapshot) []Action {
 	used := UsageOf(snap.Machines, snap.Running, snap.History, now)
 	// What jobs held this round for a machine being woken will take on it.
 	waking := map[string]Usage{}
-	// Queue order: priority, aged (see queuePriority), then age.
-	queued := append([]model.Job(nil), snap.Queued...)
-	sort.SliceStable(queued, func(i, j int) bool {
-		pi, pj := queuePriority(queued[i], now), queuePriority(queued[j], now)
-		if pi != pj {
-			return pi > pj
-		}
-		return queued[i].CreatedAt.Before(queued[j].CreatedAt)
-	})
+	queued := slices.Clone(snap.Queued)
+	SortQueue(queued, now)
 
 	// Machines whose GPU a job ahead in the queue waits for: jobs behind it
 	// don't take GPU memory there, or small ones arriving one after the
