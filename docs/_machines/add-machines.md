@@ -122,7 +122,7 @@ sudo ./takt-darwin-arm64 setup --coordinator-only --builds "$PWD"
 
 The coordinator serves them, and workers move to its version by themselves. Later builds go in with `sudo ./takt-darwin-arm64 system update --builds "$PWD"`. Both refuse a folder of another version than the `takt` that installs it, and leave the builds that are there. Without `--builds`, a build of your own is refused once the coordinator serves another version's, since the other machines would be left on that.
 
-A Mac that already is a worker of another fleet, or still runs jobs, is refused until it has left or they have ended.
+A Mac that already is a worker of another fleet, or still runs jobs, is refused until it has left or they have ended. One that was a worker of its own fleet stops being one, and its Linux VM stops too. The VM images, Tart and the job caches stay until `takt uninstall`; setup lists them.
 
 ## What Takt keeps on a machine
 

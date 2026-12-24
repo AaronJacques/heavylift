@@ -154,3 +154,24 @@ func (o Options) coordinatorNotes(sys paths.System) []string {
 	custom, _ := exec.Command("pmset", "-g", "custom").Output()
 	return append(coordinatorNotes(fileVaultOn(), string(custom)), o.noBuildsNote(sys)...)
 }
+
+// Leftovers says what stays of the jobs a Mac ran once it is a coordinator
+// only, and how to be rid of it: no worker is left to tidy up after them.
+func Leftovers(person string) (lines []string) {
+	sys, _ := installedOrNew()
+	var kept []string
+	for _, p := range []string{filepath.Join(sys.Home, ".tart"), filepath.Join(sys.Bin, "tart.app"), sys.Cache} {
+		if exists(p) {
+			kept = append(kept, p)
+		}
+	}
+	if len(kept) > 0 {
+		lines = append(lines, "what its jobs left stays until takt uninstall: "+strings.Join(kept, ", "))
+	}
+	if home, _, _, err := LookupPerson(person); err == nil && person != "" && person != "root" {
+		if tart := filepath.Join(home, ".tart"); exists(tart) {
+			lines = append(lines, tart+" stays, with the VM images Takt has there: it uses them no more")
+		}
+	}
+	return lines
+}

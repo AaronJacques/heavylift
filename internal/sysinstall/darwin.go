@@ -59,7 +59,7 @@ func LookupPerson(name string) (home string, uid, gid int, err error) {
 // install moved in. The worker daemon starts once it has joined. A
 // coordinator-only Mac gets no worker, no Tart and no sudo rule, and its
 // power settings stay as they are.
-func Install(o Options) (paths.System, Result, error) {
+func Install(o Options) (_ paths.System, _ Result, err error) {
 	var res Result
 	if euid() != 0 {
 		return paths.System{}, res, ErrNeedAdmin
@@ -77,10 +77,18 @@ func Install(o Options) (paths.System, Result, error) {
 		return sys, res, err
 	}
 	if sys.CoordinatorOnly() {
-		// No worker is left to follow them.
-		if jobs := append(RunningPersonJobs(o.person()), runningJobsIn(filepath.Join(sys.Cache, "jobs"), runnerAlive)...); len(jobs) > 0 {
-			return sys, res, fmt.Errorf("%d job(s) still run here, %s first: takt setup again once they ended (takt cancel ends one)", len(jobs), jobs[0].JobID)
+		workers := macWorkers(o.person())
+		if err := endWorker(workers.stop, workers.start, func() []PersonJob {
+			return append(RunningPersonJobs(o.person()), runningJobsIn(filepath.Join(sys.Cache, "jobs"), runnerAlive)...)
+		}); err != nil {
+			return sys, res, err
 		}
+		defer func() {
+			if now, _ := paths.SystemInstall(); err != nil && !now.CoordinatorOnly() {
+				workers.start() // the Mac is still what it was
+			}
+		}()
+		stopLinuxVM(sys)
 	}
 	sys.Users = addUser(sys.Users, o.person())
 	cache, note, err := applyCacheOption(o.Cache, sys.Cache)
@@ -235,6 +243,66 @@ func bootstrap(label string) error {
 	return last
 }
 
+// macWorkerServices are this Mac's workers, by launchd domain and plist: the
+// system install's, and the person's own.
+type macWorkerServices []struct{ domain, plist string }
+
+func macWorkers(person string) (out macWorkerServices) {
+	add := func(domain, plist string) {
+		if exists(plist) {
+			out = append(out, struct{ domain, plist string }{domain, plist})
+		}
+	}
+	add("system", DaemonPlistPath(WorkerLabel))
+	if home, uid, _, err := LookupPerson(person); err == nil && person != "" {
+		add(fmt.Sprintf("gui/%d", uid), filepath.Join(home, "Library", "LaunchAgents", WorkerLabel+".plist"))
+	}
+	return out
+}
+
+// stop ends them, and returns once they are gone: until then one may still
+// take a job.
+func (w macWorkerServices) stop() {
+	for _, s := range w {
+		target := s.domain + "/" + WorkerLabel
+		_ = exec.Command("launchctl", "bootout", target).Run()
+		for end := time.Now().Add(30 * time.Second); exec.Command("launchctl", "print", target).Run() == nil && time.Now().Before(end); {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+}
+
+func (w macWorkerServices) start() {
+	for _, s := range w {
+		if exists(s.plist) {
+			_ = exec.Command("launchctl", "bootstrap", s.domain, s.plist).Run()
+		}
+	}
+}
+
+// endWorker stops this Mac's worker for good, unless a job runs here: no
+// worker would be left to follow it. A worker takes a job at any time, so it
+// stops first and is started again when it turns out to have one.
+func endWorker(stop, start func(), running func() []PersonJob) error {
+	jobs := running()
+	if len(jobs) == 0 {
+		stop()
+		if jobs = running(); len(jobs) == 0 {
+			return nil
+		}
+		start()
+	}
+	return fmt.Errorf("%d job(s) still run here, %s first: takt setup again once they ended (takt cancel ends one)", len(jobs), jobs[0].JobID)
+}
+
+// stopLinuxVM stops the account's Linux VM. It runs on a session of its own
+// and outlives the worker, which alone stops it when idle.
+func stopLinuxVM(sys paths.System) {
+	if tart := filepath.Join(sys.Home, ".local", "bin", "tart"); exists(tart) {
+		_ = exec.Command("sudo", "-n", "-u", sys.Account, "-H", tart, "stop", "takt-linux").Run()
+	}
+}
+
 // StartWorker (re)starts the worker daemon.
 func StartWorker() error { return bootstrap(WorkerLabel) }
 
@@ -326,10 +394,7 @@ func Uninstall(keepAccount bool, out func(string)) error {
 			out("removed " + DaemonPlistPath(label))
 		}
 	}
-	// Its VMs stop with it (the Linux VM runs on its own session).
-	if tart := filepath.Join(sys.Home, ".local", "bin", "tart"); exists(tart) {
-		_ = exec.Command("sudo", "-n", "-u", sys.Account, "-H", tart, "stop", "takt-linux").Run()
-	}
+	stopLinuxVM(sys)
 	if uid, _, err := macIDs(sys.Account); err == nil {
 		// What else runs as the account (a job's runner, a VM) ends: by
 		// its uid, never by a name pattern.

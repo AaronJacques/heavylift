@@ -84,13 +84,13 @@ sudo asks for your password once.
 	if runtime.GOOS != "windows" && out.String() != want {
 		t.Errorf("got:\n%s\nwant:\n%s", out, want)
 	}
-	p.runsJobs, p.moves, p.builds = true, true, "/b"
+	p.runsJobs, p.moves, p.builds, p.leftovers = true, true, "/b", []string{"what its jobs left stays"}
 	say, out = collect()
 	p.print(say, true)
 	if runtime.GOOS == "windows" {
 		return
 	}
-	for _, line := range []string{"this Mac's worker, now.takt.worker, and its sudo rule removed", "your own Takt install moved into it, and its LaunchAgents removed",
+	for _, line := range []string{"this Mac's worker, now.takt.worker, and its sudo rule removed", "your own Takt install moved into it, and its LaunchAgents removed", "what its jobs left stays",
 		"the builds for the fleet's machines in /var/db/takt/builds, copied from /b"} {
 		if !strings.Contains(out.String(), "· "+line+"\n") {
 			t.Errorf("it lacks %q:\n%s", line, out)

@@ -348,3 +348,68 @@ func TestANewCoordinatorSaysItHasNoBuilds(t *testing.T) {
 		t.Errorf("%v, %q", err, res.Notes)
 	}
 }
+
+// aJobStarts is a script that has the worker take a job, as this test's
+// process, while the install runs.
+func (m *fakeMac) aJobStarts() string {
+	ready := filepath.Join(m.root, "job")
+	m.write(filepath.Join(ready, "req.json"), `{"job_id":"20260102-030405-0a1b2c3d","attempt":1}`)
+	m.write(filepath.Join(ready, "pid"), strconv.Itoa(os.Getpid()))
+	jobs := filepath.Join(m.sys.Cache, "jobs")
+	return "[ -d '" + ready + "' ] && /bin/mkdir -p '" + jobs + "' && /bin/mv '" + ready + "' '" + jobs + "/20260102-030405-0a1b2c3d-r1'"
+}
+
+// A job that starts between the look for jobs and the worker's end keeps the
+// Mac a worker: the install refuses, and the worker goes on.
+func TestAJobThatStartsMeanwhileKeepsItsWorker(t *testing.T) {
+	m := newFakeMac(t)
+	m.wasWorker("https://127.0.0.1:7743")
+	m.program("launchctl", `case "$*" in "bootout system/`+WorkerLabel+`") `+m.aJobStarts()+`;; print*) exit 1;; esac`)
+	if _, err := m.install(Options{CoordinatorOnly: true}); err == nil || !strings.Contains(err.Error(), "1 job(s) still run here, 20260102-030405-0a1b2c3d first") {
+		t.Errorf("refused with %v", err)
+	}
+	if !exists(filepath.Join(m.sys.State, "worker.json")) || !exists(DaemonPlistPath(WorkerLabel)) || exists(cliLink) {
+		t.Error("it changed the Mac")
+	}
+	if log := m.log(); !strings.HasSuffix(log, "launchctl bootstrap system "+DaemonPlistPath(WorkerLabel)+"\n") {
+		t.Errorf("the worker wasn't started again:\n%s", log)
+	}
+}
+
+// So does an install that fails before the Mac has its new role.
+func TestAFailedInstallKeepsTheWorker(t *testing.T) {
+	m := newFakeMac(t)
+	m.wasWorker("https://127.0.0.1:7743")
+	if err := os.Remove(m.exe); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.install(Options{CoordinatorOnly: true}); err == nil {
+		t.Fatal("installed a program that isn't there")
+	}
+	if log := m.log(); !strings.HasSuffix(log, "launchctl bootstrap system "+DaemonPlistPath(WorkerLabel)+"\n") {
+		t.Errorf("the worker wasn't started again:\n%s", log)
+	}
+}
+
+// The Linux VM outlives the worker that would stop it, so the install does.
+// Its images stay, and setup says so first.
+func TestTheLinuxVMStopsWithItsWorker(t *testing.T) {
+	m := newFakeMac(t)
+	m.wasWorker("https://127.0.0.1:7743")
+	tart, images := filepath.Join(m.sys.Home, ".local", "bin", "tart"), filepath.Join(m.sys.Home, ".tart")
+	m.write(tart, "")
+	m.write(filepath.Join(images, "vms", "takt-linux", "disk.img"), "")
+	m.write(filepath.Join(m.home(), ".tart", "vms", "mine", "disk.img"), "")
+	said := Leftovers(ann)
+	if len(said) != 2 || !strings.Contains(said[0], images) || !strings.HasPrefix(said[1], filepath.Join(m.home(), ".tart")+" stays") {
+		t.Errorf("setup says %q", said)
+	}
+	if _, err := m.install(Options{CoordinatorOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	log := m.log()
+	worker, vm := strings.Index(log, "launchctl bootout system/"+WorkerLabel), strings.Index(log, "sudo -n -u takt -H "+tart+" stop takt-linux")
+	if worker < 0 || vm < worker {
+		t.Errorf("the VM wasn't stopped after the worker:\n%s", log)
+	}
+}

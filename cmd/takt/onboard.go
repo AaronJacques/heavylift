@@ -66,6 +66,8 @@ type setupPlan struct {
 	only, runsJobs, moves bool
 	builds                string
 	notes                 []string
+	// leftovers is what stays of the jobs it ran (sysinstall.Leftovers).
+	leftovers []string
 	// replaces is what goes on a Mac that uninstall doesn't bring back
 	// (sysinstall.Replaces).
 	replaces []string
@@ -174,6 +176,7 @@ func (p setupPlan) coordinatorOnlyLines() []string {
 	if p.runsJobs {
 		out = append(out, "this Mac's worker, "+sysinstall.WorkerLabel+", and its sudo rule removed")
 	}
+	out = append(out, p.leftovers...)
 	if p.person != "" && p.person != "root" {
 		out = append(out, fmt.Sprintf("you (%s) in the group takt, so you reach the coordinator", p.person))
 	}
@@ -583,6 +586,9 @@ func (w *wizard) onlyPlan(builds string) setupPlan {
 	p.runsJobs = ok && !sys.CoordinatorOnly()
 	_, err := os.Stat(worker.LinkConfigPath())
 	p.moves = !ok && (err == nil || coord.IsCoordinatorMachine(coord.DefaultStateDir()))
+	if p.runsJobs || p.moves {
+		p.leftovers = sysinstall.Leftovers(p.person)
+	}
 	return p
 }
 

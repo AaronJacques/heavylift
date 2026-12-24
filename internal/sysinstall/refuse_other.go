@@ -10,3 +10,6 @@ func Replaces(string) []string { return nil }
 
 // CoordinatorNotes is for a Mac so far.
 func CoordinatorNotes(Options) []string { return nil }
+
+// Leftovers is for a Mac so far.
+func Leftovers(string) []string { return nil }
