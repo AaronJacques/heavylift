@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"takt.now/takt/internal/coord"
 	"takt.now/takt/internal/link"
@@ -161,5 +162,18 @@ func TestRunsHereLineNamesTheCoordinatorOnce(t *testing.T) {
 	_, err = coord.NewClient(t.TempDir()).Submit(context.Background(), model.Job{Command: "true"})
 	if got := noAnswerMessage(err); got != "The coordinator on this machine doesn't answer." {
 		t.Fatalf("on this machine: %q", got)
+	}
+}
+
+// Two takt run of the same second, without a coordinator, are two jobs: the
+// time limit of one ended the other as well while they shared a name.
+func TestJobsWithoutACoordinatorHaveNamesOfTheirOwn(t *testing.T) {
+	now := time.Now()
+	a, b := localJobID(now), localJobID(now)
+	if a == b {
+		t.Errorf("both are %s", a)
+	}
+	if want := fmt.Sprintf("local-%d-", now.Unix()); !strings.HasPrefix(a, want) || !strings.HasPrefix(b, want) {
+		t.Errorf("%s and %s, want %s...", a, b, want)
 	}
 }

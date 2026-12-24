@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -741,6 +742,15 @@ func otherOS(j model.Job, goos string) bool {
 	return false
 }
 
+// localJobID names a job that takt run runs here without a coordinator. Its
+// scope and its processes are found by it (worker.StopAttempt), so another
+// takt run of the same second must get another.
+func localJobID(now time.Time) string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("local-%d-%x", now.Unix(), b)
+}
+
 // runsHereLine is what takt run says when no coordinator answered and the
 // job runs here instead: which coordinator, once, that it misses its
 // project's image when it has one, and the memory cap when there is one. The
@@ -982,7 +992,7 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	runInPlace := func(err error) {
 		fmt.Fprintln(os.Stderr, runsHereLine(err, jobReq.Needs.MemMB, asked.Container != nil, verbose))
 		res := worker.Exec(context.Background(), worker.ExecRequest{
-			JobID:      fmt.Sprintf("local-%d", time.Now().Unix()),
+			JobID:      localJobID(time.Now()),
 			Command:    jobReq.Command,
 			WorkDir:    *cwd,
 			Env:        jobReq.Env,

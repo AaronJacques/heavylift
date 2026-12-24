@@ -37,8 +37,9 @@ func jobRuntimeDirs(clean string, attempt int) []string {
 }
 
 // coordinatorJobID matches the ids the coordinator gives jobs
-// (20261129-022028-83022ff1). Anything else, such as the local-<time> jobs
-// `takt run` starts when the coordinator is down, is never reaped.
+// (20261129-022028-83022ff1). Anything else, such as the
+// local-<time>-<random> jobs `takt run` starts when the coordinator is down,
+// is never reaped.
 var coordinatorJobID = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$`)
 
 // ReapResult lists what Reap stopped, as "<job>-r<attempt>" keys.
