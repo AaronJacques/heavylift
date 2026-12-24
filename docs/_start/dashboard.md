@@ -58,6 +58,10 @@ Select the job. In **Queue**, the arrows move it past the job above or below it 
 
 Open the machine's **⋯** menu and select **Sleep now**. If jobs run there, the dashboard first says how many go back to the queue and start over. **Run jobs here** then stays off, so those jobs don't wake the machine again, until you turn it on. If a [fallback machine]({{ '/add-machines/' | relative_url }}#a-laptop-you-work-on) can take over, the question names it. Ending the jobs can take up to 45 seconds.
 
+## Can a laptop fill in for another machine?
+
+Turn on **Fallback** in its **⋯** menu. It then takes jobs only while no other machine that could run them can be reached or woken, and never GPU jobs. See [a laptop you work on]({{ '/add-machines/' | relative_url }}#a-laptop-you-work-on). Select a machine's figures to see its role, and **containers: cuda** where containers can use its NVIDIA card.
+
 ## Which agent started this job?
 
 Select a running job under its machine. The colored edge shows its priority. **Asked by** identifies the requester and session when available. **Project**, **Machine** and **Times** help you distinguish similar jobs.

@@ -62,6 +62,10 @@ type machinePanel struct {
 	SleepAsk   string `json:"sleep_ask,omitempty"`
 	JobsOffAsk string `json:"jobs_off_ask,omitempty"`
 	JobsNote   string `json:"jobs_note,omitempty"`
+	// Why it can't become a fallback machine, and "containers: cuda" for the
+	// GPU a container has proven to use there.
+	FallbackBlock string `json:"fallback_block,omitempty"`
+	ContainerGPU  string `json:"container_gpu,omitempty"`
 	// Requeue: jobs run here, so it sleeps only once they are back in the queue.
 	Requeue bool `json:"requeue,omitempty"`
 }
@@ -76,6 +80,12 @@ func machinePanelFor(m model.MachineStatus) *machinePanel {
 		KeepCores: m.KeepCores, KeepMem: m.KeepMemMB, SleepAfter: m.SleepAfterSec, Runs: m.Runs,
 	}
 	p.OS = map[string]string{"darwin": "macOS", "linux": "Linux", "windows": "Windows"}[m.OS]
+	if m.CommandPower && !m.Fallback {
+		p.FallbackBlock = "an overflow worker takes jobs when the others are full"
+	}
+	if m.Docker != nil && len(m.Docker.GPUCaps) > 0 {
+		p.ContainerGPU = "containers: " + clean(strings.Join(m.Docker.GPUCaps, ", "))
+	}
 	p.VRAM = m.VRAM
 	// Older coordinators may append pooled reservations to the NVIDIA
 	// readings. Keep their headroom and recover other cards from telemetry.

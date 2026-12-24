@@ -432,7 +432,7 @@ function drawer(cards, width, t) {
 
 // What a machine is, on hover.
 function machineTitle(name, host, open) {
-  return [name, host?.os, host?.coordinator && "Coordinator", host?.overflow && "Overflow worker", host?.fallback && "Fallback worker",
+  return [name, host?.os, host?.coordinator && "Coordinator", host?.overflow && "Overflow worker", host?.fallback && "Fallback worker", host?.container_gpu,
     open ? "Hide details" : "Show details"].filter(Boolean).join(" · ");
 }
 
@@ -471,7 +471,7 @@ function lane(panel, machine, jobs, width, t) {
     .child(div().flex_none().size(8).rounded(4).bg(dot))
     .child(label(machine.title).flex_1().font_semibold().text_size(14));
   if (open && h?.online) {
-    title.child(label([h.os,h.coordinator && "Coordinator", draining && "draining"].filter(Boolean).join(" · ")).text_size(12).text_color(t.muted));
+    title.child(label([h.os,h.coordinator && "Coordinator", draining && "draining", h.fallback && "Fallback worker", h.container_gpu].filter(Boolean).join(" · ")).text_size(12).text_color(t.muted));
   } else if (!open && machine.highlight && machine.stats?.length) {
     const room = statSpace(width, machine.title);
     const stats = summaryStats(machine.stats, room);
@@ -1128,6 +1128,7 @@ export default class Takt extends View {
     toggle("Interactive", "interactive", h.interactive);
     adjust("interactive-cores","Keep cores", "");
     adjust("interactive-mem","Keep MB", "M");
+    if (this.data.job_actions) toggle("Fallback", "fallback", h.fallback, h.fallback_block);
     for (const c of h.runs || []) {
       const key = {windows_vms:"windows", macos_vms:"macos", linux_vm:"linux-vm"}[c.key];
       if (typeof key === "string") toggle(c.label, key, c.on, c.why_not);

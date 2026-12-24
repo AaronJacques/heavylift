@@ -276,6 +276,10 @@ it on. Ending the jobs can take up to 45 seconds. The machine shows what is on
 its way, and Takt's own words if it is refused. If Takt can't reach a machine
 when you turn its jobs off, the panel names the jobs that may still run there.
 
+**Fallback** makes a machine take jobs only while no other one can. Select a
+machine to see that role beside its name, and **containers: cuda** where
+containers can use its NVIDIA card.
+
 These job controls need a coordinator that supports them and a host that may
 manage the fleet.
 

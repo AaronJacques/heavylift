@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -61,6 +62,7 @@ func TestOnlyThisMachinesDashboardManagesJobs(t *testing.T) {
 		{"POST", "/api/jobs/" + jobB + "/move", `{"direction":"up","past":"` + jobA + `"}`},
 		{"POST", "/api/jobs/" + jobA + "/cancel", `{}`},
 		{"POST", "/api/sleep", `{"machine":"win-pc","requeue":true}`},
+		{"POST", "/api/fallback", `{"machine":"win-pc","on":true}`},
 	} {
 		for what, change := range map[string]func(*http.Request){
 			"without X-Takt":        func(r *http.Request) { r.Header.Del("X-Takt") },
@@ -143,6 +145,27 @@ func TestTheDashboardSaysWhyASleepFailed(t *testing.T) {
 	code, out := dashCall(p.c, "POST", "/api/sleep", `{"machine":"win-pc","requeue":true}`, nil)
 	if why, _ := out["error"].(string); code != http.StatusConflict || !strings.Contains(why, "access denied") || !strings.Contains(why, "Run jobs here off") {
 		t.Errorf("%d %v", code, out)
+	}
+}
+
+func TestTheDashboardSetsAFallbackMachine(t *testing.T) {
+	c := dashQueue(t)
+	for _, m := range []model.Machine{{Name: "laptop", OS: "darwin"}, {Name: "rented", OS: "linux", CommandPower: true}} {
+		if err := c.store.UpsertMachine(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, on := range []bool{true, false} {
+		body := fmt.Sprintf(`{"machine":"laptop","on":%v}`, on)
+		if code, out := dashCall(c, "POST", "/api/fallback", body, nil); code != 200 || out["fallback"] != on {
+			t.Errorf("%s: %d %v", body, code, out)
+		}
+		if m, _, _ := c.store.GetMachine("laptop"); m.Fallback != on {
+			t.Errorf("fallback is %v, want %v", m.Fallback, on)
+		}
+	}
+	if code, _ := dashCall(c, "POST", "/api/fallback", `{"machine":"laptop"}`, nil); code != http.StatusBadRequest {
+		t.Errorf("neither on nor off: %d", code)
 	}
 }
 
@@ -237,6 +260,17 @@ async function run() {
   res.artifacts = fields('d1').Artifacts;
   const warn = fd.querySelector('#log-list [data-job-id="d1"] .log-warn');
   res.artifactsRow = warn.offsetWidth > 100 && warn.textContent; // seen, too, on a row nobody opened
+  answer = reply(200, { machine: 'win-pc', fallback: true });
+  calls.length = 0;
+  show({ docker: { gpu_caps: ['cuda'] } }, []);
+  if (!lane().querySelector('.m-menu')) press('menu');
+  press('fallback');
+  await sleep(500);
+  res.fallback = [calls.find(c => c.includes('/api/fallback')), lane().querySelector('[data-fallback]').getAttribute('aria-pressed')];
+  lane().querySelector('[data-stats]').click();
+  res.role = lane().querySelector('.fleet-figures').textContent;
+  show({ command_power: true }, []);
+  res.overflow = !lane().querySelector('[data-fallback]');
   done(res);
 }
 </script></body></html>`))
@@ -281,6 +315,9 @@ async function run() {
 		"offWords":     "Off since T: Takt starts nothing here, but can't reach it, and 1 job may still run there",
 		"placed":       "on the fallback machine laptop: win-pc is offline since 14:02",
 		"artifacts":    "didn't come back: the link broke",
+		"fallback":     []any{`/api/fallback {"machine":"win-pc","on":true}`, "true"},
+		"role":         "Fallback worker · containers: cuda",
+		"overflow":     true,
 		"artifactsRow": "its artifacts didn't come back",
 	} {
 		if !reflect.DeepEqual(got[key], want) {

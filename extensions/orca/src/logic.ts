@@ -325,7 +325,7 @@ export function allowedTab(argv: unknown): argv is string[] {
 
 // What a machine is, on hover.
 export function machineTitle(name: string, host: any, open: boolean): string {
-  return [name, host?.os, host?.coordinator && 'Coordinator', host?.overflow && 'Overflow worker', host?.fallback && 'Fallback worker',
+  return [name, host?.os, host?.coordinator && 'Coordinator', host?.overflow && 'Overflow worker', host?.fallback && 'Fallback worker', host?.container_gpu,
     open ? 'Hide details' : 'Show details'].filter(Boolean).join(' · ')
 }
 

@@ -175,6 +175,23 @@ func (c *Coordinator) WebHandler() http.Handler {
 		}
 		writeJSON(w, map[string]any{"machine": req.Machine, "submit_off": !*req.On}, nil)
 	})
+	// The same as takt machine set <m> --fallback on|off: whether it takes
+	// jobs only while no other machine can.
+	mux.HandleFunc("POST /api/fallback", func(w http.ResponseWriter, r *http.Request) {
+		req, ok := machineFrom(w, r, "changing a fallback machine")
+		if !ok {
+			return
+		}
+		if req.On == nil {
+			http.Error(w, `{"error":"on or off?"}`, http.StatusBadRequest)
+			return
+		}
+		if err := c.SetFallback(req.Machine, *req.On, "the dashboard ("+r.RemoteAddr+")"); err != nil {
+			conflict(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"machine": req.Machine, "fallback": *req.On}, nil)
+	})
 	// The same as takt machine set <m> --auto-sleep-after, and --interactive-cores
 	// and --interactive-mem: the values in a machine's menu. They answer
 	// what the machine has now.

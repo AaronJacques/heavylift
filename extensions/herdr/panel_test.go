@@ -595,3 +595,14 @@ func TestTheTerminalShowsConnectionProblems(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestMachinePanelSaysWhatItsContainersCanUse(t *testing.T) {
+	m := model.MachineStatus{Machine: model.Machine{Online: true, Docker: &model.DockerEngine{GPUCaps: []string{"cuda"}}}}
+	if p := machinePanelFor(m); p.ContainerGPU != "containers: cuda" || p.FallbackBlock != "" {
+		t.Fatal(p.ContainerGPU, p.FallbackBlock)
+	}
+	m.Docker, m.CommandPower = &model.DockerEngine{}, true
+	if p := machinePanelFor(m); p.ContainerGPU != "" || p.FallbackBlock == "" {
+		t.Fatal("an overflow worker can't be a fallback machine too", p)
+	}
+}

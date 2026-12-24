@@ -519,6 +519,7 @@ function settings(m: any) {
   toggle('Interactive', 'interactive', host.interactive)
   adjust('interactive-cores', 'Keep cores', '', host.keep_cores)
   adjust('interactive-mem', 'Keep MB', 'M', host.keep_mem)
+  if (p.data.job_actions) toggle('Fallback', 'fallback', host.fallback, host.fallback_block)
   for (const c of host.runs || []) {
     const key = ({ windows_vms: 'windows', macos_vms: 'macos', linux_vm: 'linux-vm' } as Record<string, string>)[c.key]
     if (typeof key === 'string') toggle(c.label, key, c.on, c.why_not)
@@ -751,7 +752,7 @@ function lane(machine: any, jobs: any[], width: number) {
     }
   }, h('div', { class: 'dot8', style: { background: dot } }), label(machine.title, 'grow semibold name'))
   if (open && host?.online) {
-    title.append(label([host.os, host.coordinator && 'Coordinator', draining && 'draining'].filter(Boolean).join(' · '), 'small muted'))
+    title.append(label([host.os, host.coordinator && 'Coordinator', draining && 'draining', host.fallback && 'Fallback worker', host.container_gpu].filter(Boolean).join(' · '), 'small muted'))
   } else if (!open && machine.highlight && machine.stats?.length) {
     const room = statSpace(width, machine.title)
     const stats = summaryStats(machine.stats, room)

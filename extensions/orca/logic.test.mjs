@@ -86,7 +86,7 @@ test("the worker runs the panel's commands and nothing else", () => {
     ["panel", "--json", "fleet"], ["panel", "--json", "accounts"], ["panel", "up", "atlas"], ["panel", "down", "mac-mini.local"],
     ["panel", "retry", "7"], ["panel", "dismiss", "12"], ["machine", "check", "atlas"], ["machine", "set", "atlas", "--jobs", "off"],
     ["machine", "set", "atlas", "--auto-sleep-after", "30m"], ["machine", "set", "atlas", "--interactive-mem", "2048M"],
-    ["machine", "set", "atlas", "--interactive-cores", "default"], ["machine", "set", "atlas", "--linux-vm", "on"], ["machine", "set", "atlas", "--trusted", "off"],
+    ["machine", "set", "atlas", "--interactive-cores", "default"], ["machine", "set", "atlas", "--linux-vm", "on"], ["machine", "set", "atlas", "--trusted", "off"], ["machine", "set", "atlas", "--fallback", "on"],
     ["wake", "notebook"], ["sleep", "notebook"], ["approve", "ABC-234"], ["deny", "ABC234"], ["gc", "--dry-run", "--json"], ["gc", "--json"],
     ["accounts", "use", "claude", "work"], ["accounts", "rename", "claude", "work", "Side project (2)"], ["accounts", "auto", "codex", "on"], ["accounts", "skip-permissions", "claude", "off"],
   ];
@@ -168,7 +168,7 @@ test("updates stay under the machine and blocking fixes appear only once", () =>
 });
 
 test("a machine's tooltip names its role in the fleet", () => {
-  const roles = [[{}, ""], [{coordinator: true}, "Coordinator · "], [{overflow: true}, "Overflow worker · "], [{fallback: true}, "Fallback worker · "]];
+  const roles = [[{}, ""], [{coordinator: true}, "Coordinator · "], [{overflow: true}, "Overflow worker · "], [{fallback: true}, "Fallback worker · "], [{container_gpu: "containers: cuda"}, "containers: cuda · "]];
   for (const [role, want] of roles) {
     for (const [open, action] of [[false, "Show details"], [true, "Hide details"]]) {
       for (const panel of [herdr, orca]) assert.equal(panel.machineTitle("laptop", {os: "macOS", ...role}, open), `laptop · macOS · ${want}${action}`);
