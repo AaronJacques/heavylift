@@ -2366,6 +2366,7 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 		if !m.Coordinator && !m.CommandPower {
 			item.SleepWhyNot = m.Power.WhyNot()
 		}
+		item.StandIns = standIns(machines, m)
 		u := usageByMachine[m.Name]
 		if m.Online {
 			item.VRAM = sched.GPUCapacity(m, u)

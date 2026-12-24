@@ -58,7 +58,7 @@ A laptop that sends jobs to the fleet can also stand in for it. Make it a **fall
 takt machine set laptop --fallback on
 ```
 
-It takes a job only while every regular machine that could run it is away: shut down, offline for two minutes, or asleep and not coming back when Takt wakes it. A machine that is full, has jobs off, is draining or is waking up isn't away, so jobs wait for it. The next job goes to the regular machine again once it is back.
+It takes a job only while every regular machine that could run it is away: shut down, offline for two minutes, or asleep and either not coming back when Takt wakes it or not to be woken for work. A machine that is full, has jobs off, is draining or is waking up isn't away, so jobs wait for it. Asleep, one with its jobs off or draining is away all the same, since Takt doesn't wake it for work: that is how [`takt sleep --requeue`](/sleep-and-wake/#auto-sleep) leaves a machine, and the laptop may take its jobs right then. The next job goes to the regular machine again once it is back.
 
 - It never gets a job that uses a GPU. Those wait for the machine that has one.
 - Takt never wakes it for work, and a fallback Mac may sleep while it runs no job.

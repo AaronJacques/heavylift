@@ -754,7 +754,8 @@ func (c *Client) RemoveMachine(ctx context.Context, name string) error {
 
 // Sleep puts a machine to sleep.
 func (c *Client) Sleep(ctx context.Context, name string) error {
-	return c.doJSON(ctx, "POST", "/machines/"+url.PathEscape(name)+"/sleep", nil, nil)
+	_, err := c.SleepNow(ctx, name, false)
+	return err
 }
 
 // Wake wakes a machine and returns how long it took to come back.

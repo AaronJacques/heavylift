@@ -1517,13 +1517,7 @@ func runSleep(stateDir string, args []string) {
 	fs := newFlags("sleep")
 	requeue := defineSleepFlags(fs)
 	name := oneArg("sleep", parseMixed("sleep", fs, args), "name the machine to put to sleep")
-	client, res := coord.NewClient(stateDir), coord.SleepResult{}
-	var err error
-	if *requeue {
-		res, err = client.SleepRequeue(context.Background(), name)
-	} else {
-		err = client.Sleep(context.Background(), name)
-	}
+	res, err := coord.NewClient(stateDir).SleepNow(context.Background(), name, *requeue)
 	if err != nil {
 		fatal(machineErr(name, err))
 	}
@@ -1534,10 +1528,16 @@ func runSleep(stateDir string, args []string) {
 		jobs = fmt.Sprintf(" The %d jobs it ran went back to the queue.", res.Requeued)
 	}
 	if res.JobsOff {
-		fmt.Printf("takt: %s is going to sleep.%s Run jobs here is off there now. takt wake %s brings it back, and takt machine set %s --jobs on lets it run jobs again.\n", name, jobs, name, name)
+		jobs += " Run jobs here is off there now."
+	}
+	if words := model.StandInWords(res.StandIns); words != "" {
+		jobs += " " + words
+	}
+	if res.JobsOff {
+		fmt.Printf("takt: %s is going to sleep.%s takt wake %s brings it back, and takt machine set %s --jobs on lets it run jobs again.\n", name, jobs, name, name)
 		return
 	}
-	fmt.Printf("takt: %s is going to sleep. takt wake %s brings it back.\n", name, name)
+	fmt.Printf("takt: %s is going to sleep.%s takt wake %s brings it back.\n", name, jobs, name)
 }
 
 func runWake(stateDir string, args []string) {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/sched"
 )
 
 // Sleep refuses a machine that runs jobs, and Wake waits until the machine is
@@ -29,6 +30,11 @@ type SleepResult struct {
 	// whether Run jobs here is off there now, so that they don't wake it.
 	Requeued int  `json:"requeued,omitempty"`
 	JobsOff  bool `json:"jobs_off,omitempty"`
+	// StandIns are the fallback machines that may take its jobs now: asleep
+	// with its jobs off or draining it counts as away, since Takt doesn't
+	// wake it for work (model.StandInWords). None stands in for a machine
+	// that Takt wakes for them.
+	StandIns []string `json:"stand_ins,omitempty"`
 }
 
 // sleepCall is a SleepRequeue on its way, for whoever asks for the same one.
@@ -96,11 +102,15 @@ func (c *Coordinator) sleepRequeue(name string) (SleepResult, error) {
 	return c.sleptNow(name, res.Requeued), nil
 }
 
-// sleptNow is the answer for a machine that went to sleep after n of its jobs
+// sleptNow is the answer for a machine that went to sleep, after n of its jobs
 // went back to the queue.
 func (c *Coordinator) sleptNow(name string, n int) SleepResult {
 	m, _, _ := c.store.GetMachine(name)
-	return SleepResult{Asleep: name, Requeued: n, JobsOff: m.Paused()}
+	res := SleepResult{Asleep: name, Requeued: n, JobsOff: m.Paused()}
+	if machines, err := c.fleet(); err == nil && !sched.WakesForWork(m) {
+		res.StandIns = standIns(machines, m)
+	}
+	return res
 }
 
 // notSlept is the answer when a machine didn't go to sleep because of why,
@@ -164,21 +174,26 @@ func (c *Coordinator) serveSleep(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	res, err := SleepResult{Asleep: name}, error(nil)
 	if in.Requeue {
-		res, err = c.SleepRequeue(name)
-	} else {
-		err = c.Sleep(name)
+		res, err := c.SleepRequeue(name)
+		writeJSON(w, res, err)
+		return
 	}
-	writeJSON(w, res, err)
+	err := c.Sleep(name)
+	writeJSON(w, c.sleptNow(name, 0), err)
 }
 
-// SleepRequeue is Coordinator.SleepRequeue over the client API. An older
-// coordinator refuses a machine that runs jobs, and leaves the jobs of an idle
-// one on, which the answer shows.
-func (c *Client) SleepRequeue(ctx context.Context, name string) (SleepResult, error) {
+// SleepNow puts a machine to sleep, with requeue as Coordinator.SleepRequeue
+// does, and says what that means for its jobs. An older coordinator refuses a
+// machine that runs jobs, and leaves the jobs of an idle one on, which the
+// answer shows.
+func (c *Client) SleepNow(ctx context.Context, name string, requeue bool) (SleepResult, error) {
+	var body any
+	if requeue {
+		body = map[string]bool{"requeue": true}
+	}
 	var out SleepResult
-	err := c.doJSON(ctx, "POST", "/machines/"+url.PathEscape(name)+"/sleep", map[string]bool{"requeue": true}, &out)
+	err := c.doJSON(ctx, "POST", "/machines/"+url.PathEscape(name)+"/sleep", body, &out)
 	return out, err
 }
 

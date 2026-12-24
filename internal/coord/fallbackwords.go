@@ -143,6 +143,22 @@ func awayList(machines []model.Machine, now time.Time) string {
 	return strings.Join(parts, ", or ")
 }
 
+// standIns are the fallback machines that take jobs now, for regular machine
+// m: asleep with its jobs off or draining, m counts as away, as Takt doesn't
+// wake it for work, and they may take its jobs that use no GPU
+// (sched.FallbackFor).
+func standIns(machines []model.Machine, m model.Machine) (names []string) {
+	if m.Coordinator || m.Fallback {
+		return nil // it never sleeps, or nothing stands in for it
+	}
+	for _, f := range machines {
+		if f.Fallback && f.Online && !f.Asleep() && !f.Paused() && !f.Draining() {
+			names = append(names, machineLabelFor(f))
+		}
+	}
+	return names
+}
+
 func labelsOf(machines []model.Machine) []string {
 	out := make([]string, len(machines))
 	for i, m := range machines {

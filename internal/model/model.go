@@ -1606,9 +1606,27 @@ type MachineStatus struct {
 	// SleepWhyNot says what keeps Takt from sleeping and waking it, for a
 	// machine other than the coordinator's own that can't; "" when it can.
 	SleepWhyNot string `json:"sleep_why_not,omitempty"`
+	// StandIns are the fallback machines that may take its jobs while it
+	// sleeps with its jobs off or draining, for a panel to say before it is
+	// put to sleep so (StandInWords).
+	StandIns []string `json:"stand_ins,omitempty"`
 	// Runs is what the machine can run besides containers and what is on
 	// (Machine.Capabilities), for its menu on the dashboard.
 	Runs []Capability `json:"capabilities,omitempty"`
+}
+
+// StandInWords says what a machine's sleep means for its jobs while Takt may
+// not wake it for them, as with its jobs off, or "" without a machine that
+// stands in for it.
+func StandInWords(standIns []string) string {
+	if len(standIns) == 0 {
+		return ""
+	}
+	who := standIns[0] + ", the fallback machine,"
+	if n := len(standIns); n > 1 {
+		who = strings.Join(standIns[:n-1], ", ") + " and " + standIns[n-1] + ", the fallback machines,"
+	}
+	return "Takt doesn't wake it for jobs then, so it counts as away, and " + who + " may take its jobs that use no GPU."
 }
 
 // ImageRepo is the registry repository a project's built images are pushed

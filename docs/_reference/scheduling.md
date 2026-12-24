@@ -160,6 +160,7 @@ A machine set to `--fallback on` (a laptop someone works on) stands in for the o
 | online or just connected, even when it is full, has jobs off, is draining or just failed the job | no |
 | asleep or dropped off, and Takt can wake it | once a wake went unanswered for 3 minutes |
 | shut down, its lid closed, or asleep with no way to wake it | yes |
+| asleep with its jobs off or draining, so that Takt doesn't wake it for work (`takt sleep --requeue` leaves it so) | yes |
 | offline without a word | after 2 minutes |
 
 A machine that is away or asleep counts with what it could do when it last had Docker: Docker and WSL 2 often go a moment before the link when a machine shuts down. One that is online with its Docker down is there, and container jobs wait for it. After 5 minutes online without Docker, that machine counts as one that has none, until Docker runs there again: Takt doesn't wake it for container jobs, and the fallback machine doesn't stand in for it. New container jobs are still taken, and wait for it: *waits for win-pc, which had no Docker when it was last up (14:02): start Docker there, or run the job again with --machine laptop*. An hour after it was last up, Takt counts on it once more: it wakes the machine to look again, or the fallback machine takes the job when it can't. A machine woken for a job stays awake for it for up to an hour, so a Docker that is slow to start gets its time.

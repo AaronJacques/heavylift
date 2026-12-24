@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -90,7 +91,7 @@ func TestSleepRequeueSleepsABusyMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := p.c.SleepRequeue("win-pc")
-	if err != nil || res != (SleepResult{Asleep: "win-pc", Requeued: 1, JobsOff: true}) {
+	if err != nil || !reflect.DeepEqual(res, SleepResult{Asleep: "win-pc", Requeued: 1, JobsOff: true}) {
 		t.Fatalf("%+v %v", res, err)
 	}
 	if m, j := p.machine(), p.job(); !m.Asleep() || !m.Paused() || p.slept.Load() != 1 || j.State != model.StateQueued || j.Requeues != 1 || j.Stopping != nil {
@@ -204,7 +205,7 @@ func TestSleepRequeueSaysHowTheMachineIsThen(t *testing.T) {
 			close(goOn)
 			got := <-said
 			if tc.want == "" {
-				if got.err != nil || got.res != (SleepResult{Asleep: "win-pc", Requeued: 1, JobsOff: true}) {
+				if got.err != nil || !reflect.DeepEqual(got.res, SleepResult{Asleep: "win-pc", Requeued: 1, JobsOff: true}) {
 					t.Fatalf("%+v %v", got.res, got.err)
 				}
 			} else if want := strings.Replace(tc.want, "ID", p.j.ID, 1); got.err == nil || got.err.Error() != want {
@@ -214,6 +215,81 @@ func TestSleepRequeueSaysHowTheMachineIsThen(t *testing.T) {
 				t.Fatalf("told to sleep %d times", n)
 			}
 		})
+	}
+}
+
+// Asleep with its jobs off, a machine counts as away, and the fallback machine
+// takes its job: status says so before, and the answer names that machine.
+func TestSleepRequeueNamesTheStandIn(t *testing.T) {
+	p := newSleepyPC(t, nil)
+	laptop := newFakeWorker()
+	linkWorkerCalls(t, p.c, "laptop", false, laptop.calls("laptop"))
+	standIns := func(name string) string {
+		t.Helper()
+		st, err := p.c.Status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range st.Machines {
+			if m.Name == name {
+				return strings.Join(m.StandIns, " ")
+			}
+		}
+		t.Fatalf("no %s in status", name)
+		return ""
+	}
+	if got := standIns("win-pc"); got != "" {
+		t.Fatalf("%s stands in without the role", got)
+	}
+	if err := p.c.SetFallback("laptop", true, "a test"); err != nil {
+		t.Fatal(err)
+	}
+	if pc, own := standIns("win-pc"), standIns("laptop"); pc != "laptop" || own != "" {
+		t.Fatalf("%q stands in for win-pc, %q for the laptop", pc, own)
+	}
+	res, err := p.c.SleepRequeue("win-pc")
+	if err != nil || strings.Join(res.StandIns, " ") != "laptop" || !res.JobsOff || res.Requeued != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	startedTimes(t, laptop, 1)
+	if s := laptop.starts(); s[0] != p.j.ID+"#1" {
+		t.Fatalf("the laptop started %v", s)
+	}
+}
+
+// Who stands in for a sleeping machine: a fallback machine that takes jobs,
+// and none while Takt wakes the machine for them.
+func TestWhoStandsInForASleepingMachine(t *testing.T) {
+	c, _, _ := powerCoord(t)
+	winPC, laptop := fallbackMachines(t, c)
+	for name, tc := range map[string]struct {
+		change func(pc, laptop *model.Machine)
+		want   string
+	}{
+		"Takt wakes it for work":    {func(_, _ *model.Machine) {}, ""},
+		"jobs off":                  {func(pc, _ *model.Machine) { pc.PausedSince = time.Now() }, "laptop"},
+		"draining":                  {func(pc, _ *model.Machine) { pc.DrainingSince = time.Now() }, "laptop"},
+		"the laptop has jobs off":   {func(pc, l *model.Machine) { pc.PausedSince, l.PausedSince = time.Now(), time.Now() }, ""},
+		"the laptop is draining":    {func(pc, l *model.Machine) { pc.PausedSince, l.DrainingSince = time.Now(), time.Now() }, ""},
+		"the laptop isn't there":    {func(pc, l *model.Machine) { pc.PausedSince, l.Online = time.Now(), false }, ""},
+		"the laptop is regular now": {func(pc, l *model.Machine) { pc.PausedSince, l.Fallback = time.Now(), false }, ""},
+	} {
+		pc, l := winPC, laptop
+		tc.change(&pc, &l)
+		for _, m := range []model.Machine{pc, l} {
+			if err := c.store.UpsertMachine(m); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.store.SetAdmission(m); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.store.SetFallback(m.Name, m.Fallback); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := strings.Join(c.sleptNow("win-pc", 0).StandIns, " "); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
 	}
 }
 
