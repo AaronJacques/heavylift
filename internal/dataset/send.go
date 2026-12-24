@@ -14,6 +14,9 @@ import (
 // hash the folder again.
 type ChangedError struct {
 	Path string // from the project's folder
+	// Unseen: its size and times are still those of what was hashed, so only
+	// reading every file shows what it holds (Options.ReadAll).
+	Unseen bool
 }
 
 func (e *ChangedError) Error() string { return e.Path + " " + errChanging.Error() }
@@ -22,7 +25,7 @@ func (e *ChangedError) Error() string { return e.Path + " " + errChanging.Error(
 type Contents struct {
 	dir    *os.Root
 	folder string
-	at     map[string]hashedFile
+	at     map[string]entry
 }
 
 // Open opens the folder to send the files r found in it.
@@ -49,7 +52,7 @@ func (c *Contents) Add(w *PackWriter, sha string, offset, length int64) error {
 	if !ok {
 		return fmt.Errorf("%s holds no file %s", c.folder, sha)
 	}
-	f, err := c.open(e.entry)
+	f, err := c.open(e)
 	if err != nil {
 		return err
 	}
@@ -57,18 +60,20 @@ func (c *Contents) Add(w *PackWriter, sha string, offset, length int64) error {
 	same := &unchanged{f: f, stamp: e.stamp}
 	err = w.Add(sha, e.stamp.size, offset, length, io.NewSectionReader(same, offset, length))
 	if same.changed || errors.Is(err, io.ErrUnexpectedEOF) {
-		return c.changed(e.entry)
+		return c.changed(e)
 	}
 	return err
 }
 
-// cloneTo makes dst a clone of the file sha, which holds just that.
+// cloneTo makes dst a clone of the file sha, which holds just that. It reads
+// the clone: a program that has the file mapped into its memory changes it
+// long before its times tell.
 func (c *Contents) cloneTo(sha, dst string, clone func(*os.File, string) error) error {
 	e, ok := c.at[sha]
 	if !ok {
 		return fmt.Errorf("%s holds no file %s", c.folder, sha)
 	}
-	f, err := c.open(e.entry)
+	f, err := c.open(e)
 	if err != nil {
 		return err
 	}
@@ -77,22 +82,21 @@ func (c *Contents) cloneTo(sha, dst string, clone func(*os.File, string) error) 
 		return err
 	}
 	info, err := f.Stat()
-	same := err == nil && stampOf(info) == e.stamp
-	if same && !e.sure {
-		var sum string
-		sum, err = hashStored(dst)
-		same = sum == sha
-	}
 	if err != nil {
 		return err
 	}
-	if !same {
-		return c.changed(e.entry)
+	if stampOf(info) != e.stamp {
+		return c.changed(e)
+	}
+	if sum, err := hashStored(dst); err != nil {
+		return err
+	} else if sum != sha {
+		return &ChangedError{Path: c.folder + "/" + e.path, Unseen: true}
 	}
 	return nil
 }
 
-func (c *Contents) changed(e entry) error { return &ChangedError{c.folder + "/" + e.path} }
+func (c *Contents) changed(e entry) error { return &ChangedError{Path: c.folder + "/" + e.path} }
 
 // open opens the file at e, which must be the one hashed: no link that took
 // its place is followed.

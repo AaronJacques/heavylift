@@ -45,14 +45,7 @@ type Result struct {
 	Hashed      int // files read; the others were unchanged since last time
 	HashedBytes int64
 
-	at map[string]hashedFile // a file with each content, as it was then
-}
-
-// hashedFile is a file whose content is known. sure: it can't have changed
-// since without its stamp telling (freshFor).
-type hashedFile struct {
-	entry
-	sure bool
+	at map[string]entry // a file with each content, as it was then
 }
 
 const (
@@ -169,9 +162,9 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 			return Result{}, err
 		}
 	}
-	at := make(map[string]hashedFile, len(files))
+	at := make(map[string]entry, len(files))
 	for i, f := range files {
-		at[f.SHA256] = hashedFile{entry{path: f.Path, stamp: stamps[i]}, next[i].sha != ""}
+		at[f.SHA256] = entry{path: f.Path, stamp: stamps[i]}
 	}
 	m, err := NewManifest(files)
 	if err != nil {

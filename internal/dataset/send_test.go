@@ -227,14 +227,17 @@ func TestSeed(t *testing.T) {
 			}
 		})
 	}
-	// One whose hash is a while old isn't read again.
-	t.Run("known", func(t *testing.T) {
-		_, s, m, from := seedable(t, files, func() time.Time { return time.Now().Add(time.Minute) })
-		old := openStored
-		openStored = func(p string) (io.ReadCloser, error) { t.Errorf("read %s", p); return old(p) }
-		defer func() { openStored = old }()
-		if err := s.Seed(ctx, m, "data", from); err != nil {
-			t.Fatal(err)
+	// Not even one whose hash is a while old is taken unread: its times may
+	// not tell that a program changed it.
+	t.Run("changed unseen", func(t *testing.T) {
+		_, s, m, from := seedable(t, files, later)
+		s.cloneOpen = func(_ *os.File, dst string) error { return os.WriteFile(dst, []byte("ONE"), 0o600) }
+		var changed *ChangedError
+		if err := s.Seed(ctx, m, "data", from); !errors.As(err, &changed) || !changed.Unseen {
+			t.Errorf("got %v", err)
+		}
+		if len(blobs(t, s)) > 0 {
+			t.Errorf("there is %v", blobs(t, s))
 		}
 	})
 }
