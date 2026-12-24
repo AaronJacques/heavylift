@@ -87,6 +87,9 @@ func Scan(root, folder string) (*Listing, error) {
 		case !info.IsDir():
 			return nil, specialError(at, info.Mode())
 		}
+		if there := otherCase(top, at); there != "" {
+			return nil, fmt.Errorf("%s is called %s on this disk: write it so in takt.yml, as git and other machines tell the two apart", at, there)
+		}
 	}
 	dir, err := top.OpenRoot(filepath.FromSlash(folder))
 	if err != nil {
@@ -167,6 +170,27 @@ func Scan(root, folder string) (*Listing, error) {
 	}
 	slices.SortFunc(l.entries, func(a, b entry) int { return strings.Compare(a.path, b.path) })
 	return l, nil
+}
+
+// otherCase is the name of the folder at p in top when that differs from p in
+// capitals only, else "": some disks find it by either.
+func otherCase(top *os.Root, p string) string {
+	in, name := path.Split(p)
+	d, err := top.Open(filepath.FromSlash(path.Clean("./" + in)))
+	if err != nil {
+		return ""
+	}
+	defer d.Close()
+	names, _ := d.Readdirnames(-1)
+	if slices.Contains(names, name) {
+		return ""
+	}
+	for _, other := range names {
+		if strings.EqualFold(other, name) {
+			return in + other
+		}
+	}
+	return ""
 }
 
 func specialError(p string, mode fs.FileMode) error {

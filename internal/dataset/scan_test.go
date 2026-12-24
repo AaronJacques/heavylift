@@ -218,3 +218,23 @@ func TestScanNamesSecretsNeverContents(t *testing.T) {
 	_, err = Scan(root, "d")
 	refused(t, "a key among them", err, "(8 in all): a private key is in d/0/server.key; the names of the others are")
 }
+
+// Some disks find Data/Images as data/images, but git doesn't, and neither
+// does the job's container.
+func TestScanRefusesOtherCapitals(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"data/images/a.jpg": "one"})
+	if _, err := os.Stat(filepath.Join(root, "Data")); err != nil {
+		t.Skip("this disk tells capitals apart")
+	}
+	for folder, want := range map[string]string{
+		"Data/images": "Data is called data on this disk",
+		"data/Images": "data/Images is called data/images on this disk",
+	} {
+		_, err := Scan(root, folder)
+		refused(t, folder, err, want)
+	}
+	if _, err := Scan(root, "data/images"); err != nil {
+		t.Error(err)
+	}
+}
