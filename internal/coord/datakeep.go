@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"takt.now/takt/internal/config"
@@ -90,58 +91,73 @@ func (d *jobData) checkContents(f *dataFolder) error {
 			} else if !any {
 				continue
 			}
-			files, err := gitship.FilesOnDisk(root)
-			if err != nil {
-				return err
-			}
-			var alike []string
-			for _, p := range files {
-				if root == f.root && strings.HasPrefix(p, f.path+"/") {
-					continue // looked at by its name
-				}
-				if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); err == nil && info.Mode().IsRegular() && sizes[info.Size()] {
-					alike = append(alike, p)
-				}
-			}
-			keeps, err := d.lists.Keeps(lists, alike)
-			if err != nil {
-				return err
-			}
-			for _, p := range alike {
-				if !keeps[p] {
-					continue
-				}
-				if copy, err := same(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+			// Repositories in this one that are no submodules have no list of
+			// their own here: this one's name their files.
+			for places := []string{"."}; len(places) > 0; places = places[1:] {
+				place := places[0]
+				repo := filepath.Join(root, filepath.FromSlash(place))
+				files, err := gitship.FilesOnDisk(repo)
+				if err != nil {
 					return err
-				} else if copy != "" {
-					return kept(copy, "of "+path.Join(sub, p), "")
 				}
-			}
-			// And as it was in any commit: it may have moved into the folder.
-			if sub == "." && top != d.repoRoot {
-				continue // the same clone
-			}
-			ever, err := gitship.EveryContent(root)
-			if err != nil {
-				return err
-			}
-			if keeps, err = d.lists.Keeps(lists, gitship.Paths(ever)); err != nil {
-				return err
-			}
-			var gone []gitship.File
-			for _, e := range ever {
-				if keeps[e.Path] {
-					gone = append(gone, e)
+				var alike []string
+				for _, p := range files {
+					p = path.Join(place, p)
+					if root == f.root && strings.HasPrefix(p, f.path+"/") {
+						continue // looked at by its name
+					}
+					file := filepath.Join(root, filepath.FromSlash(p))
+					info, err := os.Lstat(file)
+					if err == nil && info.IsDir() && !slices.Contains(subs, path.Join(sub, p)) {
+						if own, err := gitship.RepoOfItsOwn(file, repo); err != nil {
+							return err
+						} else if own {
+							places = append(places, p)
+						}
+						continue
+					}
+					if info, err = os.Stat(file); err == nil && info.Mode().IsRegular() && sizes[info.Size()] {
+						alike = append(alike, p)
+					}
 				}
-			}
-			// The few old contents are read, not the folder's files of their size.
-			sums, err := gitship.PastSums(root, gone, func(size int64) bool { return sizes[size] })
-			if err != nil {
-				return err
-			}
-			for sum, p := range sums {
-				if copy := names[sum]; copy != "" {
-					return kept(copy, "that "+path.Join(sub, p)+" had", " in an earlier commit")
+				keeps, err := d.lists.Keeps(lists, alike)
+				if err != nil {
+					return err
+				}
+				for _, p := range alike {
+					if !keeps[p] {
+						continue
+					}
+					if copy, err := same(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+						return err
+					} else if copy != "" {
+						return kept(copy, "of "+path.Join(sub, p), "")
+					}
+				}
+				// And as it was in any commit: it may have moved into the folder.
+				if sub == "." && place == "." && top != d.repoRoot {
+					continue // the same clone
+				}
+				ever, err := gitship.EveryContent(repo)
+				if err != nil {
+					return err
+				}
+				for i := range ever {
+					ever[i].Path = path.Join(place, ever[i].Path)
+				}
+				if keeps, err = d.lists.Keeps(lists, gitship.Paths(ever)); err != nil {
+					return err
+				}
+				gone := slices.DeleteFunc(ever, func(e gitship.File) bool { return !keeps[e.Path] })
+				// The few old contents are read, not the folder's files of their size.
+				sums, err := gitship.PastSums(repo, gone, func(size int64) bool { return sizes[size] })
+				if err != nil {
+					return err
+				}
+				for sum, p := range sums {
+					if copy := names[sum]; copy != "" {
+						return kept(copy, "that "+path.Join(sub, p)+" had", " in an earlier commit")
+					}
 				}
 			}
 		}

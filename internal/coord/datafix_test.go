@@ -381,6 +381,48 @@ func TestExcludeWinsOverCopiesInData(t *testing.T) {
 	}
 }
 
+// A repository inside this one that is no submodule is looked through as well,
+// with the names that this one's exclude has for its files.
+func TestExcludeWinsOverCopiesFromRepositoriesInside(t *testing.T) {
+	f := newDataFleet(t)
+	project := func(copyOf string) string {
+		t.Helper()
+		dir := dataProject(t, 2)
+		write(t, dir, map[string]string{"takt.yml": "exclude: [tools/key.txt, tools/deep/key.txt]\ndata: data/images\n", ".gitignore": "/data/\n/tools/\n"})
+		for _, repo := range []string{"tools", "tools/deep"} {
+			gitRepoAt(t, filepath.Join(dir, filepath.FromSlash(repo)), map[string]string{"key.txt": "key of " + repo})
+		}
+		write(t, dir, map[string]string{"data/images/x.json": "key of " + copyOf})
+		return dir
+	}
+	refused := func(what, dir, want string) {
+		t.Helper()
+		if _, _, err := f.ship(t, dir, nil); err == nil || !strings.Contains(err.Error(), "data/images/x.json has the content "+want+", which exclude keeps on this machine") {
+			t.Errorf("%s: %v\nwant %s", what, err, want)
+		}
+		f.nothingLeft(t, what)
+	}
+	dir := project("tools")
+	refused("one git ignores", dir, "of tools/key.txt")
+	if err := os.Remove(filepath.Join(dir, "tools", "key.txt")); err != nil {
+		t.Fatal(err)
+	}
+	refused("moved out of it", dir, "that tools/key.txt had in an earlier commit")
+	refused("one deeper", project("tools/deep"), "of tools/deep/key.txt")
+	dir = project("tools")
+	write(t, dir, map[string]string{".gitignore": "/data/\n"})
+	gitIn(t, dir, "add", "tools") // as a submodule that nobody declared
+	refused("one in the index", dir, "of tools/key.txt")
+
+	// A worktree of this clone may have the same data folder.
+	dir = dataProject(t, 2)
+	gitIn(t, dir, "worktree", "add", "-q", "trees/agent")
+	write(t, dir, map[string]string{"takt.yml": "exclude: [trees/, notes.txt]\ndata: data/images\n", "notes.txt": "x", "trees/agent/data/images/a.jpg": picture(0)})
+	if _, _, err := f.ship(t, dir, nil); err != nil {
+		t.Errorf("a worktree with the same data: %v", err)
+	}
+}
+
 // A file that takt.yml reads a secret from isn't sent as data, by its name or
 // by what it holds: it would travel and be kept unsealed.
 func TestSecretFilesAreNoData(t *testing.T) {

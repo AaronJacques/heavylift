@@ -225,7 +225,8 @@ func EveryContent(repoRoot string) ([]File, error) {
 	return PastFiles(repoRoot, "--all", "--reflog")
 }
 
-// FilesOnDisk are the files in repoRoot: versioned, new and ignored ones.
+// FilesOnDisk are the files in repoRoot: versioned, new and ignored ones. Of
+// another repository in it, a submodule or not, there is only the folder.
 func FilesOnDisk(repoRoot string) ([]string, error) {
 	out, err := outputGitEnv(repoRoot, OwnEnv(), "ls-files", "-z", "--cached", "--others")
 	return splitZ(out), err

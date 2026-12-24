@@ -119,6 +119,29 @@ func gitDirs(repoRoot string) (gitDir, common, super string, err error) {
 	return l[0], l[1], super, nil
 }
 
+// RepoOfItsOwn says whether dir, a folder that git lists in the checkout at
+// repoRoot without looking into it, is another repository: no submodule that
+// isn't checked out, nor a worktree of the same clone.
+func RepoOfItsOwn(dir, repoRoot string) (bool, error) {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		return false, nil // git would answer for the repository around it
+	}
+	_, common, _, err := gitDirs(dir)
+	if err != nil {
+		return false, err
+	}
+	_, ours, _, err := gitDirs(repoRoot)
+	if err != nil {
+		return false, err
+	}
+	a, err := os.Stat(common)
+	if err != nil {
+		return false, err
+	}
+	b, err := os.Stat(ours)
+	return err == nil && !os.SameFile(a, b), err
+}
+
 // mainCheckout is the folder checked out from the git directory dir, "" for
 // none: a bare repository, or a submodule that isn't checked out now.
 func mainCheckout(dir string) string {
