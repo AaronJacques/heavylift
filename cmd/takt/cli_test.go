@@ -64,13 +64,21 @@ func fakeCoordinator(t *testing.T, stateDir string) *atomic.Int32 {
 // a directory of its own, and returns its output and exit code.
 func runTakt(t *testing.T, stateDir string, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
+	return runTaktIn(t, "", stateDir, args...)
+}
+
+// runTaktIn is runTakt in the folder dir, "" for the empty home it gets.
+func runTaktIn(t *testing.T, dir, stateDir string, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
 	a, _ := json.Marshal(args)
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
 	home := t.TempDir()
 	cmd.Env = append(os.Environ(), "TAKT_TEST_MAIN_ARGS="+string(a), "TAKT_STATE_DIR="+stateDir,
 		"HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_STATE_HOME="+filepath.Join(home, ".state"),
 		"XDG_CACHE_HOME="+filepath.Join(home, ".cache"), "TAKT_SESSION=", "TAKT_JOB_ID=")
-	cmd.Dir = home
+	if cmd.Dir = dir; dir == "" {
+		cmd.Dir = home
+	}
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()

@@ -339,7 +339,7 @@ var commands = []*command{
 		name:    "data push",
 		summary: "Send the data folders of a job, or of all jobs",
 		about:   "Send the data folders of a takt.yml job to the machine that would run it.",
-		details: "Without JOB it does so for every job in takt.yml that has data folders. It sends only files the machine doesn't have, says how many it checked, sent and found there, and submits nothing. Stopped with Ctrl+C, or by a lost connection, it goes on where it was the next time." +
+		details: "Without JOB it does so for every job in takt.yml that has data folders. It names and leaves out jobs that never get them sent (here: true, Windows VMs), and goes on with the next when one fails; it exits 1 then. It sends only files the machine doesn't have, says how many it checked, sent and found there, and submits nothing. Stopped with Ctrl+C, or by a lost connection, it goes on where it was the next time." +
 			"\n\n--verify reads every file, here and on the machine, instead of trusting sizes and times. What is damaged there is sent again.",
 		examples: []string{"takt data push", "takt data push train", "takt data push --verify train"},
 		usage:    []string{"takt data push [--verify] [--machine MACHINE] [JOB]"},

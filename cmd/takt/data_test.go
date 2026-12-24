@@ -30,15 +30,29 @@ func TestDataJobs(t *testing.T) {
   export: {run: c, data: data/images, runs-on: windows}
   lint: {run: d}
 `
-	for _, tc := range []struct{ yml, name, want, err string }{
-		{jobs, "", "export retrain", ""}, // train sends what retrain does
-		{jobs, "train", "train", ""},
-		{jobs, "lint", "", "takt.yml gives the job lint no data folder"},
-		{jobs, "deploy", "", "deploy is not a job in this project's takt.yml (it has export, lint, retrain, train)"},
-		{"data: data/images\n", "", "-", ""},
-		{"image: x\n", "", "", "declares no data folder"},
+	const none = `data: data/images
+jobs:
+  a-local: {run: a, here: true}
+  vm: {run: b, runs-on: windows-vm}
+`
+	const local, vm = "the job a-local runs in the checkout (here: true), which has its folders", "the job vm runs in a Windows VM, and data folders don't reach those yet"
+	for _, tc := range []struct{ yml, name, want, err, skipped string }{
+		{jobs, "", "export retrain", "", ""}, // train sends what retrain does
+		{jobs, "train", "train", "", ""},
+		{jobs, "lint", "", "takt.yml gives the job lint no data folder", ""},
+		{jobs, "deploy", "", "deploy is not a job in this project's takt.yml (it has export, lint, retrain, train)", ""},
+		{"data: data/images\n", "", "-", "", ""},
+		{"image: x\n", "", "", "declares no data folder", ""},
+		// Those that get none sent keep nobody else from theirs.
+		{none + "  train: {run: c}\n", "", "train", "", local + vm},
+		{none, "", "", "no job in this project's takt.yml gets its data folders sent", local + vm},
+		{none, "a-local", "a-local", "", ""}, // asked for, the answer is an error
+		{jobs + "windows: {env: {A: b}}\n", "", "retrain", "", "the job export runs in a Windows VM, and data folders don't reach those yet"},
 	} {
-		got, err := dataJobs(load(tc.yml), dir, tc.name)
+		got, skipped, err := dataJobs(load(tc.yml), dir, tc.name)
+		if said := strings.ReplaceAll(strings.Join(skipped, ""), ": nothing to send for it", ""); said != tc.skipped {
+			t.Errorf("%q of %q skips %q, want %q", tc.name, tc.yml, said, tc.skipped)
+		}
 		var names []string
 		for _, j := range got {
 			name := j.NamedJob

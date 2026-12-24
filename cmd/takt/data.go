@@ -61,13 +61,17 @@ func runDataPush(stateDir string, args []string) {
 	if err != nil {
 		fatal(err)
 	}
-	jobs, err := dataJobs(cfg, cwd, fs.Arg(0))
+	jobs, skipped, err := dataJobs(cfg, cwd, fs.Arg(0))
+	for _, line := range skipped {
+		fmt.Fprintln(os.Stderr, "takt: "+line)
+	}
 	if err != nil {
 		fatal(err)
 	}
 	client := coord.NewClient(stateDir)
 	opts := dataOptions()
 	opts.Alone, opts.Verify = true, *o.verify
+	failed := 0
 	for _, j := range jobs {
 		j.PinMachine = *o.machine
 		if len(jobs) > 1 {
@@ -76,29 +80,38 @@ func runDataPush(stateDir string, args []string) {
 		if err := untilCtrlC(func(ctx context.Context) error {
 			return client.PushData(coord.WithDataOptions(ctx, opts), &j)
 		}, "No job was submitted."); err != nil {
-			fatal(err)
+			if len(jobs) == 1 || coord.Unreachable(err) || errors.Is(err, coord.ErrNotJoined) {
+				fatal(err) // nor would another get further
+			}
+			failed++
+			why, _ := explain(err)
+			fmt.Fprintf(os.Stderr, "takt: the data folders of the job %s weren't sent: %s\n", j.NamedJob, why)
 		}
+	}
+	if failed > 0 {
+		fatal(fmt.Errorf("the data folders of %d of %d jobs weren't sent", failed, len(jobs)))
 	}
 }
 
 // dataJobs are the jobs whose data folders to send: the one called name, or
-// all of cfg, those that send the same to the same place once.
-func dataJobs(cfg *config.Config, cwd, name string) ([]model.Job, error) {
-	names := cfg.JobNames()
-	if name != "" {
+// all of cfg, those that send the same to the same place once. Of all, those
+// that never get a data folder sent are left out, and skipped says so, a
+// sentence each.
+func dataJobs(cfg *config.Config, cwd, name string) (jobs []model.Job, skipped []string, err error) {
+	names, all := cfg.JobNames(), name == ""
+	if !all {
 		if _, ok := cfg.Job(name); !ok {
 			known := "it has no jobs"
 			if len(names) > 0 {
 				known = "it has " + strings.Join(names, ", ")
 			}
-			return nil, notFoundError{msg: fmt.Sprintf("%s is not a job in this project's takt.yml (%s)", name, known)}
+			return nil, nil, notFoundError{msg: fmt.Sprintf("%s is not a job in this project's takt.yml (%s)", name, known)}
 		}
 		if len(cfg.DataFor(name)) == 0 {
-			return nil, fmt.Errorf("takt.yml gives the job %s no data folder: name one with data", name)
+			return nil, nil, fmt.Errorf("takt.yml gives the job %s no data folder: name one with data", name)
 		}
 		names = []string{name}
 	}
-	var jobs []model.Job
 	seen := map[string]bool{}
 	add := func(j model.Job) {
 		j.Needs.Features, _ = model.CanonicalFeatures(j.Needs.Features)
@@ -115,16 +128,37 @@ func dataJobs(cfg *config.Config, cwd, name string) ([]model.Job, error) {
 		named, _ := cfg.Job(name)
 		j := model.Job{WorkDir: cwd, Project: coord.ProjectOf(cwd), RequestedBy: requester()}
 		named.Apply(&j)
+		if why := takesNoData(cfg, j); why != "" && all {
+			skipped = append(skipped, fmt.Sprintf("the job %s %s: nothing to send for it", name, why))
+			continue
+		}
 		add(j)
 	}
 	if len(names) == 0 && len(cfg.DataFor("")) > 0 {
 		// Only commands use them: where a plain one would go.
 		add(model.Job{Command: "true", WorkDir: cwd, Project: coord.ProjectOf(cwd), RequestedBy: requester()})
 	}
-	if len(jobs) == 0 {
-		return nil, errors.New("this project's takt.yml declares no data folder: name one with data")
+	switch {
+	case len(jobs) == 0 && len(skipped) > 0:
+		return nil, skipped, errors.New("no job in this project's takt.yml gets its data folders sent")
+	case len(jobs) == 0:
+		return nil, nil, errors.New("this project's takt.yml declares no data folder: name one with data")
 	}
-	return jobs, nil
+	return jobs, skipped, nil
+}
+
+// takesNoData says why the data folders of j are never sent, "" when they are.
+func takesNoData(cfg *config.Config, j model.Job) string {
+	j.Needs.Features, _ = model.CanonicalFeatures(j.Needs.Features)
+	switch err := j.ResolveExecution(); {
+	case j.Here:
+		return "runs in the checkout (here: true), which has its folders"
+	case err != nil:
+		return "" // sending them says what is wrong
+	case j.Needs.Windows() && j.Needs.RequiresWindowsVM(cfg.Windows.Declared()):
+		return "runs in a Windows VM, and data folders don't reach those yet"
+	}
+	return ""
 }
 
 // machineData is what a machine has, as takt data status --json prints it.

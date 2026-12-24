@@ -110,3 +110,55 @@ func TestARunWithoutAPlaceForItsDataHandsBack(t *testing.T) {
 		t.Errorf("exit %d:\n%s", code, errOut)
 	}
 }
+
+// Without a job's name, one whose data can't be sent keeps no other from its.
+// The command still fails, and names it.
+func TestDataPushGoesOnAfterAFailedJob(t *testing.T) {
+	stateDir := shortStateDir(t)
+	if err := os.MkdirAll(filepath.Dir(coord.SocketPath(stateDir)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", coord.SocketPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/data/plan":
+			var j model.Job
+			_ = json.NewDecoder(r.Body).Decode(&j)
+			asked = append(asked, j.NamedJob)
+			http.Error(w, "nothing runs "+j.NamedJob, http.StatusBadRequest)
+		case "/machines":
+			_ = json.NewEncoder(w).Encode([]model.Machine{{Name: "win-pc", OS: "linux", Arch: "amd64", Docker: &model.DockerEngine{Platform: "linux/amd64"}}})
+		default:
+			t.Errorf("a call to %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	dir := t.TempDir()
+	for name, body := range map[string]string{"Dockerfile": "FROM alpine\n", ".gitignore": "/data/\n", "data/a/a.jpg": "a", "data/b/b.jpg": "b",
+		"takt.yml": "jobs:\n  a-local: {run: x, here: true, data: data/a}\n  first: {run: x, data: data/a}\n  second: {run: x, data: data/b}\n"} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	_, errOut, code := runTaktIn(t, dir, stateDir, "data", "push")
+	if code != exitFailed || strings.Join(asked, " ") != "first second" {
+		t.Errorf("exit %d, asked for %q", code, asked)
+	}
+	for _, want := range []string{"takt: the job a-local runs in the checkout", "the data folders of the job first weren't sent: nothing runs first", "the job second weren't sent: nothing runs second", "the data folders of 2 of 2 jobs weren't sent"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("no %q in\n%s", want, errOut)
+		}
+	}
+}
