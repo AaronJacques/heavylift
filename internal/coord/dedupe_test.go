@@ -2,6 +2,7 @@ package coord
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"takt.now/takt/internal/gitship"
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/worker"
 )
 
 // The snapshot SHA is the code's identity: two checkouts share a run only
@@ -320,6 +322,106 @@ func TestCancellingTheSharedJobRunsAnAttachedOne(t *testing.T) {
 	}
 	_ = client.Cancel(ctx, second.ID)
 	_ = client.Cancel(ctx, first.ID)
+}
+
+// Three identical jobs, the second more urgent: all share the first one's run
+// and end with it.
+func TestThreeIdenticalJobsEndTogether(t *testing.T) {
+	c, client, orig, ctx := attachTestCoordinator(t, true)
+	for _, p := range []model.Priority{model.PriorityShip, model.PriorityCheck} {
+		j := renderJob(t.TempDir())
+		j.Priority = p
+		if j, err := client.Submit(ctx, j); err != nil || j.AttachedTo != orig.ID {
+			t.Errorf("the %s job shares the run of %q (%v), want %s", p, j.AttachedTo, err, orig.ID)
+		}
+	}
+	c.finishJob(orig, model.StateDone, 0, 100, 1, 1, "", "", model.Machine{Name: "workstation"})
+	if left, _ := c.store.ListJobsByStates(model.StateQueued, model.StateRunning); len(left) != 0 {
+		t.Fatalf("%d jobs outlived the run they shared: %v", len(left), jobIDs(left))
+	}
+}
+
+// Jobs that an earlier version stored attached to attached ones: the next
+// coordinator attaches them to the run while it goes on, and gives them one
+// when it is over.
+func TestARestartSettlesJobsAttachedToAttachedOnes(t *testing.T) {
+	const second, third = jobB, jobC
+	for name, tc := range map[string]struct {
+		first, second model.JobState
+		want          map[string]string // who shares whose run then
+	}{
+		"the run goes on":                {model.StateRunning, model.StateRunning, map[string]string{jobA: "", second: jobA, third: jobA}},
+		"the run is over":                {model.StateDone, model.StateDone, map[string]string{third: ""}},
+		"it ended as Takt stopped":       {model.StateFailed, model.StateRunning, map[string]string{second: "", third: second}},
+		"the first is no longer in Takt": {"", model.StateDone, map[string]string{third: ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			c, err := New(Config{StateDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			log := filepath.Join(c.logsDir, jobA+".log")
+			jobs := []model.Job{
+				{ID: jobA, State: tc.first, Machine: "win-pc", LogPath: log},
+				{ID: second, State: tc.second, Machine: "win-pc", LogPath: log, AttachedTo: jobA},
+				{ID: third, State: model.StateRunning, Machine: "win-pc", LogPath: log, AttachedTo: second},
+			}
+			if tc.first == "" {
+				jobs = jobs[1:]
+			}
+			queueUp(t, c, jobs...)
+			c.Close()
+			if c, err = New(Config{StateDir: dir}); err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			c.settleAttached()
+			active, _ := c.store.ListJobsByStates(model.StateQueued, model.StateRunning)
+			got := map[string]string{}
+			for _, j := range active {
+				got[j.ID] = j.AttachedTo
+				lead, state := j.AttachedTo, model.StateQueued
+				if lead == "" {
+					lead = j.ID
+				}
+				if lead == jobA {
+					state = model.StateRunning
+				}
+				if j.State != state || j.LogPath != filepath.Join(c.logsDir, lead+".log") || (j.Machine != "") != (state == model.StateRunning) {
+					t.Errorf("%s: %s on %q, log %s", j.ID, j.State, j.Machine, j.LogPath)
+				}
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+			if a, _, _ := c.store.GetJob(jobA); tc.first == model.StateRunning {
+				c.finishJob(a, model.StateDone, 0, 1, 1, 1, "", "", model.Machine{Name: "win-pc"})
+				if left, _ := c.store.ListJobsByStates(model.StateQueued, model.StateRunning); len(left) != 0 {
+					t.Fatalf("still going: %v", jobIDs(left))
+				}
+			}
+		})
+	}
+}
+
+// The next coordinator settles them before anything else, and such a job
+// runs to its end.
+func TestAJobLeftAttachedRunsAfterARestart(t *testing.T) {
+	dir := t.TempDir()
+	c, err := New(Config{StateDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := shippedJob()
+	left.ID, left.State, left.Machine, left.AttachedTo = jobC, model.StateRunning, "win-pc", jobB
+	queueUp(t, c, model.Job{ID: jobA, State: model.StateDone}, model.Job{ID: jobB, State: model.StateDone, AttachedTo: jobA}, left)
+	c.Close()
+	f := newFakeWorker()
+	c, _ = fakeFleet(t, dir, "win-pc", f)
+	startedTimes(t, f, 1)
+	f.end(f.starts()[0], worker.ExecResult{})
+	jobIn(t, c, jobC, model.StateDone, 20*time.Second)
 }
 
 // A machine default sits outside the snapshot, so two jobs share a run only

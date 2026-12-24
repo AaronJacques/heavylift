@@ -167,6 +167,51 @@ func (c *Coordinator) releaseAttachedLocked(orig model.Job) {
 	c.triggerTick()
 }
 
+// settleAttached sees to it that each attached job shares a run that goes on,
+// before a new coordinator follows any: an earlier version attached jobs to
+// attached ones too, which outlived the run they shared, and a coordinator
+// that stopped just as a run ended may not have ended the jobs attached to
+// it. One whose run goes on is attached to that; the others get a run, as
+// when it is cancelled.
+func (c *Coordinator) settleAttached() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	active, _ := c.store.ListJobsByStates(model.StateQueued, model.StateRunning)
+	over := map[string]model.Job{}
+	for _, j := range active {
+		if j.AttachedTo == "" {
+			continue
+		}
+		orig, seen := model.Job{AttachedTo: j.AttachedTo}, map[string]bool{j.ID: true}
+		for orig.AttachedTo != "" && !seen[orig.AttachedTo] {
+			id := orig.AttachedTo
+			seen[id] = true
+			var ok bool
+			if orig, ok, _ = c.store.GetJob(id); !ok {
+				orig = model.Job{ID: id, State: model.StateCancelled, Reason: "Takt no longer has it"}
+			}
+		}
+		if orig.ID != j.AttachedTo {
+			j.AttachedTo, j.State, j.Machine, j.VM = orig.ID, orig.State, orig.Machine, orig.VM
+			if orig.State.Terminal() {
+				j.State = model.StateQueued // until it is released below
+			}
+			j.LogPath, j.Reason = orig.LogPath, attachReason(orig)
+			_ = c.store.SaveJob(j)
+		}
+		if orig.State.Terminal() {
+			over[orig.ID] = orig
+		}
+	}
+	for _, orig := range over {
+		if orig.Reason == "" {
+			orig.Reason = string(orig.State)
+		}
+		fmt.Fprintf(os.Stderr, "takt: jobs still shared the run of job %s, which is over; they get one of their own\n", orig.ID)
+		c.releaseAttachedLocked(orig)
+	}
+}
+
 // endAttachedLocked ends the jobs attached to orig as orig ended, when its
 // run would end theirs the same way (it ran out of its time).
 func (c *Coordinator) endAttachedLocked(orig model.Job) {

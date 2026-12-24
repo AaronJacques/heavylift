@@ -910,13 +910,15 @@ func GroupFailFast(failed model.Job, active []model.Job) []Action {
 }
 
 // FindInFlightDuplicate returns an active queued/running job with the same
-// dedupe key. A canary job never attaches: it exists to run the staged build.
+// dedupe key that has a run of its own: one attached to it ends with it, one
+// attached to an attached job would not. A canary job never attaches: it
+// exists to run the staged build.
 func FindInFlightDuplicate(incoming model.Job, active []model.Job) (model.Job, bool) {
 	if incoming.DedupeKey == "" || incoming.Canary != "" || incoming.NoCache {
 		return model.Job{}, false
 	}
 	for _, j := range active {
-		if j.ID != incoming.ID && j.DedupeKey == incoming.DedupeKey &&
+		if j.ID != incoming.ID && j.AttachedTo == "" && j.DedupeKey == incoming.DedupeKey &&
 			(j.State == model.StateQueued || j.State == model.StateRunning) {
 			return j, true
 		}

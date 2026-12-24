@@ -113,6 +113,21 @@ func TestGroupFailFastAndDedupe(t *testing.T) {
 	}
 }
 
+// Jobs attached to one run all attach to the job that has it, whichever of
+// them is listed first: the store lists the more urgent class first.
+func TestADuplicateAttachesToTheJobWithTheRun(t *testing.T) {
+	active := []model.Job{
+		{ID: "urgent", Priority: model.PriorityShip, DedupeKey: "k", State: model.StateRunning, AttachedTo: "first"},
+		{ID: "first", Priority: model.PriorityCheck, DedupeKey: "k", State: model.StateRunning},
+	}
+	if dup, ok := FindInFlightDuplicate(model.Job{ID: "third", DedupeKey: "k"}, active); !ok || dup.ID != "first" {
+		t.Fatalf("attached to %q (%v), want first", dup.ID, ok)
+	}
+	if dup, ok := FindInFlightDuplicate(model.Job{ID: "third", DedupeKey: "k"}, active[:1]); ok {
+		t.Fatalf("attached to %q, which has no run", dup.ID)
+	}
+}
+
 // A sibling whose command has ended waits only for its artifacts: it, and a
 // job that shares its run, keep the result they have.
 func TestGroupFailFastSparesAJobWhoseCommandEnded(t *testing.T) {
