@@ -40,6 +40,8 @@ type dataFleet struct {
 
 	mu    sync.Mutex
 	extra []string       // what data-missing was asked to have room for besides
+	looks map[int]int    // how often it was asked for no room, by the files named
+	asks  map[int]int    // and how often for some
 	bytes int            // that came in packs
 	came  map[string]int // files, or pieces of one, that arrived, by hash
 	packs int
@@ -61,7 +63,7 @@ func newDataFleetOf(t *testing.T, name string) *dataFleet {
 	dataPauseMin, dataPauseMax, dataAskEvery, stayAwake = 10*time.Millisecond, 100*time.Millisecond, 20*time.Millisecond, func() func() { return func() {} }
 	t.Cleanup(func() { dataPauseMin, dataPauseMax, dataAskEvery, stayAwake = min, max, ask, awake })
 	c, cfg := remoteFleet(t)
-	f := &dataFleet{c: c, cl: NewRemoteClient(cfg), cfg: cfg, name: name, pc: newFakeWorker(), came: map[string]int{}, calls: map[string]int{}}
+	f := &dataFleet{c: c, cl: NewRemoteClient(cfg), cfg: cfg, name: name, pc: newFakeWorker(), came: map[string]int{}, calls: map[string]int{}, looks: map[int]int{}, asks: map[int]int{}}
 	f.join(t)
 	return f
 }
@@ -86,6 +88,22 @@ func (f *dataFleet) join(t *testing.T) {
 				f.extra = append(f.extra, args[2])
 			}
 			f.mu.Unlock()
+			if name == "data-missing" {
+				raw, err := io.ReadAll(in)
+				if err != nil {
+					return nil, err
+				}
+				in = bytes.NewReader(raw)
+				if m, err := dataset.ParseManifest(bytes.NewReader(raw)); err == nil {
+					f.mu.Lock()
+					if len(args) > 2 && args[2] == worker.DataLook {
+						f.looks[len(m.Files)]++
+					} else {
+						f.asks[len(m.Files)]++
+					}
+					f.mu.Unlock()
+				}
+			}
 			return call(ctx, args, in, out)
 		}
 	}

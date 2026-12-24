@@ -14,6 +14,7 @@ import (
 
 	"takt.now/takt/internal/dataset"
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/worker"
 )
 
 // The client's side of data.go. Each call is one request: what to send
@@ -37,8 +38,18 @@ func (c *Client) PlanData(ctx context.Context, j model.Job) (DataPlan, error) {
 // DataMissing says what of m, the folder s names, isn't at t. It fails when
 // the disk there has no room for that and extra bytes more.
 func (c *Client) DataMissing(ctx context.Context, t DataTarget, m dataset.Manifest, s DataSession, extra int64) ([]dataset.Wanted, error) {
+	return c.dataMissing(ctx, t, m, s, strconv.FormatInt(extra, 10))
+}
+
+// DataLook is DataMissing for whoever sends nothing now: it asks for no
+// room, so nothing at t goes for it.
+func (c *Client) DataLook(ctx context.Context, t DataTarget, m dataset.Manifest, s DataSession) ([]dataset.Wanted, error) {
+	return c.dataMissing(ctx, t, m, s, worker.DataLook)
+}
+
+func (c *Client) dataMissing(ctx context.Context, t DataTarget, m dataset.Manifest, s DataSession, extra string) ([]dataset.Wanted, error) {
 	q := s.Query(ctx)
-	q.Set("extra", strconv.FormatInt(extra, 10))
+	q.Set("extra", extra)
 	resp, err := c.sendData(ctx, t, "missing", q, bytes.NewReader(m.Encode()))
 	if err != nil {
 		return nil, err

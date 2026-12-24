@@ -331,6 +331,13 @@ func TestWSLDataRelayArguments(t *testing.T) {
 	if got := heldPins(t, distro); len(got) != 0 {
 		t.Errorf("the distro still keeps %v", got)
 	}
+	// Who waits for another transfer asks for no room there either.
+	if _, out, err := call[any](t, bytes.NewReader(m.Encode()), "data-missing", "vm", "data", DataLook); err != nil || out != m.Files[0].SHA256+" 0\n" {
+		t.Errorf("a look: %q %v", out, err)
+	}
+	if got := calls(); !strings.Contains(got[len(got)-1], "missing x64617461 look ") {
+		t.Errorf("a look ran %q", got)
+	}
 }
 
 func heldPins(t *testing.T, root string) map[string]bool {

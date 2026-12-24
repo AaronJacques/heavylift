@@ -264,6 +264,26 @@ func TestDataRefusedWhenDiskIsShort(t *testing.T) {
 	}
 }
 
+// Who waits for another transfer names only the files it waits for. Nothing
+// goes to make room for these: not what else its own folder needs, nor sets
+// and leftovers of others.
+func TestALookMakesNoRoom(t *testing.T) {
+	root, disk := dataWorker(t, 50*gb, 100*gb)
+	old := sendData(t, "data/images", map[string]string{"a": "one", "b": "two"})
+	unused(t, root, old, 48*time.Hour)
+	disk.free = 5*gb + 2 // the model has five bytes, the old set six
+	m := dataSet(t, map[string]string{"model.bin": "model"})
+	if _, out, err := call[any](t, bytes.NewReader(m.Encode()), "data-missing", "host", "data/images", DataLook); err != nil || out != m.Files[0].SHA256+" 0\n" {
+		t.Errorf("%q %v", out, err)
+	}
+	if !heldData(root)[old] {
+		t.Error("the set went for a look")
+	}
+	if _, _, err := call[any](t, bytes.NewReader(m.Encode()), "data-missing", "host", "data/images", "0"); err != nil || heldData(root)[old] {
+		t.Errorf("for a file about to come it stayed: %v", err)
+	}
+}
+
 func TestTidyKeepsDataInUse(t *testing.T) {
 	root, disk := dataWorker(t, 50*gb, 100*gb)
 	sets := map[string]string{}

@@ -164,6 +164,11 @@ func TestTwoTransfersOfOneFile(t *testing.T) {
 			if f.bytes > size+2*pack {
 				t.Errorf("%d bytes were sent for a file of %d", f.bytes, size)
 			}
+			// A question for room names all of the set: the machine may remove
+			// what that lacks.
+			if f.looks[1] == 0 || f.asks[1] > 0 || f.looks[2] > 0 {
+				t.Errorf("by the files named, asked for room %v, and only looked %v", f.asks, f.looks)
+			}
 			d := j.Data[0]
 			if !stops {
 				if n := first.Data[0].SentBytes + d.SentBytes; n < size+2*3 || n > int64(f.bytes) {
@@ -444,7 +449,7 @@ func TestDataOfAGPUJobGoesWhereItsGPUIs(t *testing.T) {
 		m, _, _ := f.c.store.GetMachine("a-server")
 		return m.Online && m.HasFeature("rocm")
 	})
-	g := &dataFleet{c: f.c, cl: f.cl, cfg: f.cfg, name: "win-pc", pc: newFakeWorker(), came: map[string]int{}, calls: map[string]int{}}
+	g := &dataFleet{c: f.c, cl: f.cl, cfg: f.cfg, name: "win-pc", pc: newFakeWorker(), came: map[string]int{}, calls: map[string]int{}, looks: map[int]int{}, asks: map[int]int{}}
 	g.change = func(m *model.Machine) {
 		m.Features = append(m.Features, "cuda")
 		m.GPUs, m.Docker.GPU = []model.GPU{{Vendor: "nvidia", MemMB: 8192, Caps: []string{"cuda"}}}, true

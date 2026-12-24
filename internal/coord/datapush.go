@@ -739,7 +739,7 @@ func (d *jobData) send(ctx context.Context, at DataTarget, f *dataFolder, extra 
 				t.ended()
 			}
 			if err == nil && len(way.busy) > 0 {
-				err = way.others(ctx, extra, t)
+				err = way.others(ctx, t)
 				ask = true
 			}
 			if err != nil {
@@ -894,7 +894,7 @@ func bytesLeft(want []dataset.Wanted) (n int64) {
 // as long as any of them grows. Nothing is sent meanwhile, but for a byte now
 // and then once they stand still: when the machine takes that, the other
 // transfer is gone, and what is left is this one's to send.
-func (w *dataWay) others(ctx context.Context, extra int64, t *trouble) error {
+func (w *dataWay) others(ctx context.Context, t *trouble) error {
 	var files []dataset.File
 	for _, file := range w.f.read.Manifest.Files {
 		if w.busy[file.SHA256] {
@@ -909,7 +909,7 @@ func (w *dataWay) others(ctx context.Context, extra int64, t *trouble) error {
 	left, moved, tried, wait := int64(-1), time.Now(), time.Now(), dataPauseMin
 	said := false
 	for {
-		want, err := w.cl.DataMissing(ctx, w.at, m, w.f.session, extra)
+		want, err := w.cl.DataLook(ctx, w.at, m, w.f.session)
 		if err != nil {
 			return err
 		}

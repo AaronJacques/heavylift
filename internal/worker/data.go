@@ -51,19 +51,25 @@ func dataLabel(args []string, more int) (label string, err error) {
 // (vmdata.go).
 func inVM(args []string) bool { return len(args) > 0 && args[0] == model.DataInVM }
 
+// DataLook, in place of the bytes data-missing is to have room for besides,
+// asks for no room at all: whoever waits for another transfer only looks how
+// far that got, and names but a part of its folder, so nothing may go for it.
+const DataLook = "look"
+
 // dataMissing writes a line for each file of the manifest in that isn't
 // here: its hash, and how much of it came already. It refuses a data folder
 // the disk has no room for before any of it is sent; the third argument is
-// how much the job needs on top, for a copy of its own. room is what may be
-// written at most beside what it frees, whatever this disk says. freed is
-// how much that was.
+// how much the job needs on top, for a copy of its own, or DataLook. room is
+// what may be written at most beside what it frees, whatever this disk says.
+// freed is how much that was.
 func dataMissing(args []string, room uint64, in io.Reader, out io.Writer) (freed uint64, err error) {
 	label, err := dataLabel(args, 2)
 	if err != nil {
 		return 0, err
 	}
 	var extra uint64
-	if len(args) == 3 {
+	look := len(args) == 3 && args[2] == DataLook
+	if len(args) == 3 && !look {
 		if extra, err = strconv.ParseUint(args[2], 10, 63); err != nil {
 			return 0, errArgs
 		}
@@ -81,8 +87,10 @@ func dataMissing(args []string, room uint64, in io.Reader, out io.Writer) (freed
 	for _, w := range want {
 		need += uint64(w.Size - w.Have)
 	}
-	if freed, err = makeDataRoom(store, m, label, need, room, time.Now()); err != nil {
-		return freed, err
+	if !look {
+		if freed, err = makeDataRoom(store, m, label, need, room, time.Now()); err != nil {
+			return freed, err
+		}
 	}
 	// Only now is something about to come. A transfer that was refused, or
 	// has nothing to send, must not keep the leftovers.
