@@ -514,7 +514,9 @@ func (c *Coordinator) triggerTick() {
 // StartLoops runs the background scheduler, reattaches running jobs, and starts the machine prober.
 func (c *Coordinator) StartLoops() {
 	c.migrateCapabilities()
-	c.settleAttached()
+	c.mu.Lock()
+	c.settleAttachedLocked()
+	c.mu.Unlock()
 	c.restoreStoppedRuns()
 	c.reattachRunningJobs("")
 	// Job VMs a restart or an attempt's end left behind go now, not at the

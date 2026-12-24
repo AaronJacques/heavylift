@@ -167,15 +167,13 @@ func (c *Coordinator) releaseAttachedLocked(orig model.Job) {
 	c.triggerTick()
 }
 
-// settleAttached sees to it that each attached job shares a run that goes on,
+// settleAttachedLocked sees to it that each attached job shares a run that goes on,
 // before a new coordinator follows any: an earlier version attached jobs to
 // attached ones too, which outlived the run they shared, and a coordinator
 // that stopped just as a run ended may not have ended the jobs attached to
 // it. One whose run goes on is attached to that; the others get a run, as
 // when it is cancelled.
-func (c *Coordinator) settleAttached() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+func (c *Coordinator) settleAttachedLocked() {
 	active, _ := c.store.ListJobsByStates(model.StateQueued, model.StateRunning)
 	over := map[string]model.Job{}
 	for _, j := range active {

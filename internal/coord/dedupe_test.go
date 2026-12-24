@@ -376,7 +376,9 @@ func TestARestartSettlesJobsAttachedToAttachedOnes(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer c.Close()
-			c.settleAttached()
+			c.mu.Lock()
+			c.settleAttachedLocked()
+			c.mu.Unlock()
 			active, _ := c.store.ListJobsByStates(model.StateQueued, model.StateRunning)
 			got := map[string]string{}
 			for _, j := range active {
