@@ -226,8 +226,12 @@ func systemUpdate(out io.Writer, builds string) {
 	if packaged && sys.Packaged != "" {
 		from = "" // sys.Program() is this very program
 	}
+	o := sysinstall.Options{Exe: exe, Builds: builds, Out: out}
+	if err := sysinstall.Refusal(o); err != nil {
+		fatal(err)
+	}
 	fmt.Fprintln(out, restarting(from, to, in))
-	_, res, err := sysinstall.Install(sysinstall.Options{Exe: exe, Builds: builds, Out: out})
+	_, res, err := sysinstall.Install(o)
 	if err != nil {
 		fatal(err)
 	}

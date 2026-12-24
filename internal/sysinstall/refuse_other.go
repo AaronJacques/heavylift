@@ -7,3 +7,6 @@ func Refusal(Options) error { return nil }
 
 // Replaces is for a Mac so far.
 func Replaces(string) []string { return nil }
+
+// CoordinatorNotes is for a Mac so far.
+func CoordinatorNotes(Options) []string { return nil }

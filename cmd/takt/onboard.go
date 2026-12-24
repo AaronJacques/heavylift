@@ -578,7 +578,7 @@ func (w *wizard) plan(system bool, role string) setupPlan {
 // onlyPlan is plan for a Mac that runs no jobs.
 func (w *wizard) onlyPlan(builds string) setupPlan {
 	p := w.plan(true, roleNew)
-	p.only, p.builds, p.notes = true, builds, sysinstall.CoordinatorNotes()
+	p.only, p.builds, p.notes = true, builds, sysinstall.CoordinatorNotes(systemOptions(false, true, builds, p.person))
 	sys, ok := paths.SystemInstall()
 	p.runsJobs = ok && !sys.CoordinatorOnly()
 	_, err := os.Stat(worker.LinkConfigPath())

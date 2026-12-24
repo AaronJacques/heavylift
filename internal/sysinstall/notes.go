@@ -2,21 +2,12 @@ package sysinstall
 
 import (
 	"os/exec"
-	"runtime"
 	"strings"
 )
 
-// CoordinatorNotes are what keeps a coordinator-only Mac from coming back by
+// coordinatorNotes are what keeps a coordinator-only Mac from coming back by
 // itself after a restart or a power cut. Setup says them and changes
 // neither setting. It reads both without an administrator.
-func CoordinatorNotes() []string {
-	if runtime.GOOS != "darwin" {
-		return nil
-	}
-	custom, _ := exec.Command("pmset", "-g", "custom").Output()
-	return coordinatorNotes(fileVaultOn(), string(custom))
-}
-
 func coordinatorNotes(fileVault bool, pmsetCustom string) (notes []string) {
 	if fileVault {
 		notes = append(notes, "FileVault is on: after every restart or power cut the fleet has no coordinator until someone unlocks this Mac's disk, at its screen or, from macOS 26 on with Remote Login on, with a password over SSH. No login is needed after that. sudo fdesetup authrestart restarts it once without waiting, and only FileVault off lets it always start by itself")

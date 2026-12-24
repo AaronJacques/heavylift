@@ -184,7 +184,7 @@ func Install(o Options) (paths.System, Result, error) {
 		res.Notes = append(res.Notes, "couldn't record the jobs that ran during the move: "+err.Error())
 	}
 	if sys.CoordinatorOnly() {
-		res.Notes = append(res.Notes, CoordinatorNotes()...)
+		res.Notes = append(res.Notes, o.coordinatorNotes(sys)...)
 	} else if fileVaultOn() {
 		res.Notes = append(res.Notes, "FileVault is on: after a restart Takt starts once someone unlocks the disk at the Mac's screen (no login needed); before a planned restart, sudo fdesetup authrestart unlocks it once by itself")
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"takt.now/takt/internal/link"
+	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/paths"
 )
 
@@ -284,5 +285,66 @@ func TestSetupSaysWhichFoldersStay(t *testing.T) {
 	want := []string{"the folder " + filepath.Dir(cliLink) + ", which stays after takt uninstall", "the folder " + filepath.Dir(m.sys.Bin) + ", which stays after takt uninstall"}
 	if said := Replaces(ann); !slices.Equal(said, want) {
 		t.Errorf("setup says %q, want %q", said, want)
+	}
+}
+
+// A build that is no release's takes the coordinator's builds for the other
+// machines from it when it comes without its own. An update and a setup
+// refuse that, with the command that brings them.
+func TestAnUpdateKeepsTheOtherMachinesBuilds(t *testing.T) {
+	was := model.BuildVersion
+	t.Cleanup(func() { model.BuildVersion = was })
+	model.BuildVersion = "0.4.0+bbbbbbbb"
+	only := Options{CoordinatorOnly: true}
+	m := newFakeMac(t)
+	m.wasWorker("https://127.0.0.1:7743")
+	served := filepath.Join(m.sys.Home, "builds")
+	m.write(filepath.Join(served, "takt-windows-amd64.exe"), "old")
+	m.write(filepath.Join(served, "VERSION"), "0.4.0+aaaaaaaa\n")
+	m.refuses(Options{}, `system update --builds "$PWD"`)
+	m.refuses(Options{Coordinator: true, RunsJobs: true}, "builds of 0.4.0+aaaaaaaa, and this takt is 0.4.0+bbbbbbbb")
+	m.refuses(only, `setup --coordinator-only --builds "$PWD"`)
+
+	// With them, or as a release, whose builds it fetches, it goes on.
+	src := filepath.Join(m.root, "new-builds")
+	m.write(filepath.Join(src, "takt-windows-amd64.exe"), "new")
+	m.write(filepath.Join(src, "VERSION"), model.BuildVersion)
+	if err := Refusal(Options{Builds: src, Person: ann}); err != nil {
+		t.Errorf("with its builds: %v", err)
+	}
+	model.BuildVersion = "0.4.1"
+	if err := Refusal(Options{Person: ann}); err != nil {
+		t.Errorf("a release: %v", err)
+	}
+	model.BuildVersion = "0.4.0+bbbbbbbb"
+	if _, err := m.install(Options{CoordinatorOnly: true, Builds: src}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.read(filepath.Join(served, "takt-windows-amd64.exe")); got != "new" {
+		t.Errorf("it serves %q", got)
+	}
+	// Now they are this version's, and setup again needs none.
+	if res, err := m.install(only); err != nil || strings.Contains(strings.Join(res.Notes, "\n"), "no release's") {
+		t.Errorf("setup again: %v, %q", err, res.Notes)
+	}
+}
+
+// The builds of a person's own coordinator move with it.
+func TestAMovedCoordinatorKeepsTheOtherMachinesBuilds(t *testing.T) {
+	m := newFakeMac(t)
+	m.write(filepath.Join(m.home(), ".local", "share", "takt", "bin", "takt-linux-amd64"), "old")
+	m.refuses(Options{CoordinatorOnly: true}, "builds of an unknown version")
+}
+
+// A new coordinator with a build of its own and none for the others is let
+// in: no machine loses anything. Setup says what it lacks.
+func TestANewCoordinatorSaysItHasNoBuilds(t *testing.T) {
+	m := newFakeMac(t)
+	o := Options{CoordinatorOnly: true, Person: ann}
+	if notes := strings.Join(CoordinatorNotes(o), "\n"); !strings.Contains(notes, "other machines can't join or update until") {
+		t.Errorf("before the password: %q", notes)
+	}
+	if res, err := m.install(o); err != nil || !strings.Contains(strings.Join(res.Notes, "\n"), "other machines can't join or update until") {
+		t.Errorf("%v, %q", err, res.Notes)
 	}
 }
