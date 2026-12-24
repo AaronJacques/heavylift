@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -223,6 +224,73 @@ func train(t *testing.T, f *Fleet, dir string, args ...string) (string, error) {
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// storedFiles are the files of data folders that a machine keeps, by hash.
+func storedFiles(t *testing.T, f *Fleet, machine string) map[string]os.FileInfo {
+	t.Helper()
+	files := map[string]os.FileInfo{}
+	must(t, filepath.WalkDir(computerDir(f.cfg.Dir, machine), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() && filepath.Base(filepath.Dir(filepath.Dir(p))) == "blobs" {
+			if info, err := d.Info(); err == nil {
+				files[d.Name()] = info
+			}
+		}
+		return nil
+	}))
+	return files
+}
+
+// Of takt run three times, the first sends the folder, the second none of it,
+// and the third, after a change, the one file that changed: as takt says it,
+// as the laptop's network counts it, and as the PC's disk has it.
+func TestOnlyWhatChangedGoesAgain(t *testing.T) {
+	f := Start(t, WinPC(), Laptop())
+	const files, size = 4, 1 << 20
+	dir := dataProject(t, f, files)
+	picture := func(i, version int) {
+		t.Helper()
+		body := make([]byte, size) // which nothing on the way makes smaller
+		_, _ = rand.NewChaCha8([32]byte{byte(i), byte(version)}).Read(body)
+		must(t, os.WriteFile(filepath.Join(dir, "data", "images", fmt.Sprintf("%02d.jpg", i)), body, 0o600))
+	}
+	for i := range files {
+		picture(i, 1)
+	}
+	before := map[string]os.FileInfo{}
+	for _, run := range []struct {
+		what string
+		sent int
+		says string
+	}{
+		{"the first", files, "4 sent (4.0 MB), 0 already there"},
+		{"the second", 0, "0 sent (0 B), 4 already there"},
+		{"one after a change", 1, "1 sent (1.0 MB), 3 already there"},
+	} {
+		if run.sent == 1 {
+			picture(2, 2)
+		}
+		start := f.nodes["laptop"].proxy.sent.Load()
+		out, err := train(t, f, dir, "train")
+		if err != nil || !strings.Contains(out, "data/images: on win-pc: 4 files (4.0 MB) checked, "+run.says) {
+			t.Fatalf("%s: %v\n%s", run.what, err, out)
+		}
+		went := f.nodes["laptop"].proxy.sent.Load() - start
+		if least := int64(run.sent) * size; went < least || went >= least+size/2 {
+			t.Errorf("%s: %d bytes left the laptop, with %d files of %d to send", run.what, went, run.sent, size)
+		}
+		now, fresh := storedFiles(t, f, "win-pc"), 0
+		for sha, info := range now {
+			if old := before[sha]; old == nil || !os.SameFile(old, info) {
+				fresh++
+			}
+		}
+		if fresh != run.sent {
+			t.Errorf("%s: %d files are new on the PC, want %d", run.what, fresh, run.sent)
+		}
+		t.Logf("%s: %d bytes left the laptop, %d files are new on the PC", run.what, went, fresh)
+		before = now
+	}
 }
 
 // The laptop has the data as well once a job got it, and stands in when the

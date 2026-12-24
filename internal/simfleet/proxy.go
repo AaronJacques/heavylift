@@ -4,6 +4,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 )
 
 // NetMode is what a machine's network does.
@@ -20,6 +21,7 @@ const (
 type Proxy struct {
 	ln     net.Listener
 	target string
+	sent   atomic.Int64 // the bytes that went from the machine to the coordinator
 
 	mu    sync.Mutex
 	moved *sync.Cond // the mode or a connection's state changed
@@ -120,14 +122,14 @@ func (p *Proxy) carry(c *proxied) {
 	c.far = far.(*net.TCPConn)
 	p.mu.Unlock()
 	var both sync.WaitGroup
-	both.Go(func() { p.pump(c, c.far, c.near) })
-	both.Go(func() { p.pump(c, c.near, c.far) })
+	both.Go(func() { p.pump(c, c.far, c.near, &p.sent) })
+	both.Go(func() { p.pump(c, c.near, c.far, new(atomic.Int64)) })
 	both.Wait()
 }
 
 // pump forwards src to dst. In a hole it holds what it read, and src's end
-// too, until the network is back.
-func (p *Proxy) pump(c *proxied, dst, src *net.TCPConn) {
+// too, until the network is back. passed counts the bytes.
+func (p *Proxy) pump(c *proxied, dst, src *net.TCPConn, passed *atomic.Int64) {
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := src.Read(buf)
@@ -138,6 +140,7 @@ func (p *Proxy) pump(c *proxied, dst, src *net.TCPConn) {
 			if _, werr := dst.Write(buf[:n]); werr != nil {
 				err = werr
 			}
+			passed.Add(int64(n))
 		}
 		if err == io.EOF {
 			_ = dst.CloseWrite()
