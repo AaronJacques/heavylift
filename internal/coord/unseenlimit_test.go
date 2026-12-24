@@ -91,9 +91,7 @@ func TestALimitThatPassedUnseenStillHolds(t *testing.T) {
 func TestALimitThatPassesWithTheLinkDownAsksTheMachineFirst(t *testing.T) {
 	f := newFakeWorker()
 	c, drop := fakeFleet(t, t.TempDir(), "win-pc", f)
-	asked := shippedJob()
-	asked.TimeoutSec = 3
-	j, err := c.Submit(asked)
+	j, err := c.Submit(shippedJob())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +99,7 @@ func TestALimitThatPassesWithTheLinkDownAsksTheMachineFirst(t *testing.T) {
 	drop()
 	waitFor(t, "the link to go", 20*time.Second, func() bool { return !c.hub.Connected("win-pc") })
 	f.end(j.ID+"#0", worker.ExecResult{PeakMemMB: 300})
-	time.Sleep(3 * time.Second)
+	passLimit(t, c, j)
 	c.scheduleTick()
 	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateRunning {
 		t.Fatalf("with its machine away the job is %s: %s", got.State, got.Reason)
@@ -121,17 +119,16 @@ func TestALimitThatPassesOnASilentLinkAsksTheMachineFirst(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeWorker()
 			c, drop := fakeFleet(t, t.TempDir(), "win-pc", f)
-			asked := shippedJob()
-			asked.TimeoutSec = 3
-			j, err := c.Submit(asked)
+			j, err := c.Submit(shippedJob())
 			if err != nil {
 				t.Fatal(err)
 			}
-			startedTimes(t, f, 1)
+			followed(t, c)
 			f.setSilent(true)
 			if passed {
 				f.end(j.ID+"#0", worker.ExecResult{PeakMemMB: 300})
 			}
+			passLimit(t, c, j)
 			waitFor(t, "the limit to pass", 20*time.Second, func() bool {
 				log, _ := os.ReadFile(j.LogPath)
 				return strings.Contains(string(log), "time limit passed, and win-pc doesn't answer")
@@ -172,13 +169,13 @@ func TestAResultStillOnItsWayAtTheLimitCounts(t *testing.T) {
 		return attach(ctx, args, in, out)
 	}
 	linkWorkerCalls(t, c, "win-pc", false, calls)
-	asked := shippedJob()
-	asked.TimeoutSec = 2
-	j, err := c.Submit(asked)
+	j, err := c.Submit(shippedJob())
 	if err != nil {
 		t.Fatal(err)
 	}
+	waitFor(t, "its output to be asked for", 20*time.Second, func() bool { return attached.Load() == 1 })
 	f.end(j.ID+"#0", worker.ExecResult{PeakMemMB: 300})
+	passLimit(t, c, j)
 	if done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second); done.PeakMemMB != 300 || len(f.stops()) != 0 {
 		t.Fatalf("stopped %v: %+v", f.stops(), done)
 	}
@@ -191,14 +188,13 @@ func TestAMachineThatNeverAnswersDoesntHoldAJobPastItsLimit(t *testing.T) {
 	setFor(t, &AskWait, time.Second)
 	f := newFakeWorker()
 	c, _ := fakeFleet(t, t.TempDir(), "win-pc", f)
-	asked := shippedJob()
-	asked.TimeoutSec = 2
-	j, err := c.Submit(asked)
+	j, err := c.Submit(shippedJob())
 	if err != nil {
 		t.Fatal(err)
 	}
-	startedTimes(t, f, 1)
+	followed(t, c)
 	f.setSilent(true)
+	passLimit(t, c, j)
 	jobIn(t, c, j.ID, model.StateFailed, 25*time.Second) // its stop waits 5 s for an answer
 }
 

@@ -120,6 +120,7 @@ type Coordinator struct {
 	uploads             map[*upload]bool     // snapshots arriving now
 	data                *dataRelay           // data folders on their way to machines (data.go)
 	noDataSince         map[string]time.Time // queued job -> since when no machine has its data, under mu
+	limits              limitClock           // what jobs' time limits go by (limitclock.go)
 	mu                  sync.Mutex
 	held                map[string]string               // job -> why it waits for a machine being woken, from the last tick
 	wakeSince           map[string]time.Time            // when Takt began waking an asleep machine for work
@@ -181,6 +182,7 @@ func New(cfg Config) (*Coordinator, error) {
 		cancels:         map[string]context.CancelFunc{},
 		runDone:         map[string]chan struct{}{},
 		following:       map[string]int{},
+		limits:          wallClock{},
 		requeueing:      map[string]string{},
 		shedAt:          map[string]time.Time{},
 		waiters:         map[string][]chan model.Job{},
@@ -1034,7 +1036,7 @@ func (c *Coordinator) scheduleTick() {
 	var activeRunning []model.Job
 	for _, r := range running {
 		// A run that is followed ends at its limit there (attachAndFinish).
-		if d := r.Deadline(); !d.IsZero() && time.Now().After(d) && c.following[runKey(r)] == 0 {
+		if c.pastLimit(r) && c.following[runKey(r)] == 0 {
 			c.cancelLocked(r.ID, fmt.Sprintf("timeout after %ds", r.TimeoutSec), "timeout")
 			continue
 		}
@@ -1631,27 +1633,21 @@ func (c *Coordinator) followRun(j model.Job) func() {
 
 // untilLimit is ctx until j's time limit, and for AskWait at least when its
 // run was unseen.
-func untilLimit(ctx context.Context, j model.Job, unseen bool) (context.Context, context.CancelFunc) {
+func (c *Coordinator) untilLimit(ctx context.Context, j model.Job, unseen bool) (context.Context, context.CancelFunc) {
 	limit := j.Deadline()
 	if limit.IsZero() {
 		return context.WithCancel(ctx)
 	}
-	if ask := time.Now().Add(AskWait); unseen && ask.After(limit) {
+	if ask := c.limits.Now().Add(AskWait); unseen && ask.After(limit) {
 		limit = ask
 	}
-	return context.WithDeadline(ctx, limit)
+	return c.limits.WithDeadline(ctx, limit)
 }
 
 // LimitAnswerWait is how long a machine has to say, at a job's time limit,
 // whether the run has ended. One that says nothing is out of reach, though
 // its link may look up for another half a minute.
 var LimitAnswerWait = 5 * time.Second
-
-// pastLimit says whether j's time limit has passed.
-func pastLimit(j model.Job) bool {
-	d := j.Deadline()
-	return !d.IsZero() && time.Now().After(d)
-}
 
 // endedUnheard says whether j's run on m, which nobody heard the end of by
 // its time limit, may have ended in time all the same: m has its result,
@@ -1723,15 +1719,16 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		}
 		attached = time.Now()
 		cw := &countingWriter{w: logFile, base: offset, path: attachOffsetPath(j.LogPath)}
-		actx, done := untilLimit(ctx, j, unseen)
-		if j.Starting || pastLimit(j) {
+		late := c.pastLimit(j)
+		actx, done := c.untilLimit(ctx, j, unseen)
+		if j.Starting || c.pastLimit(j) {
 			// An older worker can't say: there its first output shows that
 			// it started, and AskWait whether it ended in time.
 			state, err := c.remoteFor(m).RunState(actx, j.ID, j.Attempt())
 			if j.Starting && err == nil && state != worker.RunNone {
 				j = c.noteStarted(j)
 			}
-			if err == nil && state == worker.RunGoing && pastLimit(j) {
+			if err == nil && state == worker.RunGoing && c.pastLimit(j) {
 				done()
 				timedOut = true
 				break
@@ -1749,7 +1746,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 			// A machine that says nothing is asked again once its link is
 			// back, but not over and over.
 			ended, silent := c.endedUnheard(m, j)
-			if ended || silent && attached.Before(j.Deadline()) {
+			if ended || silent && !late {
 				timedOut, unseen = false, true
 				if silent {
 					fmt.Fprintf(logFile, "\ntakt: the job's time limit passed, and %s doesn't answer; once it does, Takt asks it how the job ended\n", c.hostOf(m).Name)

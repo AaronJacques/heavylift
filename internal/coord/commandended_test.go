@@ -32,7 +32,7 @@ func aloneCoordinator(t *testing.T, stateDir string) *Coordinator {
 			c.Close()
 		}
 	})
-	c.probeFn = linuxProbe
+	c.probeFn, c.limits = linuxProbe, newTestClock()
 	c.StartLoops()
 	return c
 }

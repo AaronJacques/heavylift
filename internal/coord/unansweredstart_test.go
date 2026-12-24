@@ -167,11 +167,11 @@ func TestASilentRunItsMachineHasIsStarted(t *testing.T) {
 		return c, f, drop, j
 	}
 	t.Run("here, its machine goes away", func(t *testing.T) {
-		job := hereDeploy()
-		job.TimeoutSec = 8
-		c, f, drop, j := begin(t, job)
+		c, f, drop, j := begin(t, hereDeploy())
 		drop()
-		if got := jobIn(t, c, j.ID, model.StateLost, 30*time.Second); len(f.starts()) != 1 || !strings.Contains(got.Reason, "the job's 8s ran out") {
+		waitFor(t, "the link to go", 20*time.Second, func() bool { return !c.hub.Connected("win-pc") })
+		passLimit(t, c, j)
+		if got := jobIn(t, c, j.ID, model.StateLost, 30*time.Second); len(f.starts()) != 1 || !strings.Contains(got.Reason, "the job's 3600s ran out") {
 			t.Fatalf("started %v: %+v", f.starts(), got)
 		}
 	})

@@ -97,7 +97,7 @@ func (c *Coordinator) waitForRun(ctx context.Context, j model.Job, m model.Machi
 		stays := joined && c.staysPut(j, host, now)
 		switch {
 		case j.Starting && (stays || j.Here && joined) && now.Before(until):
-		case stays && pastLimit(j):
+		case stays && c.pastLimit(j):
 			c.finishJob(j, model.StateLost, 1, 0, 0, 0, outOfTimeWords(j, host, now), "infra", host)
 			return false, true
 		case stays:
@@ -111,7 +111,7 @@ func (c *Coordinator) waitForRun(ctx context.Context, j model.Job, m model.Machi
 			_, _ = fmt.Fprintf(logFile, "\ntakt: %s\n", heldWords(j, host, now))
 		}
 		wait = LinkReattachWait
-		if left := time.Until(j.Deadline()); left > 0 && left < wait {
+		if left := j.Deadline().Sub(c.limits.Now()); left > 0 && left < wait {
 			wait = left
 		}
 	}

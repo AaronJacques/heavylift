@@ -134,25 +134,20 @@ func TestAFallbackMachineKeepsItsJob(t *testing.T) {
 // time runs out, and never starts elsewhere.
 func TestAJobHeldOnTheFallbackMachineEnds(t *testing.T) {
 	shortReattachWait(t)
-	for name, end := range map[string]struct {
-		limit int
-		state model.JobState
-	}{"cancelled": {0, model.StateCancelled}, "out of time": {4, model.StateLost}} {
+	for name, end := range map[string]model.JobState{"cancelled": model.StateCancelled, "out of time": model.StateLost} {
 		t.Run(name, func(t *testing.T) {
-			job := shippedJob()
-			job.TimeoutSec = end.limit
-			c, winPC, _, drop, j := standInFleet(t, job)
+			c, winPC, _, drop, j := standInFleet(t, shippedJob())
 			drop()
 			waitFor(t, "status to say the job is held", 20*time.Second, func() bool {
 				st, err := c.Status()
 				return err == nil && len(st.Running) == 1 && strings.Contains(st.Running[0].WaitReason, "Takt doesn't start it twice")
 			})
-			if end.limit == 0 {
-				if err := c.Cancel(j.ID, "a test"); err != nil {
-					t.Fatal(err)
-				}
+			if end == model.StateLost {
+				passLimit(t, c, j)
+			} else if err := c.Cancel(j.ID, "a test"); err != nil {
+				t.Fatal(err)
 			}
-			jobIn(t, c, j.ID, end.state, 20*time.Second)
+			jobIn(t, c, j.ID, end, 20*time.Second)
 			time.Sleep(2 * LinkReattachWait)
 			if s := winPC.starts(); len(s) != 0 {
 				t.Fatalf("win-pc started %v", s)
@@ -569,11 +564,9 @@ func TestAStopThatNeverArrivedOutlastsWhatHappensMeanwhile(t *testing.T) {
 			d.back(t)
 			waitFor(t, "the laptop to be told to stop it", 20*time.Second, func() bool { return slices.Contains(d.host.stops(), d.j.ID) })
 		}},
-		"its time is up": {func(t *testing.T, job model.Job) deadLink {
-			job.TimeoutSec = 6
-			return deadLaptop(t, job)
-		}, func(t *testing.T, d deadLink) {
-			if lost := jobIn(t, d.c, d.j.ID, model.StateLost, 20*time.Second); lost.Machine != "laptop" || !strings.Contains(lost.Reason, "the job's 6s ran out meanwhile") {
+		"its time is up": {deadLaptop, func(t *testing.T, d deadLink) {
+			passLimit(t, d.c, d.j)
+			if lost := jobIn(t, d.c, d.j.ID, model.StateLost, 20*time.Second); lost.Machine != "laptop" || !strings.Contains(lost.Reason, "the job's 3600s ran out meanwhile") {
 				t.Fatalf("got %+v", lost)
 			}
 			d.back(t)
@@ -1046,16 +1039,15 @@ func TestAnUnreachableMachinesJobMovesToARegularOne(t *testing.T) {
 // out of reach: it is lost, not timed out, and says why.
 func TestAHeldJobOutOfTimeIsLost(t *testing.T) {
 	shortReattachWait(t)
-	job := shippedJob()
-	job.TimeoutSec = 4
-	c, _, _, drop, j := heldFleet(t, job, "laptop", true)
+	c, _, _, drop, j := heldFleet(t, shippedJob(), "laptop", true)
 	drop()
+	passLimit(t, c, j)
 	waitFor(t, "the job to end", 30*time.Second, func() bool {
 		got, _, _ := c.store.GetJob(j.ID)
 		return got.State.Terminal()
 	})
 	got, _, _ := c.store.GetJob(j.ID)
-	if got.State != model.StateLost || !strings.HasPrefix(got.Reason, "win-pc is offline since ") || !strings.Contains(got.Reason, "the job's 4s ran out") {
+	if got.State != model.StateLost || !strings.HasPrefix(got.Reason, "win-pc is offline since ") || !strings.Contains(got.Reason, "the job's 3600s ran out") {
 		t.Fatalf("%s: %q", got.State, got.Reason)
 	}
 }

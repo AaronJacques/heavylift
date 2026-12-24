@@ -201,7 +201,7 @@ func fakeFleet(t *testing.T, stateDir, name string, f *fakeWorker) (c *Coordinat
 			c.Close()
 		}
 	}))
-	c.probeFn = linuxProbe
+	c.probeFn, c.limits = linuxProbe, newTestClock()
 	drop = linkWorkerCalls(t, c, name, false, f.calls(name))
 	c.StartLoops()
 	return c, drop
