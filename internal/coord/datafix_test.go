@@ -53,17 +53,12 @@ func TestDataChangingWhileItIsRead(t *testing.T) {
 	if _, _, err := f.ship(t, dir, nil); err != nil {
 		t.Fatal(err)
 	}
-	state := 1
-	next := func() {
-		state++
-		time.Sleep(20 * time.Millisecond)
-		write(t, dir, map[string]string{"data/images/a.jpg": fmt.Sprint("image ", state), "data/images/b.txt": fmt.Sprint("label ", state)})
-	}
 	write(t, dir, map[string]string{"data/images/b.txt": "label 1"})
 	reads := 0
 	onListed(t, func(n int) {
-		if reads = n; n == 1 || state > 10 {
-			next()
+		if reads = n; n == 1 {
+			time.Sleep(20 * time.Millisecond)
+			write(t, dir, map[string]string{"data/images/a.jpg": "image 2", "data/images/b.txt": "label 2"})
 		}
 	})
 	j, _, err := f.ship(t, dir, nil)
@@ -75,9 +70,11 @@ func TestDataChangingWhileItIsRead(t *testing.T) {
 	}
 	f.arrived()
 
-	state = 20 // never at rest
-	reads = 0
-	onListed(t, func(n int) { reads = n; next() })
+	reads = 0 // never at rest: a file more each time
+	onListed(t, func(n int) {
+		reads = n
+		write(t, dir, map[string]string{fmt.Sprintf("data/images/c%d.jpg", n): "image"})
+	})
 	if _, _, err := f.ship(t, dir, nil); err == nil || !strings.Contains(err.Error(), "keeps changing while Takt reads it") || reads != dataReads {
 		t.Errorf("read %d times: %v", reads, err)
 	}
