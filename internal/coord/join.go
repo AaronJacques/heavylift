@@ -825,6 +825,7 @@ func (c *Coordinator) ServeLink(ctx context.Context, addr string) error {
 	c.mu.Lock()
 	c.linkPort = port
 	c.mu.Unlock()
+	go c.keepURLs(ctx)
 	tlsLn := tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{c.linkCert}, MinVersion: tls.VersionTLS12})
 	mux := http.NewServeMux()
 	mux.Handle(link.ConnectPath, c.hub)

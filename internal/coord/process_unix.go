@@ -4,6 +4,7 @@ package coord
 
 import (
 	"errors"
+	"os/exec"
 	"syscall"
 )
 
@@ -16,4 +17,10 @@ func processAlive(pid int) bool {
 	}
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// killWithGroup has cmd's context end what cmd started too.
+func killWithGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 }

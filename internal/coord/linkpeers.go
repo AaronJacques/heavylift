@@ -10,7 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"takt.now/takt/internal/link"
@@ -33,9 +33,7 @@ type linkListener struct {
 	localOnly bool
 	problem   string // why nobody can dial in now, "" when they can
 
-	urlsMu sync.Mutex // urls and when they were looked up: currentURLs
-	urls   []string
-	urlsAt time.Time
+	urls atomic.Pointer[[]string] // as last looked up: keepURLs
 }
 
 // LimitLinkPeers sets who may dial in, before ServeLink.
@@ -185,18 +183,28 @@ func ownPrefixes() []netip.Prefix {
 // the PATH.
 const macTailscale = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
+// tailscaleWait is how long Tailscale's CLI may take; tests shorten it.
+var tailscaleWait = 3 * time.Second
+
 // tailnetHosts are this machine's name and IPv4 address in its tailnet, as
 // Tailscale's CLI has them, and ips, the tailnet addresses its interfaces
 // have: a service account may find no CLI, or one that doesn't answer it.
 // app is the CLI to ask when the PATH has none, and Tailscale runs.
 func tailnetHosts(ips []string, app string) []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), tailscaleWait)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "tailscale", "status", "--json").Output()
+	status := func(cli string, env ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, cli, "status", "--json")
+		cmd.Env = append(os.Environ(), env...)
+		// The app installs its CLI as a shell script. What that started ends
+		// with it, and doesn't hold its output open.
+		killWithGroup(cmd)
+		cmd.WaitDelay = tailscaleWait / 3
+		return cmd.Output()
+	}
+	out, err := status("tailscale")
 	if err != nil && len(ips) > 0 {
-		cmd := exec.CommandContext(ctx, app, "status", "--json")
-		cmd.Env = append(os.Environ(), "TAILSCALE_BE_CLI=1") // never its window
-		out, _ = cmd.Output()
+		out, _ = status(app, "TAILSCALE_BE_CLI=1") // never its window
 	}
 	return splitHosts(strings.Join(append(parseTailscaleStatus(out), ips...), ","))
 }
@@ -219,14 +227,29 @@ func tailnetIPv4s() []string {
 	return out
 }
 
-// currentURLs are linkURLs for a worker that links up, at most half a minute
-// old: after a restart the whole fleet does at once, and Tailscale's CLI may
-// take its time.
-func (c *Coordinator) currentURLs() []string {
-	c.linkIn.urlsMu.Lock()
-	defer c.linkIn.urlsMu.Unlock()
-	if time.Since(c.linkIn.urlsAt) > 30*time.Second {
-		c.linkIn.urls, c.linkIn.urlsAt = c.linkURLs(""), time.Now()
+// urlsEvery is how often keepURLs looks again.
+const urlsEvery = time.Minute
+
+// keepURLs looks up where the coordinator is reached, now and every minute
+// until ctx ends, for the workers that link up (currentURLs). Tailscale's CLI
+// may take its time or hang, and no worker waits for that.
+func (c *Coordinator) keepURLs(ctx context.Context) {
+	for {
+		urls := c.linkURLs("")
+		c.linkIn.urls.Store(&urls)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(urlsEvery):
+		}
 	}
-	return c.linkIn.urls
+}
+
+// currentURLs are linkURLs as last looked up, none before the first time: a
+// worker told nothing keeps what it knows, and is told when it next links up.
+func (c *Coordinator) currentURLs() []string {
+	if urls := c.linkIn.urls.Load(); urls != nil {
+		return *urls
+	}
+	return nil
 }

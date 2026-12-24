@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -183,6 +184,7 @@ func TestTheCoordinatorTellsItsAddresses(t *testing.T) {
 	}
 	defer c.Close()
 	port := serveLink(t, c)
+	waitFor(t, "its addresses", 20*time.Second, func() bool { return c.currentURLs() != nil })
 	tok, err := c.tokens.mintToken(joinToken{For: "laptop"})
 	if err != nil {
 		t.Fatal(err)
@@ -230,4 +232,62 @@ func TestTailnetAddressWithoutItsCLI(t *testing.T) {
 			t.Errorf("%s: %v, want %v", c.what, got, c.want)
 		}
 	}
+}
+
+// hungTailscale puts a tailscale on the PATH as its app installs it on a
+// Mac, a shell script without exec, while the app hangs: what the script
+// started holds its output open. It returns that program's pid, once it runs.
+func hungTailscale(t *testing.T, wait time.Duration) (pid func() int) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the CLI is a shell script here")
+	}
+	was := tailscaleWait
+	tailscaleWait = wait
+	t.Cleanup(func() { tailscaleWait = was })
+	bin := t.TempDir()
+	pidFile := filepath.Join(bin, "pid")
+	script := "#!/bin/sh\n/bin/sleep 60 &\necho $! >'" + pidFile + "'\nwait\necho '{}'\n"
+	if err := os.WriteFile(filepath.Join(bin, "tailscale"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	return func() (pid int) {
+		waitFor(t, "the CLI", 20*time.Second, func() bool {
+			raw, _ := os.ReadFile(pidFile)
+			pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+			return pid > 0
+		})
+		return pid
+	}
+}
+
+// A worker links up while the coordinator still waits for Tailscale.
+func TestNoWorkerWaitsForTailscale(t *testing.T) {
+	pid := hungTailscale(t, time.Minute)
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	linkWorker(t, c, "win-pc", false)
+	if urls := c.currentURLs(); urls != nil {
+		t.Errorf("Tailscale hadn't answered, and the coordinator is at %v", urls)
+	}
+	if p, err := os.FindProcess(pid()); err == nil {
+		_ = p.Kill()
+	}
+	waitFor(t, "the coordinator's addresses", 20*time.Second, func() bool { return c.currentURLs() != nil })
+}
+
+// The coordinator gives up on a CLI that hangs, and leaves nothing of it
+// behind: it asks again every minute.
+func TestAHungTailscaleIsEnded(t *testing.T) {
+	pid := hungTailscale(t, time.Second)
+	started := time.Now()
+	tailnetHosts(nil, "")
+	if took := time.Since(started); took > 20*time.Second {
+		t.Errorf("it waited %s", took)
+	}
+	waitFor(t, "the end of what the script started", 20*time.Second, func() bool { return !processAlive(pid()) })
 }

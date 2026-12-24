@@ -2,7 +2,11 @@
 
 package coord
 
-import "golang.org/x/sys/windows"
+import (
+	"os/exec"
+
+	"golang.org/x/sys/windows"
+)
 
 // stillActive is the exit code Windows reports for a running process (STILL_ACTIVE).
 const stillActive = 259
@@ -25,3 +29,6 @@ func processAlive(pid int) bool {
 	}
 	return code == stillActive
 }
+
+// killWithGroup does nothing here: Tailscale's CLI is a program of its own.
+func killWithGroup(*exec.Cmd) {}
