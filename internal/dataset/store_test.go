@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -165,10 +166,10 @@ func TestStoreKeepsASet(t *testing.T) {
 		t.Fatalf("missing %v", want)
 	}
 	res, err := s.Put(pack(t, "one", "two"))
-	if err != nil || res != (PutResult{Files: 2, Bytes: 6}) {
+	if err != nil || !reflect.DeepEqual(res, PutResult{Files: 2, Bytes: 6}) {
 		t.Fatalf("put %+v: %v", res, err)
 	}
-	if res, err = s.Put(pack(t, "one", "two")); err != nil || res != (PutResult{}) {
+	if res, err = s.Put(pack(t, "one", "two")); err != nil || !reflect.DeepEqual(res, PutResult{}) {
 		t.Fatalf("the same again: %+v, %v", res, err)
 	}
 	if want, err = s.Commit(m, "data/images"); err != nil || len(want) > 0 {
@@ -282,14 +283,14 @@ func TestPutResumesALargeFile(t *testing.T) {
 	}
 	// An overlap is skipped, and only the rest is counted.
 	res, err := s.Put(piece(at-10, 110))
-	if err != nil || res != (PutResult{Bytes: 100}) {
+	if err != nil || !reflect.DeepEqual(res, PutResult{Bytes: 100}) {
 		t.Errorf("an overlapping piece: %+v, %v", res, err)
 	}
 	if got := have(s); got != at+100 {
 		t.Fatalf("then it has %d bytes, want %d", got, at+100)
 	}
 	res, err = s.Put(piece(at+100, size-at-100))
-	if err != nil || res != (PutResult{Files: 1, Bytes: size - at - 100}) {
+	if err != nil || !reflect.DeepEqual(res, PutResult{Files: 1, Bytes: size - at - 100}) {
 		t.Fatalf("the rest: %+v, %v", res, err)
 	}
 	if want, err := s.Commit(m, "d"); err != nil || len(want) > 0 {
@@ -342,7 +343,7 @@ func TestPutNeverWaits(t *testing.T) {
 	}
 	res, err := s.Put(pack(t, big, "one"))
 	unlock()
-	if err != nil || res != (PutResult{Files: 1, Bytes: 3, Busy: 1}) {
+	if err != nil || !reflect.DeepEqual(res, PutResult{Files: 1, Bytes: 3, Busy: []string{sha(big)}}) {
 		t.Errorf("while another sends it: %+v, %v", res, err)
 	}
 

@@ -349,6 +349,9 @@ type DataSet struct {
 	ID    string `json:"id"`   // the SHA-256 of its manifest (internal/dataset)
 	Files int    `json:"files"`
 	Bytes int64  `json:"bytes"`
+	// Repeated are those of Files that are empty, or have the content of
+	// another: nothing goes for them.
+	Repeated int `json:"repeated,omitempty"`
 	// What of it the submitter had to send, and how long that took.
 	SentFiles int     `json:"sent_files,omitempty"`
 	SentBytes int64   `json:"sent_bytes,omitempty"`

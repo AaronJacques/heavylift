@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -549,7 +550,7 @@ func TestStalledPacksLeaveTheLinkUsable(t *testing.T) {
 	for range packs - link.MaxStalled {
 		select {
 		case a := <-answers:
-			if a.err != nil || a.put != (dataset.PutResult{Full: true}) {
+			if a.err != nil || !reflect.DeepEqual(a.put, dataset.PutResult{Full: true}) {
 				t.Errorf("a pack too many: %+v, %v", a.put, a.err)
 			}
 		case <-time.After(10 * time.Second):

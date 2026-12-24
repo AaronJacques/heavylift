@@ -409,8 +409,13 @@ func (l lostFolders) fix() string {
 	return "run it again, and Takt sends it again"
 }
 
-// sentLine is what j's log says of a data folder before the job runs.
+// sentLine is what j's log says of a data folder before the job runs. The
+// files it counts after "checked" are all of those.
 func sentLine(d model.DataSet) string {
-	return fmt.Sprintf("%s: %d files (%s) checked, %d sent (%s), %d already there",
-		d.Path, d.Files, model.DataSize(d.Bytes), d.SentFiles, model.DataSize(d.SentBytes), max(d.Files-d.SentFiles, 0))
+	line := fmt.Sprintf("%s: %d files (%s) checked, %d sent (%s), %d already there",
+		d.Path, d.Files, model.DataSize(d.Bytes), d.SentFiles, model.DataSize(d.SentBytes), max(d.Files-d.SentFiles-d.Repeated, 0))
+	if d.Repeated > 0 {
+		line += fmt.Sprintf(", %d empty or the same as another", d.Repeated)
+	}
+	return line
 }

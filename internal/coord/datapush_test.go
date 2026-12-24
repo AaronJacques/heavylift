@@ -33,7 +33,14 @@ type dataFleet struct {
 	// name is the machine's.
 	name string
 
+	// change is what the machine's probe says beside the usual.
+	change func(*model.Machine)
+	// slow is how long each 64 KB of a pack take, to a worker that reads it.
+	slow time.Duration
+
 	mu    sync.Mutex
+	extra []string       // what data-missing was asked to have room for besides
+	bytes int            // that came in packs
 	came  map[string]int // files, or pieces of one, that arrived, by hash
 	packs int
 	calls map[string]int
@@ -63,13 +70,21 @@ func (f *dataFleet) join(t *testing.T) {
 	t.Helper()
 	calls := f.pc.calls(f.name)
 	calls["probe"] = func(context.Context, []string, io.Reader, io.Writer) (any, error) {
-		return dataMachine(f.name, func(m *model.Machine) { m.Version, m.Data = model.BuildVersion, worker.DataHoldings() }), nil
+		return dataMachine(f.name, func(m *model.Machine) {
+			m.Version, m.Data = model.BuildVersion, worker.DataHoldings()
+			if f.change != nil {
+				f.change(m)
+			}
+		}), nil
 	}
 	for _, name := range []string{"data-missing", "data-commit", "data-verify"} {
 		call := calls[name]
 		calls[name] = func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
 			f.mu.Lock()
 			f.calls[name]++
+			if name == "data-missing" && len(args) > 2 {
+				f.extra = append(f.extra, args[2])
+			}
 			f.mu.Unlock()
 			return call(ctx, args, in, out)
 		}
@@ -85,10 +100,14 @@ func (f *dataFleet) join(t *testing.T) {
 				return nil, err
 			}
 		}
+		if f.slow > 0 {
+			in = &slowReader{in, f.slow}
+		}
 		var pack bytes.Buffer
 		res, err := put(ctx, args, io.TeeReader(in, &pack), out)
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.bytes += pack.Len()
 		_, _ = pack.ReadString('\n') // its header
 		for {
 			var sha string
@@ -116,6 +135,16 @@ func (f *dataFleet) join(t *testing.T) {
 		m, ok, _ := f.c.store.GetMachine(f.name)
 		return ok && m.Online && f.c.hub.Connected(f.name)
 	})
+}
+
+type slowReader struct {
+	io.Reader
+	each time.Duration
+}
+
+func (r *slowReader) Read(p []byte) (int, error) {
+	time.Sleep(r.each)
+	return r.Reader.Read(p[:min(len(p), 64<<10)])
 }
 
 // arrived is what came since the last look: how often each content did.

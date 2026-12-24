@@ -226,9 +226,9 @@ func (a *arriving) Read(p []byte) (int, error) {
 type PutResult struct {
 	Files int   `json:"files"` // files that are whole now
 	Bytes int64 `json:"bytes"` // what of the pack wasn't here yet
-	// Busy are files another pack was bringing at the same time: whoever
-	// sent this one asks again what is missing.
-	Busy int `json:"busy,omitempty"`
+	// Busy are the hashes of files another pack was bringing at the same time:
+	// nothing of this one's pieces of them was taken.
+	Busy []string `json:"busy,omitempty"`
 	// Full: the worker reads as many packs as it can, and took nothing of
 	// this one. It is to be sent again in a moment.
 	Full bool `json:"full,omitempty"`
@@ -266,7 +266,7 @@ func (s *Store) Put(r io.Reader) (PutResult, error) {
 				res.Files++
 			}
 			if errors.Is(err, ErrInUse) {
-				res.Busy++
+				res.Busy = append(res.Busy, p.sha)
 				_, err = io.Copy(io.Discard, content)
 			}
 			return err

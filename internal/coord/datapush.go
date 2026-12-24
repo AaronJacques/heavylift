@@ -88,7 +88,8 @@ var (
 	// dataElsewhereAfter is how long a machine may be away in the middle of
 	// a transfer before another one gets the data: it may only restart.
 	dataElsewhereAfter = 3 * time.Minute
-	// dataAskEvery is how often a submit asks again where its data can go.
+	// dataAskEvery is how often a submit asks again where its data can go, or
+	// how far another transfer got with a file it needs too.
 	dataAskEvery = 2 * time.Second
 	// How often progress is told, to a person watching and to a log.
 	dataProgressLive, dataProgressLog = 2 * time.Second, 30 * time.Second
@@ -140,8 +141,85 @@ type dataFolder struct {
 	reads   int  // how often it was
 	unseen  bool // it changed, and its files' times don't tell (dataset.ChangedError)
 	session DataSession
-	lacked  map[string]int64 // what of each file had to be sent, by its hash
+	at      DataTarget // where it goes, or went
+	sent    map[DataTarget]*dataSent
 	took    time.Duration
+}
+
+// dataSent is what of a folder went to one machine.
+type dataSent struct {
+	mu sync.Mutex
+	// arrived are the bytes that came there from here, by their file's hash.
+	arrived map[string]int64
+	// unsure are pieces that left, and no answer said that they arrived.
+	unsure []dataPiece
+}
+
+// sentTo is what of f went to at.
+func (f *dataFolder) sentTo(at DataTarget) *dataSent {
+	if f.sent[at] == nil {
+		if f.sent == nil {
+			f.sent = map[DataTarget]*dataSent{}
+		}
+		f.sent[at] = &dataSent{arrived: map[string]int64{}}
+	}
+	return f.sent[at]
+}
+
+func (s *dataSent) add(p dataPiece, n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.arrived[p.sha] = min(s.arrived[p.sha]+n, p.size) // a damaged file goes twice
+}
+
+func (s *dataSent) left(pieces []dataPiece) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unsure = append(s.unsure, pieces...)
+}
+
+// settle finds what of the unsure pieces arrived, now that the machine said
+// what it still lacks.
+func (s *dataSent) settle(lacks []dataset.Wanted) {
+	s.mu.Lock()
+	unsure := s.unsure
+	s.unsure = nil
+	s.mu.Unlock()
+	if len(unsure) == 0 {
+		return
+	}
+	have := map[string]int64{}
+	for _, w := range lacks {
+		have[w.SHA256] = w.Have
+	}
+	for _, p := range unsure {
+		there, lacking := have[p.sha]
+		if !lacking {
+			there = p.size
+		}
+		if n := min(there-p.offset, p.length); n > 0 {
+			s.add(p, n)
+		}
+	}
+}
+
+// set is f as a job names it.
+func (f *dataFolder) set() model.DataSet {
+	m, sent := f.read.Manifest, f.sentTo(f.at)
+	set := model.DataSet{Path: f.path, ID: m.ID(), Files: len(m.Files), Bytes: m.Bytes(), Seconds: f.took.Seconds()}
+	seen := map[string]bool{}
+	for _, file := range m.Files {
+		if file.Size == 0 || seen[file.SHA256] {
+			set.Repeated++
+			continue
+		}
+		seen[file.SHA256] = true
+		if n := sent.arrived[file.SHA256]; n > 0 {
+			set.SentFiles++
+			set.SentBytes += n
+		}
+	}
+	return set
 }
 
 // prepareData checks and hashes the data folders p gives j, and sends
@@ -329,14 +407,6 @@ func (d *jobData) readFolder(ctx context.Context, f *dataFolder) (err error) {
 		rest = ", the rest unchanged since last time"
 	}
 	note(ctx, "%s: %d files (%s) checked, %d hashed%s", f.path, len(m.Files), model.DataSize(m.Bytes()), f.read.Hashed, rest)
-	// What was sent before it was read again counts as far as it is still in it.
-	sent := f.lacked
-	f.lacked = map[string]int64{}
-	for _, file := range m.Files {
-		if n, ok := sent[file.SHA256]; ok {
-			f.lacked[file.SHA256] = n
-		}
-	}
 	return nil
 }
 
@@ -352,15 +422,9 @@ func (d *jobData) describe(j *model.Job) {
 	j.DataDirs, j.Data = nil, nil
 	for _, f := range d.folders {
 		j.DataDirs = append(j.DataDirs, f.path)
-		if f.list == nil {
-			continue
+		if f.list != nil {
+			j.Data = append(j.Data, f.set())
 		}
-		m := f.read.Manifest
-		set := model.DataSet{Path: f.path, ID: m.ID(), Files: len(m.Files), Bytes: m.Bytes(), SentFiles: len(f.lacked), Seconds: f.took.Seconds()}
-		for _, n := range f.lacked {
-			set.SentBytes += n
-		}
-		j.Data = append(j.Data, set)
 	}
 }
 
@@ -425,6 +489,9 @@ func (d *jobData) deliverOnce(ctx context.Context, j *model.Job) error {
 		note(ctx, "%s, so only %s can run this job", plan.Away, plan.Machine)
 	}
 	own := plan.Self != "" && at == DataTarget{plan.Self, model.DataOnHost}
+	for _, f := range d.folders {
+		f.at = at
+	}
 	for _, f := range d.folders {
 		if !own || plan.Held {
 			break
@@ -606,6 +673,7 @@ func (d *jobData) send(ctx context.Context, at DataTarget, f *dataFolder, extra 
 			return ctx.Err()
 		}
 		if err != nil || len(lost) == 0 {
+			f.sentTo(at).settle(nil)
 			d.report(ctx, at, f, time.Since(start))
 			return nil
 		}
@@ -620,7 +688,7 @@ func (d *jobData) send(ctx context.Context, at DataTarget, f *dataFolder, extra 
 
 	t := d.newTrouble(at.Machine, &j)
 	t.at = at
-	way := &dataWay{jobData: d, at: at, f: f}
+	way := &dataWay{jobData: d, at: at, f: f, sent: f.sentTo(at)}
 	stop := func() {}
 	defer func() { stop() }()
 	var want []dataset.Wanted
@@ -632,6 +700,7 @@ func (d *jobData) send(ctx context.Context, at DataTarget, f *dataFolder, extra 
 				}
 				continue
 			}
+			way.sent.settle(want)
 			ask = false
 		}
 		if len(want) > 0 {
@@ -646,11 +715,17 @@ func (d *jobData) send(ctx context.Context, at DataTarget, f *dataFolder, extra 
 			if took > 0 {
 				t.ended()
 			}
+			if err == nil && len(way.busy) > 0 {
+				err = way.others(ctx, extra, t)
+				ask = true
+			}
 			if err != nil {
 				if err := t.over(ctx, err, true); err != nil {
 					return err
 				}
 				ask = true
+			}
+			if ask {
 				continue
 			}
 		}
@@ -662,6 +737,7 @@ func (d *jobData) send(ctx context.Context, at DataTarget, f *dataFolder, extra 
 			ask = true
 			continue
 		}
+		way.sent.settle(still)
 		if len(still) == 0 {
 			break
 		}
@@ -708,13 +784,11 @@ func (d *jobData) verify(ctx context.Context, at DataTarget, f *dataFolder, extr
 
 func (d *jobData) report(ctx context.Context, at DataTarget, f *dataFolder, took time.Duration) {
 	f.took = took
-	var j model.Job
-	(&jobData{folders: []*dataFolder{f}}).describe(&j)
 	how := fmt.Sprintf("%.1fs", took.Seconds())
 	if took >= 10*time.Second {
 		how = took.Round(time.Second).String()
 	}
-	_, line, _ := strings.Cut(sentLine(j.Data[0]), ": ")
+	_, line, _ := strings.Cut(sentLine(f.set()), ": ")
 	note(ctx, "%s: on %s: %s, %s", f.path, at.Machine, line, how)
 }
 
@@ -756,17 +830,15 @@ type dataWay struct {
 	total  atomic.Int64 // to send in all
 	there  atomic.Int64 // of those, taken by the machine
 	flying atomic.Int64 // and those that left in packs it hasn't taken yet
+	sent   *dataSent
+
+	mu   sync.Mutex
+	busy map[string]bool // the files, by hash, that another transfer was bringing as a pack came
 }
 
 // lacks notes what the machine still lacks.
 func (w *dataWay) lacks(want []dataset.Wanted) {
-	left := int64(0)
-	for _, f := range want {
-		left += f.Size - f.Have
-		if _, ok := w.f.lacked[f.SHA256]; !ok {
-			w.f.lacked[f.SHA256] = f.Size - f.Have
-		}
-	}
+	left := bytesLeft(want)
 	w.total.Store(max(w.total.Load(), left))
 	w.there.Store(w.total.Load() - left)
 }
@@ -786,6 +858,81 @@ func (w *dataWay) progress() string {
 		about = fmt.Sprintf("about %d min", int(left.Round(time.Minute).Minutes()))
 	}
 	return line + fmt.Sprintf(", %s/s, %s left", model.DataSize(int64(rate)), about)
+}
+
+func bytesLeft(want []dataset.Wanted) (n int64) {
+	for _, f := range want {
+		n += f.Size - f.Have
+	}
+	return n
+}
+
+// others waits for the files that other transfers bring to the machine, for
+// as long as any of them grows. Nothing is sent meanwhile, but for a byte now
+// and then once they stand still: when the machine takes that, the other
+// transfer is gone, and what is left is this one's to send.
+func (w *dataWay) others(ctx context.Context, extra int64, t *trouble) error {
+	var files []dataset.File
+	for _, file := range w.f.read.Manifest.Files {
+		if w.busy[file.SHA256] {
+			files = append(files, file)
+		}
+	}
+	w.busy = nil
+	m, err := dataset.NewManifest(files)
+	if err != nil {
+		return &hereError{err}
+	}
+	left, moved, tried, wait := int64(-1), time.Now(), time.Now(), dataPauseMin
+	said := false
+	for {
+		want, err := w.cl.DataMissing(ctx, w.at, m, w.f.session, extra)
+		if err != nil {
+			return err
+		}
+		if len(want) == 0 {
+			return nil
+		}
+		now := time.Now()
+		if n := bytesLeft(want); left < 0 || n < left {
+			if left >= 0 {
+				t.ended()
+			}
+			left, moved, tried, wait = n, now, now, dataPauseMin
+		}
+		if now.Sub(moved) >= dataGiveUp {
+			return &hereError{fmt.Errorf("another transfer holds files of %s on %s, and brought nothing of them for %s. What arrived stays there: run it again to go on", w.f.path, w.at.Machine, words(dataGiveUp))}
+		}
+		if now.Sub(tried) >= wait {
+			tried, wait = now, min(2*wait, dataPauseMax)
+			if free, err := w.free(ctx, want); free || err != nil {
+				return err
+			}
+		}
+		if !said {
+			said = true
+			w.talk.say("%s: another transfer is bringing %s of it to %s; waiting for that", w.f.path, model.DataSize(left), w.at.Machine)
+		}
+		if err := pause(ctx, dataAskEvery); err != nil {
+			return err
+		}
+	}
+}
+
+// free says whether the machine takes a byte of one of want.
+func (w *dataWay) free(ctx context.Context, want []dataset.Wanted) (bool, error) {
+	from, err := w.f.list.Open(w.f.read)
+	if err != nil {
+		return false, &hereError{err}
+	}
+	defer from.Close()
+	for _, f := range want {
+		if n, err := w.put(ctx, from, []dataPiece{{f.SHA256, f.Size, f.Have, 1}}); n > 0 || err != nil {
+			return true, err
+		}
+	}
+	w.busy = nil
+	return false, nil
 }
 
 // dataPiece is a part of a file, in a pack.
@@ -839,6 +986,7 @@ func (w *dataWay) packs(ctx context.Context, want []dataset.Wanted) (took int64,
 		return 0, &hereError{err}
 	}
 	defer from.Close()
+	w.busy = nil
 	q := &packQueue{want: slices.Clone(want)}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -857,6 +1005,11 @@ func (w *dataWay) packs(ctx context.Context, want []dataset.Wanted) (took int64,
 					return
 				}
 				n, putErr := w.put(ctx, from, pieces)
+				w.mu.Lock()
+				if own != nil && w.busy[own.SHA256] {
+					own = nil // the rest of it too is another transfer's
+				}
+				w.mu.Unlock()
 				mu.Lock()
 				took += n
 				// A changed file has to be read again, whatever else failed.
@@ -872,21 +1025,30 @@ func (w *dataWay) packs(ctx context.Context, want []dataset.Wanted) (took int64,
 	return took, err
 }
 
-// put sends a pack until the machine has a place for it.
+// put sends a pack until the machine has a place for it, and says how much
+// it took of it. What another transfer is bringing it notes in w.busy.
 func (w *dataWay) put(ctx context.Context, from *dataset.Contents, pieces []dataPiece) (int64, error) {
-	var bytes int64
-	for _, p := range pieces {
-		bytes += p.length
-	}
 	for since := time.Now(); ; {
 		got, err := w.putOnce(ctx, from, pieces)
 		if err != nil {
+			w.sent.left(pieces)
 			return 0, err
 		}
-		if got.Busy > 0 {
-			return 0, errBusy
-		}
 		if !got.Full {
+			var bytes int64
+			w.mu.Lock()
+			for _, p := range pieces {
+				if slices.Contains(got.Busy, p.sha) {
+					if w.busy == nil {
+						w.busy = map[string]bool{}
+					}
+					w.busy[p.sha] = true
+					continue
+				}
+				w.sent.add(p, p.length)
+				bytes += p.length
+			}
+			w.mu.Unlock()
 			w.there.Add(bytes)
 			return bytes, nil
 		}
@@ -904,11 +1066,7 @@ type hereError struct{ error }
 
 func (e *hereError) Unwrap() error { return e.error }
 
-var (
-	errPackOver = errors.New("the pack was answered")
-	// errBusy: a pack from before a failure still brings the same file.
-	errBusy = errors.New("another transfer is bringing the same file")
-)
+var errPackOver = errors.New("the pack was answered")
 
 func (w *dataWay) putOnce(ctx context.Context, from *dataset.Contents, pieces []dataPiece) (dataset.PutResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -1037,7 +1195,7 @@ func (t *trouble) over(ctx context.Context, err error, pack bool) error {
 				return plainRefusal(err)
 			}
 		}
-	case !Unreachable(err) && !connectionLost(err) && !errors.Is(err, errBusy):
+	case !Unreachable(err) && !connectionLost(err):
 		if t.refusals++; t.refusals >= dataRefusals {
 			return err
 		}

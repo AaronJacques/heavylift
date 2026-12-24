@@ -206,6 +206,8 @@ takt: data/images: 6722 files (28.0 GB) checked, 3 hashed, the rest unchanged si
 takt: data/images: on win-pc: 6722 files (28.0 GB) checked, 3 sent (6.1 MB), 6719 already there, 4.1s
 ```
 
+Every checked file is in one of the numbers after it. Empty files, and those with the content of another one, are never sent, so they have a number of their own when there are some: `1200 sent (2.1 GB), 0 already there, 35 empty or the same as another`.
+
 `takt run` submits the job once all of its data is there and checked, and says what it waits for until then. Press Ctrl+C at any time, or lose the connection: what arrived stays, and the next run goes on from there. To send a big folder ahead of the first job, run `takt data push train`. `takt data push --verify` reads every file on both sides, and sends again what is damaged. `takt data status` lists what each machine has.
 
 Put `data` under the jobs that read it. At the top it holds for every job, and a lint job would wait for 28 GB too.
@@ -223,6 +225,8 @@ Put `data` under the jobs that read it. At the top it holds for every job, and a
 | Submodules, `artifacts` in the folder, one data folder in another, `../`, wildcards | Refuses them. |
 
 Takt reads a file again when its size or times changed. A program that has a file mapped into its memory (`numpy.memmap`, some databases) changes it at once, but its times tell only once the program writes it out or ends. Until then a run may use the content from before. Close such files before you start the job, or have `takt data push --verify` read all of them.
+
+Two runs that need the same large file at once don't both send it: one brings it, and the other waits for that and goes on if the first one stops.
 
 What the job sees:
 
