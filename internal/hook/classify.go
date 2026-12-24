@@ -219,7 +219,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			if over == "" && (allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local)) {
 				return nil
 			}
-			f := &Finding{Kind: "a project command", Run: c.raw(start), Env: env, What: prog, Over: over}
+			f := &Finding{Kind: "a project command", Run: c.raw(start), Env: env, What: prog, Over: over, Writes: writesBack(prog, w[i+1:], env)}
 			if over == "" {
 				k.placed(f, c, start, depth)
 			}
@@ -323,7 +323,10 @@ func writesBack(prog string, args, env []string) bool {
 		case "--updateSnapshot", "--update-snapshots", "--update-snapshot", "--snapshot-update", "--update-golden", "-update", "--update", "-update-golden", "--record":
 			return true
 		case "-u":
-			if prog == "jest" || prog == "vitest" || prog == "bun" {
+			switch prog {
+			case "jest", "vitest", "bun":
+				return true
+			case "npm", "pnpm", "yarn", "npx", "bunx", "pnpx": // they pass it on
 				return true
 			}
 		}

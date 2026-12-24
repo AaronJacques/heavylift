@@ -54,6 +54,18 @@ func TestRewriteInPlace(t *testing.T) {
 			`TOKEN=$(cat .token) takt run --name "p: cargo test" --env TOKEN --from-hook command -- cargo test`},
 		// Updating snapshots writes into the checkout: --here.
 		{`npx jest -u`, `takt run --name "p: jest" --here --from-hook command -- npx jest -u`},
+		{`npx vitest run -u`, `takt run --name "p: vitest run" --here --from-hook command -- npx vitest run -u`},
+		// So through a package manager, which passes -u on.
+		{`npm test -- -u`, `takt run --name "p: npm test" --here --from-hook command -- npm test -- -u`},
+		{`npm t -- -u`, `takt run --name "p: npm test" --here --from-hook command -- npm t -- -u`},
+		{`pnpm test -u`, `takt run --name "p: pnpm test" --here --from-hook command -- pnpm test -u`},
+		{`pnpm test -- -u src/a.test.js`, `takt run --name "p: pnpm test" --here --from-hook command -- pnpm test -- -u src/a.test.js`},
+		{`yarn test -u`, `takt run --name "p: yarn test" --here --from-hook command -- yarn test -u`},
+		{`pnpm exec jest -u`, `takt run --name "p: jest" --here --from-hook command -- pnpm exec jest -u`},
+		{`yarn exec jest -u`, `takt run --name "p: jest" --here --from-hook command -- yarn exec jest -u`},
+		// -u is another option elsewhere, and a plain run needs no checkout.
+		{`python -u -m unittest`, `takt run --name "p: python" --from-hook command -- python -u -m unittest`},
+		{`npm test`, `takt run --name "p: npm test" --from-hook command -- npm test`},
 		{`UPDATE_SNAPSHOTS=1 go test ./...`, `UPDATE_SNAPSHOTS=1 takt run --name "p: go test" --here --env UPDATE_SNAPSHOTS --from-hook command -- go test ./...`},
 	}
 	for _, c := range cases {

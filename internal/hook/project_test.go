@@ -162,3 +162,20 @@ jobs:
 		t.Errorf("beside a wildcard: %s", got)
 	}
 }
+
+// A command under move that updates its snapshots runs in the checkout, as a
+// test runner's own does.
+func TestAMovedCommandThatUpdatesSnapshotsRunsHere(t *testing.T) {
+	dir := gitRepo(t, "webapp", map[string]string{"takt.yml": "move: [npm run test:unit, npx jest]\njobs:\n  all: { run: npm test, move: npm run test }\n"})
+	for cmd, want := range map[string]string{
+		"npm run test:unit":       `takt run --name "webapp: npm" --from-hook command -- npm run test:unit`,
+		"npm run test:unit -- -u": `takt run --name "webapp: npm" --here --from-hook command -- npm run test:unit -- -u`,
+		"npx jest -u":             `takt run --name "webapp: npx" --here --from-hook command -- npx jest -u`,
+		// A job's own command with -u: the job would leave the snapshots behind.
+		"npm run test -- -u": "",
+	} {
+		if got := answerTo(t, cmd, dir); got != want {
+			t.Errorf("%s\n got %s\nwant %s", cmd, got, want)
+		}
+	}
+}
