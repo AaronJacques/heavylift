@@ -87,7 +87,7 @@ func TestMovingAQueuedJob(t *testing.T) {
 		t.Fatalf("moving B up: %d %s", code, body)
 	}
 	moved, _, _ := c.store.GetJob(jobB)
-	if moved.MoveUp != "" || moved.MoveDown != "" || moved.QueueAt.IsZero() || !moved.CreatedAt.After(moved.QueueAt) {
+	if moved.MoveUp != "" || moved.MoveDown != "" || moved.QueueAt.IsZero() || moved.QueueIn != "P1" || !moved.CreatedAt.After(moved.QueueAt) {
 		t.Fatalf("stored %+v", moved)
 	}
 	for name, tc := range map[string]struct {
@@ -155,15 +155,15 @@ func TestASubmitNamesNoPlaceInTheQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An older coordinator's hash of it, across an update, is the same.
-	if raw, _ := json.Marshal(plain); strings.Contains(string(raw), "queue_at") || strings.Contains(string(raw), "move_") {
+	if raw, _ := json.Marshal(plain); strings.Contains(string(raw), "queue_") || strings.Contains(string(raw), "move_") {
 		t.Fatalf("a job nobody moved says so: %s", raw)
 	}
-	j.QueueAt, j.MoveUp, j.MoveDown = time.Now().Add(-time.Hour), jobB, jobC
+	j.QueueAt, j.QueueIn, j.MoveUp, j.MoveDown = time.Now().Add(-time.Hour), "P1", jobB, jobC
 	if got, err := c.Submit(j); err != nil || got.SubmitHash != plain.SubmitHash {
 		t.Fatalf("the same submit is another job: %+v %v", got, err)
 	}
 	j.ID = jobB
-	if got, err := c.Submit(j); err != nil || !got.QueueAt.IsZero() || got.MoveUp != "" || got.MoveDown != "" {
+	if got, err := c.Submit(j); err != nil || !got.QueueAt.IsZero() || got.QueueIn != "" || got.MoveUp != "" || got.MoveDown != "" {
 		t.Fatalf("got %+v %v", got, err)
 	}
 }
@@ -173,14 +173,14 @@ func TestASubmitNamesNoPlaceInTheQueue(t *testing.T) {
 // arrives.
 func TestAPlaceOutlastsARequeue(t *testing.T) {
 	place := time.Now().Add(-time.Hour)
-	run := model.Job{ID: jobA, State: model.StateRunning, Machine: "win-pc", QueueAt: place}
+	run := model.Job{ID: jobA, State: model.StateRunning, Machine: "win-pc", QueueAt: place, QueueIn: "P2"}
 	back := run
 	backToQueue(&back)
-	if !back.QueueAt.Equal(place) {
+	if !back.QueueAt.Equal(place) || back.QueueIn != "P2" {
 		t.Fatalf("back in the queue it lost its place: %+v", back)
 	}
-	back.Stopping, back.QueueAt = &run, place.Add(time.Minute)
-	if again := lastRun(back); !again.QueueAt.Equal(place.Add(time.Minute)) {
+	back.Stopping, back.QueueAt, back.QueueIn = &run, place.Add(time.Minute), "P1"
+	if again := lastRun(back); !again.QueueAt.Equal(place.Add(time.Minute)) || again.QueueIn != "P1" {
 		t.Fatalf("its run again, it has the place from before: %+v", again)
 	}
 }

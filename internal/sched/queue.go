@@ -16,7 +16,7 @@ func SortQueue(jobs []model.Job, now time.Time) {
 	slices.SortStableFunc(jobs, func(a, b model.Job) int {
 		return cmp.Or(
 			cmp.Compare(queuePriority(b, now), queuePriority(a, now)),
-			queuePlace(a).Compare(queuePlace(b)),
+			queuePlace(a, now).Compare(queuePlace(b, now)),
 			a.CreatedAt.Compare(b.CreatedAt),
 			cmp.Compare(a.ID, b.ID),
 		)
@@ -24,9 +24,15 @@ func SortQueue(jobs []model.Job, now time.Time) {
 }
 
 // queuePlace is j's place in its class: when it was submitted, until someone
-// moves it.
-func queuePlace(j model.Job) time.Time {
-	if j.QueueAt.IsZero() {
+// moves it. A place counts in the class it was given in: taken along as the
+// job ages into the next one, it would put the job ahead of jobs there that
+// nobody moved it past, or behind them.
+func queuePlace(j model.Job, now time.Time) time.Time {
+	in := j.QueueIn
+	if in == "" { // from before a place named its class: the job's own
+		in = j.Priority.String()
+	}
+	if j.QueueAt.IsZero() || in != QueueClass(j, now) {
 		return j.CreatedAt
 	}
 	return j.QueueAt
@@ -83,7 +89,7 @@ func MoveInQueue(jobs []model.Job, id string, up bool, now time.Time) []model.Jo
 	}
 	places := make([]time.Time, len(class))
 	for k, j := range class {
-		places[k] = queuePlace(j)
+		places[k] = queuePlace(j, now)
 	}
 	class[i], class[other] = class[other], class[i]
 	var moved []model.Job
@@ -91,8 +97,8 @@ func MoveInQueue(jobs []model.Job, id string, up bool, now time.Time) []model.Jo
 		if k > 0 && !places[k].After(places[k-1]) {
 			places[k] = places[k-1].Add(1)
 		}
-		if !queuePlace(class[k]).Equal(places[k]) {
-			class[k].QueueAt = places[k]
+		if !queuePlace(class[k], now).Equal(places[k]) {
+			class[k].QueueAt, class[k].QueueIn = places[k], QueueClass(class[k], now)
 			moved = append(moved, class[k])
 		}
 	}

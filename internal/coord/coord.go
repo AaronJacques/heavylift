@@ -804,7 +804,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	// The coordinator's own, never the request's.
 	j.SubmitHash, j.Starting, j.Held, j.RunnerLost, j.HandedBack = "", false, false, 0, false
 	j.OnFallback, j.Stopping, j.StopUnheard = false, nil, false
-	j.QueueAt, j.MoveUp, j.MoveDown = time.Time{}, "", ""
+	j.QueueAt, j.QueueIn, j.MoveUp, j.MoveDown = time.Time{}, "", "", ""
 	forgetResult(&j)
 	if j.ID == "" {
 		j.ID = newJobID()

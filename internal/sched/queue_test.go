@@ -137,6 +137,79 @@ func TestMoveInQueueUntiesPlaces(t *testing.T) {
 	}
 }
 
+// A place counts in the class it was given in. A job that ages into the next
+// one queues there by its age, neither ahead of jobs nobody moved it past nor
+// behind them, and its place holds back no GPU memory there.
+func TestAPlaceEndsWithItsClass(t *testing.T) {
+	now := time.Now()
+	later := now.Add(26 * time.Minute)
+	order := func(jobs []model.Job, at time.Time) []string {
+		jobs = slices.Clone(jobs)
+		SortQueue(jobs, at)
+		return ids(jobs)
+	}
+	jobs := []model.Job{
+		queuedJob("idle", model.PriorityIdle, 4*time.Hour, now), // queues as P2
+		queuedJob("young", model.PriorityExplore, 5*time.Minute, now),
+		queuedJob("check", model.PriorityCheck, time.Hour, now),
+		queuedJob("newer", model.PriorityCheck, time.Minute, now),
+	}
+	apply(jobs, MoveInQueue(jobs, "young", true, now))
+	if got, want := order(jobs, now), []string{"check", "newer", "young", "idle"}; !slices.Equal(got, want) {
+		t.Fatalf("moved: %v, want %v", got, want)
+	}
+	if got, want := order(jobs, later), []string{"check", "young", "newer", "idle"}; !slices.Equal(got, want) {
+		t.Errorf("aged into P1: %v, want %v", got, want)
+	}
+
+	// Moved down, it doesn't take the worse place along either.
+	jobs = []model.Job{
+		queuedJob("old", model.PriorityExplore, 20*time.Minute, now),
+		queuedJob("young", model.PriorityExplore, time.Minute, now),
+		queuedJob("check", model.PriorityCheck, 10*time.Minute, now),
+	}
+	apply(jobs, MoveInQueue(jobs, "old", false, now))
+	if got, want := order(jobs, now), []string{"check", "young", "old"}; !slices.Equal(got, want) {
+		t.Fatalf("moved down: %v, want %v", got, want)
+	}
+	if got, want := order(jobs, now.Add(11*time.Minute)), []string{"old", "check", "young"}; !slices.Equal(got, want) {
+		t.Errorf("aged after a move down: %v, want %v", got, want)
+	}
+	// In its new class it is moved from where it stands there.
+	aged := now.Add(11 * time.Minute)
+	apply(jobs, MoveInQueue(jobs, "old", false, aged))
+	if got, want := order(jobs, aged), []string{"check", "old", "young"}; !slices.Equal(got, want) {
+		t.Fatalf("moved again: %v, want %v", got, want)
+	}
+
+	// A big job that holds the card keeps doing so.
+	big, small := gpuJob("big", 12000, time.Hour, now), gpuJob("small", 2000, 5*time.Minute, now)
+	big.Priority, small.Priority = model.PriorityCheck, model.PriorityExplore
+	jobs = []model.Job{big, small, queuedJob("idle", model.PriorityIdle, 4*time.Hour, now)}
+	apply(jobs, MoveInQueue(jobs, "small", true, now))
+	if got := startedIn(Snapshot{Now: later, Machines: []model.Machine{gpuBox(14000, true, nil)}, Queued: jobs}); got["big"] || got["small"] {
+		t.Errorf("started %v past the job that holds the card", got)
+	}
+}
+
+// A place stored without its class counts in the job's own: the job keeps it
+// there, and queues by its age once it ages.
+func TestAPlaceWithoutAClass(t *testing.T) {
+	now := time.Now()
+	jobs := []model.Job{
+		queuedJob("a", model.PriorityExplore, 20*time.Minute, now),
+		queuedJob("b", model.PriorityExplore, 10*time.Minute, now),
+		queuedJob("aged", model.PriorityExplore, time.Hour, now),
+		queuedJob("check", model.PriorityCheck, 2*time.Hour, now),
+	}
+	jobs[1].QueueAt = now.Add(-30 * time.Minute)
+	jobs[2].QueueAt = now.Add(-3 * time.Hour)
+	SortQueue(jobs, now)
+	if got, want := ids(jobs), []string{"check", "aged", "b", "a"}; !slices.Equal(got, want) {
+		t.Fatalf("%v, want %v", got, want)
+	}
+}
+
 func TestMarkMoves(t *testing.T) {
 	now := time.Now()
 	jobs := []model.Job{

@@ -1169,7 +1169,10 @@ type Job struct {
 
 	// QueueAt is its place among the jobs of its class once someone moved it
 	// (takt move): zero is CreatedAt, which stays what its waits count from.
+	// QueueIn is that class ("P1"): in another one, which a job ages into,
+	// its place is CreatedAt again.
 	QueueAt time.Time `json:"queue_at,omitzero"`
+	QueueIn string    `json:"queue_in,omitempty"`
 	// MoveUp and MoveDown are the jobs it can be moved past, "" at the edge
 	// of its class. Populated live in Status() for queued jobs.
 	MoveUp   string `json:"move_up,omitempty"`
