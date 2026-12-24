@@ -34,6 +34,10 @@ import (
 //     starts inherits it. That finds what came and went between two looks.
 //     macOS doesn't show the environment of its own programs, though.
 //
+// An app that the job has the system open (`open` on a Mac, xdg-open on some
+// Linux desktops) gets that environment too. It is the person's all the same,
+// who goes on using it: the system started it, not the job (opened).
+//
 // A process that neither tells apart is never stopped: the stop names it.
 
 // births lists this machine's processes with who started them, where the
@@ -41,12 +45,15 @@ import (
 var births = systemBirths
 
 // kinProc is a process outside the runner's session that is the job's, or,
-// with Unsure, one that came while the job ran from a parent nobody saw.
+// with Unsure, one that came while the job ran from a parent nobody saw, or,
+// with Theirs, one that only looks like the job's: an app the job had the
+// system open started it, and has ended.
 type kinProc struct {
 	PID    int    `json:"pid"`
 	Start  int64  `json:"start"`
 	ID     uint64 `json:"id"`
 	Unsure bool   `json:"unsure,omitempty"`
+	Theirs bool   `json:"theirs,omitempty"`
 }
 
 type kinship int
@@ -129,10 +136,18 @@ func (k *kinWatch) look() bool {
 	var found []kinProc
 	for _, p := range procs {
 		is, seen := k.last[p.ID]
+		orphan, daemon := p.ID > runner && adopted(p), false
 		if !seen {
 			var known bool
 			if is, known = now[p.Parent]; !known {
 				is, known = k.last[p.Parent]
+			}
+			if orphan {
+				known = false
+				// launchd's own services lead a session too, and most of them
+				// show nothing: naming every one of those helps nobody.
+				sid, _ := unix.Getsid(p.PID)
+				daemon = sid == p.PID
 			}
 			switch {
 			case p.ID <= runner:
@@ -148,10 +163,17 @@ func (k *kinWatch) look() bool {
 		}
 		if is == maybeKin { // looked at again each time: a new program may show it
 			is = markedKin(p.PID, k.key)
+			if daemon && is == maybeKin {
+				is = notKin
+			}
 		}
 		now[p.ID] = is
-		if is == maybeKin || is == ofJob && !inSession(p.PID, int(jobSession.Load())) {
-			found = append(found, kinProc{PID: p.PID, Start: p.Start, ID: p.ID, Unsure: is == maybeKin})
+		theirs := false
+		if _, alive := now[p.Parent]; is == notKin && p.ID > runner && (orphan || !alive) {
+			theirs = markedKin(p.PID, k.key) == ofJob
+		}
+		if theirs || is == maybeKin || is == ofJob && !inSession(p.PID, int(jobSession.Load())) {
+			found = append(found, kinProc{PID: p.PID, Start: p.Start, ID: p.ID, Unsure: is == maybeKin, Theirs: theirs})
 		}
 	}
 	k.last = now
@@ -213,6 +235,9 @@ func kinIn(dir string) []kinProc {
 // after one more look at their environment.
 func sortKin(found []kinProc, key string) (ours, unsure []kinProc) {
 	for _, p := range found {
+		if p.Theirs {
+			continue
+		}
 		is := ofJob
 		if p.Unsure {
 			is = markedKin(p.PID, key)
@@ -250,6 +275,67 @@ func markedKin(pid int, key string) kinship {
 		}
 	}
 	return is
+}
+
+// launchdID is launchd, the first process on a Mac, by its own number and by the
+// kernel's, and leads the first session.
+const launchdID = 1
+
+// adopted says whether launchd is p's parent only since p's own ended. The
+// kernel then names launchd as the one that started p once p runs another
+// program (`nohup server &`, and the shell ends). What launchd starts for a
+// person is in its session, which nothing else can enter.
+func adopted(p darwinproc.Birth) bool {
+	sid, err := unix.Getsid(p.PID)
+	return p.Parent == launchdID && err == nil && sid != launchdID
+}
+
+// opened says whether pid, which carries the job's mark, is an app that the
+// system opened for the job, or came of one. started is what births says, by
+// a process's number and by the kernel's.
+func (t *stopTargets) opened(pid int, byPID map[int]darwinproc.Birth, byID map[uint64]darwinproc.Birth) bool {
+	if ownUnit(pid, t.mark) {
+		return true
+	}
+	for p, ok := byPID[pid]; ok; p, ok = byID[p.Parent] {
+		if _, ours := t.known[p.PID]; ours || p.PID == os.Getpid() {
+			return false
+		}
+		if t.theirs[p.ID] {
+			return true
+		}
+		if p.Parent == launchdID {
+			// Takt's own service, which launchd starts too, shows that it
+			// has no mark. Apple's apps show nothing.
+			return !adopted(p) && markedKin(p.PID, t.mark) != notKin
+		}
+	}
+	return false
+}
+
+// procRoot is /proc; tests replace it.
+var procRoot = "/proc"
+
+// ownUnit says whether pid is in a unit of its own of the user's service
+// manager, neither the job's nor the one Takt runs in. Linux desktops that
+// open an app through systemd, as KDE's xdg-open does, put it in one, and the
+// job's own scope never had it.
+func ownUnit(pid int, key string) bool {
+	unit := func(pid string) string {
+		raw, _ := os.ReadFile(filepath.Join(procRoot, pid, "cgroup"))
+		_, path, _ := strings.Cut(string(raw), "0::")
+		path, _, _ = strings.Cut(path, "\n")
+		_, path, _ = strings.Cut(path, "/user@")
+		parts := strings.Split(path, "/")[1:]
+		for i := len(parts) - 1; i >= 0; i-- {
+			if strings.HasSuffix(parts[i], ".scope") || strings.HasSuffix(parts[i], ".service") {
+				return parts[i]
+			}
+		}
+		return ""
+	}
+	is := unit(strconv.Itoa(pid))
+	return is != "" && is != unit("self") && is != "takt-"+key+".scope" && is != "takt-runner-"+key+".service"
 }
 
 // marksAsOwners is markedKin for processes whose environment only their
