@@ -53,8 +53,9 @@ func defineJSONFlag(fs *flag.FlagSet) *bool {
 }
 
 type logsOptions struct {
-	follow *bool
-	until  *string
+	follow, asJSON *bool
+	until          *string
+	offset         *int64
 }
 
 // defineLogsFlags lists takt logs' flags for its help; parseLogsArgs
@@ -64,6 +65,8 @@ func defineLogsFlags(fs *flag.FlagSet) *logsOptions {
 	o.follow = fs.Bool("follow", false, "Print the log as the job writes it, and exit with the job's code when it ends. -f for short")
 	fs.BoolVar(o.follow, "f", false, "")
 	o.until = fs.String("until", "", "Wait until a line matches this regular expression, print it, and exit 0. Exits 1 if the job ends first")
+	o.asJSON = fs.Bool("json", false, "Print at most 64 KB of the log as JSON, its end unless --offset says from where, as text without colors")
+	o.offset = fs.Int64("offset", 0, "With --json: print the log from this byte on, the next of the part before")
 	return o
 }
 
@@ -285,15 +288,16 @@ var commands = []*command{
 		summary: "Print or follow a job's log",
 		about:   "Print a job's log, follow it, or wait for a line in it.",
 		details: "Plain takt logs prints the log so far. --follow prints it as the job writes it and exits with the job's code when it ends." +
-			"\n\n--until waits for a line partway through a running job, such as a dev server's ready line. It prints the first line that matches and exits 0, while the job runs on. If the job ends first, it says how the job ended, prints the end of its log, and exits 1. Use it instead of a loop of takt logs and sleep.",
+			"\n\n--until waits for a line partway through a running job, such as a dev server's ready line. It prints the first line that matches and exits 0, while the job runs on. If the job ends first, it says how the job ended, prints the end of its log, and exits 1. Use it instead of a loop of takt logs and sleep." +
+			"\n\n--json is for programs that show a log as it grows. It prints one object: id, state, offset and next (the bytes this part covers), size (the log's length), truncated (whether earlier lines are left out) and text. The part ends with a whole line. Ask again with --offset next for what came since. An answer with another offset than that is a new log: start over with it.",
 		examples: []string{
 			"takt logs 20261203-142210-8c1f3a2e",
 			"takt logs 20261203-142210-8c1f3a2e -f",
 			"takt logs 20261203-142210-8c1f3a2e --until 'Listening on'",
 		},
-		usage:    []string{"takt logs ID [--follow] [--until REGEX]"},
+		usage:    []string{"takt logs ID [--follow] [--until REGEX]", "takt logs ID --json [--offset N]"},
 		flags:    func(fs *flag.FlagSet) { defineLogsFlags(fs) },
-		options:  []optionGroup{{"How much", []string{"follow", "until REGEX"}}},
+		options:  []optionGroup{{"How much", []string{"follow", "until REGEX"}}, {"For programs", []string{"json", "offset N"}}},
 		internal: []string{"f"},
 	},
 	{

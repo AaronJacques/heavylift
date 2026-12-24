@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -1358,10 +1359,20 @@ type logsArgs struct {
 	id     string
 	follow bool
 	until  string
+	part   bool   // one part of the log as JSON
+	offset *int64 // where that starts; nil is the log's end
 }
 
 func parseLogsArgs(args []string) (logsArgs, error) {
 	var a logsArgs
+	offset := func(s string) error {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 0 {
+			return usageErr("logs", "--offset needs a number of bytes")
+		}
+		a.offset = &n
+		return nil
+	}
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
 		case arg == "-f" || arg == "--follow" || arg == "-follow":
@@ -1374,6 +1385,19 @@ func parseLogsArgs(args []string) (logsArgs, error) {
 			a.until = args[i]
 		case strings.HasPrefix(arg, "--until="):
 			a.until = strings.TrimPrefix(arg, "--until=")
+		case arg == "--json" || arg == "-json":
+			a.part = true
+		case arg == "--offset" || arg == "-offset":
+			if i++; i >= len(args) {
+				return a, offset("")
+			}
+			if err := offset(args[i]); err != nil {
+				return a, err
+			}
+		case strings.HasPrefix(arg, "--offset="):
+			if err := offset(strings.TrimPrefix(arg, "--offset=")); err != nil {
+				return a, err
+			}
 		case strings.HasPrefix(arg, "-"):
 			return a, usageErr("logs", "there's no option "+arg)
 		case a.id == "":
@@ -1384,6 +1408,12 @@ func parseLogsArgs(args []string) (logsArgs, error) {
 	}
 	if a.id == "" {
 		return a, usageErr("logs", "give the job's ID")
+	}
+	if a.part && (a.follow || a.until != "") {
+		return a, usageErr("logs", "--json prints one part of the log: leave out --follow and --until")
+	}
+	if a.offset != nil && !a.part {
+		return a, usageErr("logs", "--offset goes with --json")
 	}
 	return a, nil
 }
@@ -1396,6 +1426,16 @@ func runLogs(stateDir string, args []string) {
 	client := coord.NewClient(stateDir)
 	ctx := context.Background()
 	switch {
+	case a.part:
+		offset := int64(-1)
+		if a.offset != nil {
+			offset = *a.offset
+		}
+		p, err := client.LogPart(ctx, a.id, offset)
+		if err != nil {
+			fatal(jobErr(a.id, err))
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(p)
 	case a.until != "":
 		re, err := regexp.Compile(a.until)
 		if err != nil {

@@ -2857,6 +2857,9 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			c.followLog(w, r, r.PathValue("id"), max(offset, 0))
 			return
 		}
+		if c.serveLogPart(w, r) {
+			return
+		}
 		j, ok, err := c.store.GetJob(r.PathValue("id"))
 		if err != nil || !ok {
 			http.Error(w, "not found", 404)

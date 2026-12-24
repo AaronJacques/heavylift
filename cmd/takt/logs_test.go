@@ -25,3 +25,26 @@ func TestParseLogsArgs(t *testing.T) {
 		}
 	}
 }
+
+// One part of the log as JSON goes with no other way to read it.
+func TestParseLogsPart(t *testing.T) {
+	for _, tc := range []struct {
+		args   []string
+		offset int64 // negative: none
+	}{
+		{[]string{"j1", "--json"}, -1},
+		{[]string{"--json", "j1", "--offset", "0"}, 0},
+		{[]string{"j1", "--offset=65536", "--json"}, 65536},
+	} {
+		got, err := parseLogsArgs(tc.args)
+		if err != nil || got.id != "j1" || !got.part || (got.offset == nil) != (tc.offset < 0) || got.offset != nil && *got.offset != tc.offset {
+			t.Errorf("%q: %+v %v", tc.args, got, err)
+		}
+	}
+	for _, bad := range [][]string{{"j1", "--offset", "5"}, {"j1", "--json", "--offset"}, {"j1", "--json", "--offset", "-5"}, {"j1", "--json", "--offset=x"},
+		{"j1", "--json", "-f"}, {"j1", "--json", "--until", "x"}, {"--json"}} {
+		if _, err := parseLogsArgs(bad); err == nil {
+			t.Errorf("%q: no error", bad)
+		}
+	}
+}
