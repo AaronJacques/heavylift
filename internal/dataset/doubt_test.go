@@ -400,7 +400,9 @@ func TestUnreadableFileIsSentAgain(t *testing.T) {
 		dst := filepath.Join(t.TempDir(), "copy")
 		s.clone = func(_, to string) error {
 			if filepath.Base(to) == "c.jpg" {
-				_ = os.RemoveAll(filepath.Dir(to))
+				// Again when another file was put there meanwhile.
+				for os.RemoveAll(filepath.Dir(to)) != nil {
+				}
 			}
 			return errors.ErrUnsupported
 		}
