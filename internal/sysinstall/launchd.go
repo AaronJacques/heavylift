@@ -38,9 +38,12 @@ func daemons(sys paths.System, coordinator bool) (has map[string][]string, gone 
 	return map[string][]string{WorkerLabel: worker}, nil
 }
 
+// daemonDir is where launchd finds its daemons; tests replace it.
+var daemonDir = "/Library/LaunchDaemons"
+
 // DaemonPlistPath is where the daemon labelled label is installed.
 func DaemonPlistPath(label string) string {
-	return filepath.Join("/Library/LaunchDaemons", label+".plist")
+	return filepath.Join(daemonDir, label+".plist")
 }
 
 // DaemonPlist is a LaunchDaemon that runs Takt's program with args as

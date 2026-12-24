@@ -16,10 +16,14 @@ import (
 	"takt.now/takt/internal/paths"
 )
 
-const (
+const tartURL = "https://github.com/cirruslabs/tart/releases/latest/download/tart.tar.gz"
+
+// What a Mac has one of, and who installs; tests put them in a folder.
+var (
 	sudoersPath = "/etc/sudoers.d/takt"
 	cliLink     = "/usr/local/bin/takt"
-	tartURL     = "https://github.com/cirruslabs/tart/releases/latest/download/tart.tar.gz"
+	macLayout   = func() paths.System { return paths.SystemLayout("darwin") }
+	euid        = os.Geteuid
 )
 
 // ExitRemoved: the worker daemon is kept alive only while its worker.json
@@ -57,13 +61,10 @@ func LookupPerson(name string) (home string, uid, gid int, err error) {
 // power settings stay as they are.
 func Install(o Options) (paths.System, Result, error) {
 	var res Result
-	if os.Geteuid() != 0 {
+	if euid() != 0 {
 		return paths.System{}, res, ErrNeedAdmin
 	}
-	sys, had := paths.SystemInstall()
-	if !had {
-		sys = paths.SystemLayout("darwin")
-	}
+	sys, _ := installedOrNew()
 	if o.Builds != "" {
 		if err := CheckBuilds(o.Builds); err != nil {
 			return sys, res, err
@@ -72,10 +73,10 @@ func Install(o Options) (paths.System, Result, error) {
 	if err := o.setRole(&sys); err != nil {
 		return sys, res, err
 	}
+	if err := o.refuse(sys); err != nil {
+		return sys, res, err
+	}
 	if sys.CoordinatorOnly() {
-		if url := WorkerOf(o.person()); url != "" {
-			return sys, res, fmt.Errorf("this Mac is a worker of %s: takt uninstall takes it out of that fleet first", url)
-		}
 		// No worker is left to follow them.
 		if jobs := append(RunningPersonJobs(o.person()), runningJobsIn(filepath.Join(sys.Cache, "jobs"), runnerAlive)...); len(jobs) > 0 {
 			return sys, res, fmt.Errorf("%d job(s) still run here, %s first: takt setup again once they ended (takt cancel ends one)", len(jobs), jobs[0].JobID)

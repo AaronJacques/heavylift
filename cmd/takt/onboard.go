@@ -661,18 +661,20 @@ func setupDryRun(perUser, whole, asCoordinator, noAgents, only bool, builds stri
 		w.answers.agents = "off"
 	}
 	w.say("Dry run: nothing on this machine changes.")
-	if only {
-		if url := sysinstall.WorkerOf(currentUser()); url != "" {
-			w.say("This Mac is a worker of %s, so takt setup would refuse: takt uninstall takes it out of that fleet first.", url)
+	_, systemInstalled := paths.SystemInstall()
+	system := !perUser && sysinstall.Supported() == nil && (runtime.GOOS != "darwin" || whole || only || systemInstalled)
+	if system {
+		if err := sysinstall.Refusal(systemOptions(asCoordinator, only, builds, currentUser())); err != nil {
+			w.say("takt setup would refuse: %v.", err)
 			return
 		}
+	}
+	if only {
 		w.say("")
 		w.onlyPlan(builds).print(w.say, true)
 		w.say("\nNothing changed. Run it without --dry-run to set Takt up.")
 		return
 	}
-	_, systemInstalled := paths.SystemInstall()
-	system := !perUser && sysinstall.Supported() == nil && (runtime.GOOS != "darwin" || whole || systemInstalled)
 	role := roleNew
 	if workerOf := sysinstall.WorkerOf(currentUser()); workerOf != "" && !asCoordinator {
 		role = roleJoin
@@ -686,6 +688,9 @@ func setupDryRun(perUser, whole, asCoordinator, noAgents, only bool, builds stri
 // systemSetupPlan is what takt setup says before it asks for sudo.
 func systemSetupPlan(asCoordinator, noAgents, only bool, builds string) {
 	w := &wizard{out: os.Stdout}
+	if err := sysinstall.Refusal(systemOptions(asCoordinator, only, builds, currentUser())); err != nil {
+		fatal(err)
+	}
 	if only {
 		w.onlyPlan(builds).print(w.say, false)
 		return

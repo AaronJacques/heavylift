@@ -105,19 +105,18 @@ func systemSetup(noAgents, asCoordinator, only bool, cache, builds string, move 
 	}
 	exe, _ := os.Executable()
 	person := sysinstall.InvokingUser()
+	o := systemOptions(asCoordinator, only, builds, person)
+	o.Exe, o.Cache, o.CopyCache, o.Ask, o.Out = exe, cache, *move.copyCache, askYesNo(), os.Stdout
 	if only {
-		coordinatorOnlySetup(sysinstall.Options{CoordinatorOnly: true, Builds: builds, Person: person, Exe: exe, Cache: cache, CopyCache: *move.copyCache, Ask: askYesNo(), Out: os.Stdout})
+		coordinatorOnlySetup(o)
 		return
 	}
-	// The machine keeps its role: a worker of another machine's fleet moves
-	// its worker only.
-	workerOf := sysinstall.WorkerOf(person)
-	coordinator := asCoordinator || workerOf == ""
+	workerOf, coordinator := sysinstall.WorkerOf(person), o.Coordinator
 	if !coordinator {
 		fmt.Printf("takt: this machine is a worker of %s; moving its worker to the system install (no coordinator here; takt setup --coordinator would make it one)\n", workerOf)
 	}
-	moved, keys, stop := prepareMove(person, move)
-	sys, res, err := sysinstall.Install(sysinstall.Options{Coordinator: coordinator, WorkerOnly: !coordinator, RunsJobs: true, Person: person, Exe: exe, Cache: cache, Moved: moved, MovedKeys: keys, StopJobs: stop, CopyCache: *move.copyCache, Ask: askYesNo(), Out: os.Stdout})
+	o.Moved, o.MovedKeys, o.StopJobs = prepareMove(person, move)
+	sys, res, err := sysinstall.Install(o)
 	if err != nil {
 		fatal(err)
 	}
@@ -137,6 +136,17 @@ func systemSetup(noAgents, asCoordinator, only bool, cache, builds string, move 
 	} else {
 		fmt.Printf("\ntakt: this machine's worker runs for the whole machine now, still a worker of %s\n", workerOf)
 	}
+}
+
+// systemOptions are what takt setup's flags ask of the system install. The
+// machine keeps its role: a worker of another machine's fleet moves its
+// worker only.
+func systemOptions(asCoordinator, only bool, builds, person string) sysinstall.Options {
+	if only {
+		return sysinstall.Options{CoordinatorOnly: true, Builds: builds, Person: person}
+	}
+	coordinator := asCoordinator || sysinstall.WorkerOf(person) == ""
+	return sysinstall.Options{Coordinator: coordinator, WorkerOnly: !coordinator, RunsJobs: true, Person: person}
 }
 
 // coordinatorOnlySetup is systemSetup on a Mac that runs no jobs.

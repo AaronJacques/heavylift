@@ -104,7 +104,12 @@ func (o Options) setRole(sys *paths.System) error {
 	case !only && was:
 		sys.Role, sys.LinkPeers = "", ""
 	}
-	return nil
+	switch sys.LinkPeers {
+	case "", "any", "local":
+		return nil
+	}
+	// takt serve would refuse it at every start, and only its log would say so.
+	return fmt.Errorf("\"link_peers\" in %s is %q: make it \"any\" or \"local\", then run this again", paths.SystemMarker(), sys.LinkPeers)
 }
 
 // ErrCoordinatorOnly refuses whatever would have a coordinator-only machine
