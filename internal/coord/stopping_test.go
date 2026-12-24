@@ -1,6 +1,8 @@
 package coord
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,4 +36,24 @@ func TestCancelSaysTheJobGetsTERMFirst(t *testing.T) {
 	if !strings.Contains(string(log), "takt: stopping it (cancelled by user): its processes get TERM now, and whatever is left is killed 10 seconds later") {
 		t.Fatalf("log %q", log)
 	}
+}
+
+// What a machine couldn't stop of a cancelled job stands in the job's log.
+func TestWhatOutlivedACancelIsInTheLog(t *testing.T) {
+	f := newFakeWorker()
+	f.onStop = func(context.Context) error { return errors.New("still running: postgres (process 812)") }
+	c, _ := fakeFleet(t, t.TempDir(), "win-pc", f)
+	j, err := c.Submit(shippedJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobIn(t, c, j.ID, model.StateRunning, 20*time.Second)
+	waitFor(t, "the job to start", 20*time.Second, func() bool { return len(f.starts()) == 1 })
+	if err := c.Cancel(j.ID, "cancelled by user"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the log to say it", 20*time.Second, func() bool {
+		log, _ := os.ReadFile(j.LogPath)
+		return strings.Contains(string(log), "takt: not all of this job is stopped on win-pc: still running: postgres (process 812)\n")
+	})
 }

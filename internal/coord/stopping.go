@@ -1,8 +1,13 @@
 package coord
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"strings"
 
+	"takt.now/takt/internal/link"
+	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/worker"
 )
 
@@ -13,4 +18,16 @@ func stoppingLine(reason string) string {
 		reason = "cancelled"
 	}
 	return fmt.Sprintf("stopping it (%s): its processes get TERM now, and whatever is left is killed %d seconds later", reason, int(worker.StopGrace.Seconds()))
+}
+
+// noteLeftovers says in a job's log what machine m couldn't stop of it, which
+// is what its answer err to the stop is. A stop that never arrived says
+// nothing: m gets another once it is back.
+func (c *Coordinator) noteLeftovers(m model.Machine, jobID string, err error) {
+	if err == nil || link.LinkFailed(err) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	if j, ok, _ := c.store.GetJob(jobID); ok {
+		appendJobLog(j.LogPath, "not all of this job is stopped on "+m.Name+": "+strings.TrimPrefix(err.Error(), m.Name+" stop: "))
+	}
 }

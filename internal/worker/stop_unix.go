@@ -28,29 +28,44 @@ import (
 //     cgroup.kill.
 //   - Elsewhere (macOS): the runner, its descendants, their process groups,
 //     and whatever is or comes to be in the runner's session until nothing
-//     is left, also when the runner itself is gone (leftSession). Only a
-//     daemon that left that session, and whose parent had ended before the
-//     stop, isn't found: macOS doesn't say where it is from.
+//     is left, also when the runner itself is gone (leftSession). So is what
+//     left that session and lost its parent, where Takt can tell that it is
+//     the job's (kin.go).
 
-// Stop terminates every attempt of a job and everything it started.
-func Stop(jobID string) error {
-	defer StopContainers(jobID, -1)
-	stopJob(sanitizeUnit(jobID), -1)
-	return nil
-}
+// Stop terminates every attempt of a job and everything it started. Its
+// error says what may still run, for people.
+func Stop(jobID string) error { return StopAttempt(jobID, -1) }
 
-// StopAttempt terminates one attempt of a job and everything it started.
+// StopAttempt is Stop for one attempt of a job.
 func StopAttempt(jobID string, attempt int) error {
 	defer StopContainers(jobID, attempt)
-	stopJob(sanitizeUnit(jobID), attempt)
-	return nil
+	return stopJob(sanitizeUnit(jobID), attempt).err()
 }
 
-func stopJob(clean string, attempt int) {
-	stopAndClear(clean, attempt, func() { stopProcesses(clean, attempt) })
+// leftovers are what a stop couldn't end: processes of the job, and some
+// that may be the job's or someone else's, which it left alone.
+type leftovers struct{ running, unsure []string }
+
+func (l leftovers) err() error {
+	var parts []string
+	if len(l.running) > 0 {
+		parts = append(parts, "still running: "+strings.Join(l.running, ", "))
+	}
+	if len(l.unsure) > 0 {
+		parts = append(parts, "left alone, as Takt can't tell whether this job started it: "+strings.Join(l.unsure, ", "))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(parts, "; "))
 }
 
-func stopProcesses(clean string, attempt int) {
+func stopJob(clean string, attempt int) (left leftovers) {
+	stopAndClear(clean, attempt, func() { left = stopProcesses(clean, attempt) })
+	return left
+}
+
+func stopProcesses(clean string, attempt int) (left leftovers) {
 	if hasSystemdUser() {
 		for _, unit := range jobUnits(clean, attempt) {
 			_ = exec.Command("systemctl", "--user", "stop", unit).Run()
@@ -62,8 +77,11 @@ func stopProcesses(clean string, attempt int) {
 		}
 	}
 	for _, dir := range jobRuntimeDirs(clean, attempt) {
-		stopRuntimeDirProcesses(dir)
+		l := stopRuntimeDirProcesses(dir)
+		left.running = append(left.running, l.running...)
+		left.unsure = append(left.unsure, l.unsure...)
 	}
+	return left
 }
 
 // jobUnits names every systemd unit an attempt can run in: the job scope
@@ -111,13 +129,13 @@ func cgroupHasProcs(dir string) bool {
 // stopRuntimeDirProcesses signals the runner and every process of its job
 // tree: SIGTERM first, SIGKILL for whatever is left StopGrace later. Without
 // a runner it does so to what is left of the job.
-func stopRuntimeDirProcesses(dir string) {
+func stopRuntimeDirProcesses(dir string) leftovers {
 	procs := listProcs()
-	if runner := liveRunnerPID(dir, procs); runner > 0 {
-		treeTargets(procs, runner, 0).stop(stopGrace)
-	} else if session := leftSession(dir, procs); session > 0 {
-		treeTargets(procs, 0, session).stop(stopGrace)
+	runner, session := liveRunnerPID(dir, procs), 0
+	if runner == 0 {
+		session = leftSession(dir, procs)
 	}
+	return treeTargets(procs, runner, session).stopWith(kinIn(dir), filepath.Base(dir))
 }
 
 // stopGrace is StopGrace; tests shorten it.
@@ -132,6 +150,8 @@ type stopTargets struct {
 	known   map[int]procInfo // pids, as they were when found
 	grouped map[int]bool     // groups
 	session int              // the runner's, 0 when there is none to look in
+	mark    string           // the attempt's, in its processes' environment (kin.go)
+	unsure  []int            // may be the job's
 }
 
 // treeTargets are root, its descendants, the process groups they lead and
@@ -147,6 +167,34 @@ func treeTargets(procs map[int]procInfo, root, session int) *stopTargets {
 	}
 	t.more(procs)
 	return t
+}
+
+// stopWith stops the targets, what of found is the job's, and what the job
+// attempt key marked, and says what is left.
+func (t *stopTargets) stopWith(found []kinProc, key string) leftovers {
+	t.mark = key
+	t.join(found)
+	t.stop(stopGrace)
+	return leftovers{running: namedProcs(t.pids), unsure: namedProcs(t.unsure)}
+}
+
+// join adds what of found is the job's.
+func (t *stopTargets) join(found []kinProc) {
+	procs := listProcs()
+	ours, unsure := sortKin(found, t.mark)
+	for _, k := range ours {
+		p, ok := procs[k.PID]
+		if start, known := parsePSStart(p.start); !ok || !known || start.Unix() != k.Start {
+			continue
+		}
+		if _, ok := t.known[p.pid]; !ok {
+			t.add(p)
+		}
+	}
+	for _, k := range unsure {
+		t.unsure = append(t.unsure, k.PID)
+	}
+	t.more(procs)
 }
 
 func (t *stopTargets) add(p procInfo) {
@@ -187,6 +235,11 @@ func (t *stopTargets) forget(procs map[int]procInfo) {
 func (t *stopTargets) more(procs map[int]procInfo) bool {
 	t.forget(procs)
 	was := len(t.pids)
+	for _, p := range procs {
+		if _, ok := t.known[p.pid]; !ok && t.mark != "" && p.pid > 1 && p.pid != os.Getpid() && p.ppid != os.Getpid() && markedKin(p.pid, t.mark) == ofJob {
+			t.add(p)
+		}
+	}
 	for n := -1; n != len(t.pids); {
 		n = len(t.pids)
 		for _, p := range procs {
@@ -599,6 +652,8 @@ func runtimeDirAlive(dir string, procs map[int]procInfo) bool {
 	if liveRunnerPID(dir, procs) > 0 {
 		return true
 	}
-	_, err := os.Stat(filepath.Join(dir, "result.json"))
-	return os.IsNotExist(err) && leftSession(dir, procs) > 0
+	if fileExists(filepath.Join(dir, "result.json")) {
+		return false
+	}
+	return leftSession(dir, procs) > 0 || slices.ContainsFunc(kinIn(dir), func(k kinProc) bool { return !k.Unsure })
 }

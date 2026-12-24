@@ -47,6 +47,8 @@ func RunCLI(args []string) int {
 		return runDataCLI(context.Background(), args[1:], os.Stdin, os.Stdout)
 	case "here-shell": // a --here job, as its person, under sudo (here_unix.go)
 		return runHereShell(args[1:])
+	case "run-marks": // whose the processes of such a job are, as its person (kin.go)
+		return runMarks(args[1:])
 	case "tidy-disk": // inside a Mac's Linux VM or a Windows machine's WSL distro
 		return runTidyDiskCLI(args[1:])
 	case "windows-image":

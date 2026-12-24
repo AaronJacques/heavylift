@@ -1817,10 +1817,20 @@ func (c *Coordinator) requeueRunnerLost(j model.Job, m model.Machine) bool {
 	return ok && c.requeue(j.ID, m, m.Name+" restarted and lost this job's run; back to the queue", RequeueStopWait)
 }
 
+// stopOnWorker has m stop a job that is over, and waits a moment for it to
+// begin. The job's log says what m couldn't stop, once it knows.
 func (c *Coordinator) stopOnWorker(m model.Machine, jobID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = c.remoteFor(m).StopJob(ctx, jobID)
-	cancel()
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		ctx, cancel := context.WithTimeout(context.Background(), RequeueStopWait)
+		defer cancel()
+		c.noteLeftovers(m, jobID, c.remoteFor(m).StopJob(ctx, jobID))
+	}()
+	select {
+	case <-answered:
+	case <-time.After(5 * time.Second):
+	}
 }
 
 func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m model.Machine, res worker.ExecResult, capMem int, logFile *os.File) {

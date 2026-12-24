@@ -329,7 +329,8 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		defer cancel()
 	}
 
-	unit := "takt-" + AttemptKey(req.JobID, req.Attempt)
+	key := AttemptKey(req.JobID, req.Attempt)
+	unit := "takt-" + key
 	if req.PrepareCmd != "" { // Takt sends none for --here; a job that has one runs it first
 		if out != nil {
 			fmt.Fprintf(out, "takt: preparing: %s\n", req.PrepareCmd)
@@ -357,6 +358,8 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	}
 	var cmd *exec.Cmd
 	var stopped chan struct{} // closed once a stopped job is all gone, where no scope sees to it
+	var kin *kinWatch         // what left the runner's session, there too; set once watched is closed
+	watched := make(chan struct{})
 	if scoped {
 		prepareJobSlices(req.Interactive)
 		cmd = exec.CommandContext(ctx, "systemd-run", scopeArgs(req, unit)...)
@@ -368,12 +371,18 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		argv := append(plainPriorityArgv(req.Interactive), req.processArgs()...)
 		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Cancel = func() error {
+			<-watched
 			job := treeTargets(listProcs(), cmd.Process.Pid, int(jobSession.Load()))
 			if len(job.pids) == 0 { // it just ended, or ps failed
 				return termThenKill(-cmd.Process.Pid)
 			}
 			stopped = make(chan struct{})
-			go func() { defer close(stopped); job.stop(stopGrace) }()
+			go func() {
+				defer close(stopped)
+				if err := job.stopWith(kin.now(), key).err(); err != nil && out != nil {
+					fmt.Fprintln(out, "\ntakt:", err)
+				}
+			}()
 			return nil
 		}
 	}
@@ -420,6 +429,8 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	// Tools start as many workers as it reserved cores (cores.go), unless
 	// the job, or the shell that runs it here, says otherwise.
 	jobEnv = append(jobEnv, coreEnv(workers, func(k string) bool { return envHas(jobEnv, k) || envHas(env, k) })...)
+	env = append(env, runMarkEnv+"="+key)
+	jobEnv = append(jobEnv, runMarkEnv+"="+key) // over that of a job that submitted this one
 	cmd.Env = append(env, jobEnv...)
 	// The job's Docker containers start in a slice of its own under its
 	// cap, and go when it ends (heredocker_linux.go).
@@ -451,6 +462,11 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	if err := cmd.Start(); err != nil {
 		return ExecResult{ExitCode: 1, InfraError: err.Error()}
 	}
+	if !scoped {
+		kin = watchKin(cmd.Process.Pid, key, JobRuntimeDir(req.JobID, req.Attempt))
+		defer kin.stop()
+	}
+	close(watched)
 	cg := ""
 	if scoped {
 		cg = scopeCgroup(unit)

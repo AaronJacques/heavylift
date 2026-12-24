@@ -359,6 +359,7 @@ func (c *Coordinator) stopAttemptOn(ctx context.Context, m model.Machine, j mode
 		// The reaper stops it once the worker answers: the job no longer
 		// runs on m, so nothing keeps its attempt there.
 		fmt.Fprintf(os.Stderr, "takt: stopping job %s on %s: %v\n", j.ID, m.Name, err)
+		c.noteLeftovers(m, j.ID, err)
 		return !link.LinkFailed(err)
 	}
 	return true

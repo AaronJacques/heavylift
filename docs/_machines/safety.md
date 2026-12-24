@@ -98,7 +98,7 @@ On Linux a job that reaches its own limit is stopped whole, not a process at a t
 
 On Linux and on a Mac, a job Takt stops (`takt cancel`, a timeout, a machine stopped) gets TERM first, so its traps and cleanup run, and KILL only for what is still there 10 seconds later: its scope's `TimeoutStopSec`, `docker stop --time 10` for its containers, and the same for a job that runs as plain processes. Its log says so as it starts.
 
-Without a scope, as on a Mac, Takt finds a job's processes by their parents, process groups and session, also when the job's runner died before them. It can't find a daemon that started a session of its own and whose parent has ended. There, what a job that ended by itself left running, such as a dev server, keeps running.
+Without a scope, as on a Mac, Takt finds a job's processes by their parents, process groups and session, also when the job's runner died before them. A daemon leaves all three: it opens a session of its own, and its parent ends. Takt knows such a one by its parents, which it looks up ten times a second while the job runs, and by `TAKT_RUN`, which it sets in the environment of everything the job starts. Only a daemon that slipped away within a tenth of a second, and that is one of macOS's own programs, whose environment macOS hides, can't be told from someone else's. Takt never stops a process it can't tell to be the job's. It names it in the job's log instead, as it does one it had no right to stop: *not all of this job is stopped on laptop: left alone, as Takt can't tell whether this job started it: perl (process 812)*. What a job that ended by itself left running, such as a dev server, keeps running.
 
 ### Containers a `--here` job starts
 

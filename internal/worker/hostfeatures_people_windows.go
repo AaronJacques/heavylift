@@ -6,3 +6,6 @@ func peopleHostFeatures() []string { return nil }
 
 // runHereShell: a Windows system install runs no --here job as a person.
 func runHereShell([]string) int { return 2 }
+
+// A job's processes are its Job Object's here.
+func runMarks([]string) int { return 2 }
