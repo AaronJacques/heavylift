@@ -70,6 +70,7 @@ Takt uses no SSH at all. Each machine runs a worker that dials out to the coordi
 | :--- | :--- |
 | Install it and start a fleet | [Install Takt](/installing/) |
 | Run something through it now | [Your first job](/first-job/) |
+| Set up a project so its heavy commands run elsewhere | [Connect a project](/first-job/#connect-a-project) |
 | Hook up Claude Code, Codex or another agent | [Use Takt with agents](/agents/) |
 | Add your Mac mini, a home server or a VPS | [Add machines](/add-machines/) |
 | Test on Windows or macOS without touching your own | [Run Windows and macOS jobs](/windows-and-macos/) |

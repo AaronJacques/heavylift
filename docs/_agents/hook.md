@@ -154,6 +154,12 @@ Hermes runs the same two hooks as shell hooks from `~/.hermes/config.yaml`, once
 
 The hooks cover Hermes's `terminal` and `write_file` tools. A `terminal` that runs somewhere other than this computer (Docker, SSH, a cloud sandbox) has no `takt` to run the moved command with: turn the command hook off there.
 
+## In one project only
+
+`takt setup` and `takt skill install` add the hooks for all your projects. To have the command hook in one project, for everyone who works on it, put it in that project's `.claude/settings.json`: [Connect a project]({{ '/first-job/#move-typed-commands-into-jobs' | relative_url }}) has the file. It does nothing where Takt isn't installed or has no fleet.
+
+Claude Code reads the file from the folder a session starts in, and a change counts at once, for sessions already open there too. Other worktrees and branches get it when it is merged. `takt skill remove` leaves it alone: take it out of the file yourself. There is no session-start hook in it, so sessions get no scratch folder and no memory protection from it.
+
 ## Turning it off
 
 | To | Do |

@@ -2,7 +2,7 @@
 layout: default
 title: Your first job
 nav_order: 3
-description: Run a build or a test suite through Takt, see where it ran and what it used, and name it in takt.yml.
+description: Run a build or a test suite through Takt, see where it ran and what it used, name it in takt.yml, and connect a whole project step by step.
 ---
 
 # Your first job
@@ -51,10 +51,272 @@ jobs:
 takt run test
 ```
 
-`takt init` writes a commented `takt.yml` for the project.
+`takt init` writes a commented `takt.yml` for the project. To have a project's heavy commands go to Takt by themselves, [connect it](#connect-a-project).
 
-## No image yet?
+## Connect a project
 
-Without a devcontainer, Dockerfile or configured image, portable projects need a Linux worker with an offline MXC sandbox. Run `takt capabilities` to check availability. See [Project images](/images/).
+This is the whole way from a project Takt has never seen to one whose tests, builds and trainings run on another machine by themselves. Follow it in order, as a person or as an agent. It works without a second machine up to [the first run](#run-each-job-once).
+
+You end up with four things to commit, on a branch of their own:
+
+| File | Says |
+| :--- | :--- |
+| `.devcontainer/` | The image the project's Linux jobs run in |
+| `takt.yml` | The jobs, what they need, and what must never leave this machine |
+| `.claude/settings.json` | The hook that turns typed commands into jobs |
+| `AGENTS.md` | The job names, for people and agents |
+
+```sh
+git switch -c takt
+```
+
+### Find the heavy commands
+
+Read the CI workflow first: it names the commands that count, the versions and the services. Then the package scripts, the `Makefile`, `AGENTS.md`, the README and the Git hooks (`.husky/`, `.git/hooks/`, `lefthook.yml`). Sort what you find:
+
+| Kind | Goes |
+| :--- | :--- |
+| Takes over a minute, or starts a browser, an emulator, a database, a container, a GPU or parallel workers | A job |
+| Lint, format, type checks of a few seconds, one unit test file | Stays here |
+| Deploys, releases, migrations, scripts that write to production, anything that needs real credentials | Never a job |
+| A server that runs until someone stops it | Not a job of this guide: start it when it is needed, as the [skill](/agents/#send-jobs-to-takt) says |
+
+### Choose where it runs {#no-image-yet}
+
+**An image** is the usual choice: Linux commands then run on any of your machines. Without one, portable jobs need a Linux worker with an offline MXC sandbox (`takt capabilities` lists them), and `takt run` stops when there is none.
+
+- Take the `.devcontainer/` the project has. A `Dockerfile` at the top is found too, but often it is the production image, without test tools: leave that alone, and write a `.devcontainer/`.
+- Take the versions from CI. Put in the toolchain, system libraries, `git`, and the browsers and command-line tools the tests start.
+- A database or another service the tests need goes in the devcontainer's compose file, and starts beside the job.
+- Build for amd64 and arm64: a base image that has both, and no architecture in a download address (`uname -m` tells it). If that can't be done, give the job `runs-on: amd64`.
+- Copy neither code nor credentials into it. The checkout is there when the job runs, and `prepare` installs the project's packages from the lockfile.
+
+```json
+{ "build": { "dockerfile": "Dockerfile" } }
+```
+
+```dockerfile
+# .devcontainer/Dockerfile, beside the devcontainer.json above
+FROM node:22-bookworm
+RUN npx -y playwright@1.56 install --with-deps chromium
+```
+
+**Native**, without an image, is for what containers can't do: a Windows or macOS program, or its graphics driver. Such a job uses the tools installed on that machine, as an account there and without the image's walls, so only trusted code belongs in it. `isolation: native` with `runs-on: windows` or `darwin` asks for it, and the machine's owner has to have the tools there. `prepare` doesn't run in Windows jobs: call a script that does it. The sandboxed ways are in [Run Windows and macOS jobs](/windows-and-macos/).
+
+More on images: [Project images](/images/).
+
+### Keep secrets and production here
+
+Do this before the first `takt run`. What was sent once can't be called back.
+
+A job gets every file git tracks **with the whole history**, and every new file that `.gitignore` doesn't name, committed or not. Containers can reach the network, so a credential in one of them works there.
+
+1. Ignore what may turn up in a checkout. Only names that are missing:
+
+   ```sh
+   # .gitignore
+   .env*
+   !.env.example
+   *credentials*.json
+   *service-account*.json
+   *firebase-adminsdk*.json
+   *.pem
+   *.key
+   *.p8
+   *.p12
+   *.jks
+   ```
+
+   `.gitignore` does nothing for a file git already tracks. If one of these names is a harmless test file, take it out of the list again with `!`.
+
+2. Look at what would go. The first command lists files, the second everything this branch's history ever had, the third files with a key inside. Print names only, never the content, and read the whole first list once without the filter:
+
+   ```sh
+   names='(^|/)\.env|credential|secret|service.?account|adminsdk|prod|id_(rsa|ed25519)|\.(pem|key|p8|p12|pfx|jks|keystore)$'
+   git ls-files -co --exclude-standard --deduplicate | grep -iE "$names"
+   git log --format= --name-only | sort -u | grep -iE "$names"
+   git grep --untracked -lIE 'PRIVATE KEY-----|AKIA[0-9A-Z]{16}|"private_key"'
+   ```
+
+3. Put every tracked file that must stay under `exclude` in `takt.yml`, in the project's top folder. Tracked production settings belong there too, unless a test reads them. With a list, jobs get one commit without the history. If only the history has such a file, an `exclude` with its old name keeps the history here, and the warning that it matches no file is right then.
+
+   ```yaml
+   exclude:
+     - config/prod.json
+   ```
+
+4. Do the same in each submodule, then check it. `takt doctor` names each file that stays, and says why nothing could be sent:
+
+   ```text
+   ✓ exclude: 1 file stays on this machine
+         config/prod.json
+   ```
+
+If a test needs an excluded file to exist, make a stand-in in `prepare`, as [Files that stay on your machine](/takt-yml/#files-that-stay-on-your-machine) shows. From the first job on, branches without the list are refused until they have it. A value a job really needs, such as a token for a test service, goes under [`secrets`](/secrets/), never one for production.
+
+### Write takt.yml
+
+`takt init` writes an empty one. This one has a job of each kind, and yours needs only those the project has:
+
+```yaml
+image: .devcontainer
+prepare: npm ci
+
+exclude:
+  - config/prod.json
+
+local:                           # stays in the session
+  - npm run test src/**
+  - npm test src/**
+
+jobs:
+  unit:
+    run: npm test
+    move: [npm test, npm run test, npx vitest run]
+  e2e:
+    run: npm run test:e2e
+    runs-on: browser
+    timeout: 45m
+    artifacts: test-results/
+    move: npm run test:e2e
+  train:
+    run: python3 train.py --epochs 1
+    runs-on: cuda
+    gpu-mem: 8G
+    data: data/images
+    artifacts: out/
+    move: python3 train.py --epochs 1
+```
+
+| Key | Write |
+| :--- | :--- |
+| `run` | The command as in CI. It runs in `takt.yml`'s folder. |
+| `runs-on` | What it needs (`browser`, `cuda`, `amd64`, `windows`), never a machine. `takt capabilities` lists what your fleet has. |
+| `timeout` | One hour if you leave it out. The first build of the image counts, so be generous. |
+| `mem`, `cores` | Nothing at first. Takt learns them from the job's runs. |
+| `gpu-mem` | What the job needs on the card, for every GPU job. |
+| `artifacts` | Every file somebody looks at afterwards: reports, screenshots, models. The rest is gone with the job. They come back into your checkout, so put their folders in `.gitignore`: otherwise they are committed, and travel with the next job. |
+| `data` | A folder git ignores that this job reads, such as a training set. It isn't in the checkout otherwise. It has to be in `.gitignore`, and is read-only in containers. A big one can go ahead with `takt data push train`. See [Data folders](/takt-yml/#data-folders). |
+| `move` | The commands people and agents type for this job, each written out. |
+
+All keys are in [`takt.yml`](/takt-yml/).
+
+### Move typed commands into jobs
+
+The hook knows test runners and builds by name (`npm test`, `pytest`, `cargo build`). It never reads a script, so `npm run test:e2e`, `make test` and `bash ci.sh` run here unless they are under [`move`](/takt-yml/#a-command-that-has-a-job). List every spelling that `AGENTS.md`, the README and the package scripts use. `local` keeps the light ones here, and wins. On one line only the first heavy command is moved, so `npm test && npm run test:e2e` belongs on two.
+
+If `takt hook check` says Claude Code has the hooks, they are there for all your projects, and this step is done. Otherwise give this project the hook, in `.claude/settings.json`. Add it to the file if there is one:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "command -v takt >/dev/null 2>&1 || exit 0; exec takt hook pre-tool"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+It does nothing on a computer without Takt, and it counts at once for sessions already open in this folder. `git check-ignore .claude/settings.json` prints nothing when git takes the file. This hook is Claude Code's. Other agents go by `AGENTS.md`, or by the hooks `takt skill install` gives [Codex and Hermes](/agents/#set-up). An agent that may not write to `.claude/` shows the person this content instead of looking for a way around it.
+
+A [Git hook](/hook/#git-hooks) that runs the suite on each commit isn't moved: it needs `takt run` in its own line.
+
+### Tell the agents
+
+```sh
+takt init --agents
+```
+
+It adds a pointer to Takt's skill and a section between two `takt:` marks in `AGENTS.md`. Below the marks, where the next `takt init` leaves it alone, add the jobs:
+
+```md
+Where `takt` is installed, the full suites run on another machine: `takt run unit`,
+`takt run e2e`, `takt run train`. They take uncommitted changes along and bring
+`test-results/` and `out/` back. Lint and single test files run here.
+Wait for a job with `takt wait <id>`, and never start it twice.
+```
+
+Claude Code reads `CLAUDE.md`. If the project has one, it needs a line `@AGENTS.md`.
+
+### Rehearse without a machine
+
+Ask the hook what it would do. This runs nothing, and works before this computer has joined a fleet:
+
+```sh
+ask() {
+  out=$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"%s","tool_input":{"command":"%s"}}' "$PWD" "$1" |
+    TAKT_STATE_DIR=/nonexistent takt hook pre-tool)
+  case "$out" in
+    '') echo "$1: stays here" ;;
+    *'"deny"'*) echo "$1: refused" ;;
+    *) printf '%s: ' "$1"; printf '%s\n' "$out" | sed -e 's/.*u00262; //' -e 's/"}.*//' -e 's/\\"/"/g' ;;
+  esac
+}
+ask "npm run lint"
+ask "npm run test:e2e"
+ask "npm run test:e2e -- login.spec.js"
+```
+
+```text
+npm run lint: stays here
+npm run test:e2e: takt run --from-hook command e2e
+npm run test:e2e -- login.spec.js: refused
+```
+
+Go through all commands from [the first step](#find-the-heavy-commands). Then run `takt doctor` in the project: it names a `move` it can't use, an unknown key, a missing image, and what `exclude` keeps here. Its section "This project" has to be free of problems.
+
+With a clone of Takt's source and Go, `script/simfleet up` in that clone starts a [simulated fleet](https://github.com/crmne/takt/blob/main/CONTRIBUTING.md) on this computer. From the project, `/path/to/takt/script/simfleet takt laptop run -- git ls-files` then shows the files that arrive on the other machine. Its jobs run on your own computer without the image, so this proves neither the image nor a GPU, nor anything about Windows.
+
+### Run each job once
+
+Now with a real machine, and in this order:
+
+```sh
+takt status                    # a machine is ready, or asleep
+takt run -- true               # builds the image, once per change
+takt run -- git ls-files       # no file that should have stayed here
+takt run unit
+takt run e2e
+```
+
+Then:
+
+- Compare the number of tests with the last CI run. Fewer means that something was skipped.
+- Look for the artifacts in your checkout.
+- Run one job a second time: the image and the packages are cached now, and Takt knows its size.
+- In an agent session in this folder, type a light and a heavy command, such as `npm run lint` and `npm test`. The first runs here. The second says `takt: ran this as Takt job <id>`.
+- Commit the four things and `.gitignore`.
+
+An agent whose shell gives up on a command after some minutes starts a long job with `takt run --detach unit`. That prints the job's ID at once, and `takt wait <id>`, as a background command, brings the result and the artifacts.
+
+| It says or does | Do |
+| :--- | :--- |
+| `no Linux MXC sandbox advertised` | Takt found no image. Look at `image` and `.devcontainer/`. |
+| `must stay on this machine by exclude`, or `this branch's takt.yml has no exclude` | Another branch or worktree has a list, or an entry, that this one lacks. [Bring it here](/takt-yml/#other-branches). |
+| A program isn't found | It belongs in the image. |
+| A package or module isn't found | It belongs in `prepare`. A folder git ignores, such as `node_modules` or a virtual environment, is never sent: a path into one works only once `prepare` has made it. |
+| A test looks for `origin/main`, a tag or an older commit | With `exclude` there is no history. Pass the value with `--env`. |
+| The job waits | `takt status` says for what. |
+| It passes here and fails there | Read `takt logs <id>`. Often it is a file git ignores, a time zone, or a service that only runs here. |
+| A command ran here though it has a job | It was typed in another way: add that to `move`. Or in another folder than `takt.yml`'s, or behind another heavy command on the same line. |
+
+### Take it back
+
+| To | Do |
+| :--- | :--- |
+| Keep one command here | Put it under `local` |
+| Stop moving commands | Take the hook out of `.claude/settings.json`. Jobs still run by name. |
+| Leave Takt altogether | Revert the commit, but keep `exclude` until [no branch needs it](/takt-yml/#other-branches). The project's own commands were never changed. |
+| Give up a job that waits or runs | `takt cancel <id>` |
+| Remove a file that was sent by mistake | Replace the credential first, then [remove the copies](/secrets/#files-you-already-sent) |
 
 Next: [Use Takt with agents](/agents/).

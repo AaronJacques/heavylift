@@ -199,7 +199,7 @@ The skill tells agents what to send to Takt. The hooks make sure, even when an a
 
 ## Projects need an image
 
-A project's jobs run on any machine only when it has an image: a `.devcontainer/` or a `Dockerfile`. Without one, portable jobs need a Linux worker with MXC. Your agent adds one when it needs it. See [Project images]({{ '/images/' | relative_url }}).
+A project's jobs run on any machine only when it has an image: a `.devcontainer/` or a `Dockerfile`. Without one, portable jobs need a Linux worker with MXC. Your agent adds one when it needs it. See [Project images]({{ '/images/' | relative_url }}). To set a project up completely, with its jobs, its secrets kept back and its typed commands moved, give your agent [Connect a project]({{ '/first-job/#connect-a-project' | relative_url }}).
 
 ## What an agent gets
 
