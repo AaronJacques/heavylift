@@ -5,8 +5,10 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -282,5 +284,86 @@ func TestProcfsProcs(t *testing.T) {
 	// On Linux it says what ps does.
 	if self, ok := procfsProcs("/proc")[os.Getpid()]; ok && self.ppid != os.Getppid() {
 		t.Errorf("%+v", self)
+	}
+}
+
+// Stopping an attempt takes its own sidecars, not those of the attempt whose
+// number begins with the same digits, nor of a job whose name does.
+func TestStopTakesOnlyItsOwnSidecars(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("D", dir)
+	t.Setenv("HOME", dir)
+	bin := filepath.Join(dir, "docker")
+	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+case "$*" in
+"compose ls -a -q") printf '%s\n' takt-j-1-r1 takt-j-1-r10 takt-j-1-r2 takt-j-1-r1-x-r1 takt-j-10-r1 other-j-1-r1 ;;
+compose*down*) echo "$3" >> "$D/downed" ;;
+esac
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	if dockerBin() != "docker" && dockerBin() != bin {
+		t.Skipf("docker here is %s", dockerBin())
+	}
+	for attempt, want := range map[int]string{
+		1:  "takt-j-1-r1\n",
+		10: "takt-j-1-r10\n",
+		-1: "takt-j-1-r1\ntakt-j-1-r10\ntakt-j-1-r2\n",
+	} {
+		_ = os.Remove(filepath.Join(dir, "downed"))
+		StopContainers("J-1", attempt)
+		if got := readString(filepath.Join(dir, "downed")); got != want {
+			t.Errorf("attempt %d ended %q, want %q", attempt, got, want)
+		}
+	}
+}
+
+// The host can go, and with it whoever reads what the takt in the VM writes.
+// A stop then still ends that job in order: its checkout there goes.
+func TestAStoppedVMJobTidiesUpWithNobodyReading(t *testing.T) {
+	const self = "^TestAStoppedVMJobTidiesUpWithNobodyReading$"
+	if os.Getenv("TAKT_TEST_VM_JOB") != "" { // the takt in the VM
+		runInContainerFn = func(ctx context.Context, _ ExecRequest, repoRoot string, out io.Writer) ExecResult {
+			at := filepath.Join(os.Getenv("D"), "checkout")
+			_ = os.WriteFile(at+".new", []byte(repoRoot), 0o600)
+			_ = os.Rename(at+".new", at)
+			<-ctx.Done()
+			fmt.Fprintln(out, "takt: stopping")
+			return ExecResult{ExitCode: 1}
+		}
+		os.Exit(runVMContainer())
+	}
+	mirror, dir := vmMirror(t), t.TempDir()
+	payload, _ := json.Marshal(vmJobRequest{Mirror: mirror, Request: ExecRequest{JobID: "j-pipe", RepoID: "r-pipe", SnapshotRef: "refs/takt/snap-1", Container: &model.Container{}}})
+	cmd := exec.Command(os.Args[0], "-test.run="+self)
+	cmd.Env = append(os.Environ(), "TAKT_TEST_VM_JOB=1", "TAKT_HERE_SHELL_HELPER=1", "D="+dir)
+	cmd.Stdin = strings.NewReader(string(payload))
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout, cmd.Stderr = write, write
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = write.Close()
+	var checkout string
+	for end := time.Now().Add(30 * time.Second); checkout == ""; time.Sleep(10 * time.Millisecond) {
+		if checkout = readString(filepath.Join(dir, "checkout")); checkout == "" && time.Now().After(end) {
+			_ = cmd.Process.Kill()
+			t.Fatal("the job never began")
+		}
+	}
+	if !fileExists(checkout) {
+		t.Fatalf("no checkout at %s: this shows nothing", checkout)
+	}
+	_ = read.Close()
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("it ended with %v", err)
+	}
+	if fileExists(checkout) {
+		t.Error("its checkout is still there")
 	}
 }

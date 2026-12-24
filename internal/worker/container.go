@@ -1421,10 +1421,8 @@ func StopContainers(jobID string, attempt int) {
 	defer cancel()
 	clean := sanitizeUnit(jobID)
 	filter := []string{"ps", "-aq", "--filter", "label=takt.job=" + clean}
-	prefix := lowerName("takt-" + clean + "-r")
 	if attempt >= 0 {
 		filter = append(filter, "--filter", fmt.Sprintf("label=takt.attempt=%d", attempt))
-		prefix = containerName(jobID, attempt)
 	}
 	if ids, err := docker(ctx, filter...); err == nil && ids != "" {
 		// TERM first, so the job's traps and cleanup run; KILL for what is
@@ -1436,7 +1434,9 @@ func StopContainers(jobID string, attempt int) {
 	_, _ = docker(ctx, append([]string{"network", "prune", "-f"}, filter[2:]...)...)
 	if out, err := docker(ctx, "compose", "ls", "-a", "-q"); err == nil {
 		for _, p := range strings.Fields(out) {
-			if strings.HasPrefix(p, prefix) {
+			// The whole name: attempt 1 is no part of attempt 10.
+			job, n, ok := splitAttemptKey(strings.TrimPrefix(p, "takt-"))
+			if ok && p == containerName(job, n) && job == lowerName(clean) && (attempt < 0 || n == attempt) {
 				_, _ = docker(ctx, "compose", "-p", p, "down", "-v", "--remove-orphans", "--timeout", "5")
 			}
 		}

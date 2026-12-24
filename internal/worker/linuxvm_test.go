@@ -16,12 +16,9 @@ import (
 	"takt.now/takt/internal/model"
 )
 
-// In a Windows machine's WSL distro the job is checked out on the
-// distro's disk from the Windows mirror (seen through /mnt/c), runs in its
-// subfolder, its artifacts go back to the Windows checkout folder, and the
-// distro keeps no checkout.
-func TestVMJobChecksOutFromTheHostsMirrorAndCopiesArtifactsBack(t *testing.T) {
-	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+// vmMirror is a bare repository with app/main.txt, "hi", as refs/takt/snap-1.
+func vmMirror(t *testing.T) string {
+	t.Helper()
 	src := t.TempDir()
 	git := func(dir string, args ...string) string {
 		t.Helper()
@@ -43,7 +40,16 @@ func TestVMJobChecksOutFromTheHostsMirrorAndCopiesArtifactsBack(t *testing.T) {
 	mirror := filepath.Join(t.TempDir(), "repo.git")
 	git(src, "init", "-q", "--bare", mirror)
 	git(src, "push", "-q", mirror, sha+":refs/takt/snap-1")
+	return mirror
+}
 
+// In a Windows machine's WSL distro the job is checked out on the
+// distro's disk from the Windows mirror (seen through /mnt/c), runs in its
+// subfolder, its artifacts go back to the Windows checkout folder, and the
+// distro keeps no checkout.
+func TestVMJobChecksOutFromTheHostsMirrorAndCopiesArtifactsBack(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	mirror := vmMirror(t)
 	artifacts := t.TempDir()
 	var ranIn, root string
 	old := runInContainerFn
