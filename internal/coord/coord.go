@@ -1786,7 +1786,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		c.requeue(j.ID, m, "the coordinator restarted before this job started on "+m.Name+"; back to the queue", RequeueStopWait)
 		return
 	}
-	if unseen && time.Since(attached) < RunnerLostWithin && res.InfraError == worker.RunnerGone && res.OOMKills == 0 && c.requeueRunnerLost(j, m) {
+	if unseen && time.Since(attached) < RunnerLostWithin && runVanished(res) && c.requeueRunnerLost(j, m) {
 		return
 	}
 	if c.endedWithItsMachine(ctx, j, m, res, logFile) {
@@ -1819,6 +1819,13 @@ func (c *Coordinator) requeueRunnerLost(j model.Job, m model.Machine) bool {
 	return ok && c.requeue(j.ID, m, m.Name+" restarted and lost this job's run; back to the queue", RequeueStopWait)
 }
 
+// runVanished says whether res is of a run that ended without a result of
+// its own, as when its machine goes down. Of a job in the machine's Linux VM
+// the VM may go first, and the runner then still says so.
+func runVanished(res worker.ExecResult) bool {
+	return (res.InfraError == worker.RunnerGone || res.VMGone) && res.OOMKills == 0
+}
+
 // ShutdownWait is how long a job whose run vanished waits to see whether its
 // machine is shutting down. A PC that restarts for an update ends the run
 // well before the worker and its link.
@@ -1831,7 +1838,7 @@ var ShutdownWait = 2 * time.Minute
 func (c *Coordinator) endedWithItsMachine(ctx context.Context, j model.Job, m model.Machine, res worker.ExecResult, logFile io.Writer) bool {
 	m = c.hostOf(m)
 	cur, _, _ := c.store.GetJob(j.ID)
-	if res.InfraError != worker.RunnerGone || res.OOMKills > 0 || cur.Here || cur.RunnerLost >= RunnerLostRequeues ||
+	if !runVanished(res) || cur.Here || cur.RunnerLost >= RunnerLostRequeues ||
 		cur.Attempt() != j.Attempt() || cur.State != model.StateRunning || c.retriesElsewhere(cur, m) {
 		return false
 	}

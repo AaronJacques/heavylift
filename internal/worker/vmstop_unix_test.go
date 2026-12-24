@@ -255,6 +255,24 @@ func TestAJobOutOfTimeEndsInTheLinuxVM(t *testing.T) {
 	}
 }
 
+// The VM can end under a job, as when its machine shuts down. The runner,
+// still there for a moment, says so. Of a job it stopped itself it doesn't.
+func TestAnEndedLinuxVMIsNoResultOfItsJob(t *testing.T) {
+	fakeLinuxVM(t, "kill -9 $PPID; exit 1") // the takt there
+	_, done := inFakeVM(t, context.Background(), "j-vmgone", 0)
+	if res := <-done; !res.VMGone || !strings.HasPrefix(res.InfraError, "Linux VM: ") {
+		t.Errorf("%+v", res)
+	}
+	dir := fakeLinuxVM(t, "daemon build.pid; sleep 60")
+	ctx, cancel := context.WithCancel(context.Background())
+	_, done = inFakeVM(t, ctx, "j-vmstop", 0)
+	jobPID(t, dir, "build.pid")
+	cancel()
+	if res := <-done; res.VMGone {
+		t.Errorf("stopped: %+v", res)
+	}
+}
+
 // A distro whose ps has no start times lists its processes from /proc.
 func TestProcfsProcs(t *testing.T) {
 	root := t.TempDir()

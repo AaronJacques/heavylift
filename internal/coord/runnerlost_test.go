@@ -90,6 +90,42 @@ func TestAJobSurvivesItsMachineShuttingDownSlowly(t *testing.T) {
 	}
 }
 
+// The same for a job in the PC's Linux VM, which may end before the runner:
+// that one then still says that the VM went, before the link does or after
+// the restart.
+func TestAJobSurvivesItsLinuxVMGoingFirst(t *testing.T) {
+	gone := worker.ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): exit status 1: ", VMGone: true}
+	for name, linkFirst := range map[string]bool{"before the link": false, "after the restart": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeWorker()
+			c, drop := fakeFleet(t, t.TempDir(), "win-pc", f)
+			j, err := c.Submit(shippedJob())
+			if err != nil {
+				t.Fatal(err)
+			}
+			startedTimes(t, f, 1)
+			if linkFirst {
+				drop()
+				waitFor(t, "the link to go", 20*time.Second, func() bool { return !c.hub.Connected("win-pc") })
+				f.end(j.ID+"#0", gone)
+			} else {
+				f.end(j.ID+"#0", gone)
+				waitFor(t, "the VM's end to be noticed", 20*time.Second, func() bool {
+					log, _ := os.ReadFile(j.LogPath)
+					return strings.Contains(string(log), "to see whether win-pc is shutting down")
+				})
+				drop()
+				jobIn(t, c, j.ID, model.StateQueued, 20*time.Second)
+			}
+			f.end(j.ID+"#1", worker.ExecResult{})
+			linkWorkerCalls(t, c, "win-pc", false, f.calls("win-pc"))
+			if done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second); done.RunnerLost != 1 || done.Retries != 0 {
+				t.Fatalf("got %+v", done)
+			}
+		})
+	}
+}
+
 // The same when the coordinator was away while the machine restarted.
 func TestAJobSurvivesItsMachineRestartingWithoutACoordinator(t *testing.T) {
 	stateDir := t.TempDir()
@@ -123,7 +159,8 @@ func TestARunnerLostOtherwiseIsNotRunAgain(t *testing.T) {
 		name    string
 		job     model.Job
 		restart bool
-	}{{"here", here, true}, {"still connected", shippedJob(), false}} {
+		vmGone  bool
+	}{{"here", here, true, false}, {"still connected", shippedJob(), false, false}, {"its VM alone", shippedJob(), false, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeWorker()
 			c, drop := fakeFleet(t, t.TempDir(), "win-pc", f)
@@ -134,6 +171,8 @@ func TestARunnerLostOtherwiseIsNotRunAgain(t *testing.T) {
 			startedTimes(t, f, 1)
 			if tc.restart {
 				restartMachine(t, c, "win-pc", f, drop)
+			} else if tc.vmGone {
+				f.end(j.ID+"#0", worker.ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): exit status 1: ", VMGone: true})
 			} else {
 				f.reboot()
 			}

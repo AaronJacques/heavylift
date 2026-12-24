@@ -57,6 +57,7 @@ func handToVM(req ExecRequest, bin string, run func() (ExecResult, bool)) ExecRe
 	}
 	res, answered := run()
 	if !answered {
+		res.VMGone = res.InfraError != TimedOut // else it was stopped
 		if err := stopInVM(bin, key); err != nil {
 			if !errors.Is(err, errVMNotRunning) {
 				res.InfraError += "; " + err.Error()
