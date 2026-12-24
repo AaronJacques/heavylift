@@ -143,6 +143,32 @@ func TestJobsOffEndsAHereJobForGood(t *testing.T) {
 	}
 }
 
+// With the laptop's link dead, which Takt doesn't know yet, the job is over
+// for Takt at once all the same. What runs of it on the laptop is stopped
+// once that is back.
+func TestJobsOffEndsAHereJobWhoseLinkIsDead(t *testing.T) {
+	c, laptop, drop, j := hereFleet(t, t.TempDir(), 0)
+	laptop.setSilent(true)
+	if res, err := c.StopUsing("laptop", true); err != nil || !slices.Equal(res.Ended, []string{j.ID}) || len(res.Held) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateCancelled || !strings.HasPrefix(got.Reason, "Run jobs here was turned off on laptop") {
+		t.Fatalf("right after: %s, %q", got.State, got.Reason)
+	}
+	drop()
+	waitFor(t, "the link to go", 20*time.Second, func() bool { return !c.hub.Connected("laptop") })
+	if s := laptop.stops(); len(s) != 0 {
+		t.Fatalf("stopped %v over a dead link: this shows nothing", s)
+	}
+	laptop.setSilent(false)
+	linkWorkerCalls(t, c, "laptop", false, laptop.calls("laptop"))
+	waitFor(t, "the laptop to be told to stop it", 20*time.Second, func() bool { return slices.Contains(laptop.stops(), j.ID) })
+	time.Sleep(3 * LinkReattachWait)
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateCancelled || len(laptop.starts()) != 1 {
+		t.Fatalf("%s, started %v", got.State, laptop.starts())
+	}
+}
+
 // Nor does it run again with more memory once it was stopped at its cap.
 func TestAHereJobStoppedAtItsMemoryCapDoesntRunAgain(t *testing.T) {
 	c, laptop, _, j := hereFleet(t, t.TempDir(), 0)
