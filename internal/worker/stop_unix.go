@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -44,7 +45,10 @@ func StopAttempt(jobID string, attempt int) error {
 
 // leftovers are what a stop couldn't end: processes of the job, and some
 // that may be the job's or someone else's, which it left alone.
-type leftovers struct{ running, unsure []string }
+type leftovers struct {
+	running, unsure []string
+	vm              []string // what the Linux VM says of it (vmstop.go)
+}
 
 func (l leftovers) err() error {
 	var parts []string
@@ -54,6 +58,7 @@ func (l leftovers) err() error {
 	if len(l.unsure) > 0 {
 		parts = append(parts, "left alone, as Takt can't tell whether this job started it: "+strings.Join(l.unsure, ", "))
 	}
+	parts = append(parts, l.vm...)
 	if len(parts) == 0 {
 		return nil
 	}
@@ -80,6 +85,9 @@ func stopProcesses(clean string, attempt int) (left leftovers) {
 		l := stopRuntimeDirProcesses(dir)
 		left.running = append(left.running, l.running...)
 		left.unsure = append(left.unsure, l.unsure...)
+		if err := stopMarked(dir); err != nil {
+			left.vm = append(left.vm, err.Error())
+		}
 	}
 	return left
 }
@@ -330,13 +338,40 @@ type procInfo struct {
 	start           string
 }
 
-// listProcs reads every process's ids, RSS, CPU, and start time from one ps call.
+// listProcs reads every process's ids, RSS, CPU, and start time from one ps
+// call, or from /proc where ps can't tell: that of the Alpine distro a
+// Windows machine's containers run in has no start times.
 func listProcs() map[int]procInfo {
 	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,pgid=,rss=,%cpu=,lstart=").Output()
 	if err != nil {
-		return nil
+		return procfsProcs("/proc")
 	}
 	return parseProcList(string(out))
+}
+
+// procfsProcs is listProcs from the /proc at root, without the CPU. A start
+// is in ticks since the machine started, which no clock change moves.
+func procfsProcs(root string) map[int]procInfo {
+	var procs map[int]procInfo
+	stats, _ := filepath.Glob(filepath.Join(root, "[0-9]*", "stat"))
+	for _, name := range stats {
+		raw, _ := os.ReadFile(name)
+		pid, err := strconv.Atoi(filepath.Base(filepath.Dir(name)))
+		// Its name, in parentheses, can hold anything, so count from its end:
+		// state, ppid, pgrp, ... the 20th is the start, the 22nd the pages.
+		f := strings.Fields(string(raw[bytes.LastIndexByte(raw, ')')+1:]))
+		if err != nil || len(f) < 22 {
+			continue
+		}
+		ppid, _ := strconv.Atoi(f[1])
+		pgid, _ := strconv.Atoi(f[2])
+		pages, _ := strconv.ParseInt(f[21], 10, 64)
+		if procs == nil {
+			procs = map[int]procInfo{}
+		}
+		procs[pid] = procInfo{pid: pid, ppid: ppid, pgid: pgid, rssKB: pages * int64(os.Getpagesize()) / 1024, start: "tick " + f[19]}
+	}
+	return procs
 }
 
 func parseProcList(out string) map[int]procInfo {
@@ -425,6 +460,7 @@ func Reap(keep map[string]bool, grace time.Duration, owner string) ReapResult {
 		_ = StopAttempt(job, attempt)
 		res.Reaped = append(res.Reaped, key)
 	}
+	res.Reaped = append(res.Reaped, reapInVM(keep, grace, owner)...)
 	if ReapContainers != nil {
 		ReapContainers(reapable)
 	}

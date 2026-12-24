@@ -17,6 +17,10 @@ import (
 // worker finds, owns and reaps its attempts; stopping them is the OS's own
 // (stop_unix.go, winjobs_windows.go).
 
+// runMarkEnv names the job attempt (AttemptKey) in the environment of what
+// a job runs outside a container (kin.go).
+const runMarkEnv = "TAKT_RUN"
+
 func jobRuntimeDirs(clean string, attempt int) []string {
 	base := filepath.Dir(JobRuntimeDir(clean, 0))
 	if attempt >= 0 {

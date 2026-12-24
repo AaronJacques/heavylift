@@ -36,10 +36,6 @@ import (
 //
 // A process that neither tells apart is never stopped: the stop names it.
 
-// runMarkEnv names the job attempt (AttemptKey) in the environment of what
-// a job runs outside a container or VM.
-const runMarkEnv = "TAKT_RUN"
-
 // births lists this machine's processes with who started them, where the
 // kernel says so; tests replace it.
 var births = systemBirths

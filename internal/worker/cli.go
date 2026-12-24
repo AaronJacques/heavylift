@@ -41,6 +41,8 @@ func RunCLI(args []string) int {
 		return runPushImage(args[1])
 	case "vm-container": // inside a Mac's Linux VM
 		return runVMContainer()
+	case "vm-stop": // there too: end such a job
+		return runVMStop(args[1:])
 	case "vm-gpu": // inside a Windows machine's WSL distro
 		return runVMGPU()
 	case "data": // inside a Windows machine's WSL distro (vmdata.go)

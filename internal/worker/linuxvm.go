@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -116,9 +117,27 @@ func runContainerInLinuxVM(ctx context.Context, req ExecRequest, repoRoot string
 	// Mac's, which travels on stdin only like the secrets.
 	req.Registry = registryFor(req)
 	payload, _ := json.Marshal(vmJobRequest{Request: req, RepoRoot: repoRoot, ObjectsDir: req.objectsDir, WithObjects: req.withObjects, DataTrees: req.dataTrees})
+	return handToVM(req, vmBin, func() (ExecResult, bool) { return runTartJob(ctx, req, vmBin, payload, out) })
+}
+
+func init() {
+	vmRun = func(ctx context.Context, argv ...string) ([]byte, error) {
+		if !linuxVMUp() {
+			return nil, errVMNotRunning
+		}
+		return exec.CommandContext(ctx, tartBin(), append([]string{"exec", LinuxVMName}, argv...)...).Output()
+	}
+}
+
+// linuxVMUp is linuxVMProcessUp; tests replace it.
+var linuxVMUp = linuxVMProcessUp
+
+// runTartJob hands payload to the takt at vmBin in the VM, which runs req's
+// job, and says whether that answered with its result.
+func runTartJob(ctx context.Context, req ExecRequest, vmBin string, payload []byte, out io.Writer) (ExecResult, bool) {
 	// The job's log comes back on stderr, its result alone on stdout.
-	cmd := exec.CommandContext(ctx, tartBin(), "exec", "-i", LinuxVMName, vmBin, "worker", "vm-container")
-	cmd.Stdin = strings.NewReader(string(payload))
+	cmd := exec.CommandContext(ctx, tartBin(), append([]string{"exec", "-i", LinuxVMName}, vmJobArgs(vmBin, AttemptKey(req.JobID, req.Attempt))...)...)
+	cmd.Stdin = bytes.NewReader(payload)
 	var result bytes.Buffer
 	tail := &tailBuffer{max: 4096}
 	cmd.Stdout = &result
@@ -126,16 +145,16 @@ func runContainerInLinuxVM(ctx context.Context, req ExecRequest, repoRoot string
 	err := cmd.Run()
 	var res ExecResult
 	if json.Unmarshal(result.Bytes(), &res) == nil {
-		return res
+		return res, true
 	}
 	if ctx.Err() != nil {
-		return ExecResult{ExitCode: 124, InfraError: "timeout"}
+		return ExecResult{ExitCode: 124, InfraError: "timeout"}, false
 	}
 	msg := "no result from the VM"
 	if err != nil {
 		msg = err.Error()
 	}
-	return ExecResult{ExitCode: 1, InfraError: "Linux VM: " + msg + ": " + strings.TrimSpace(lastLines(tail.String(), 3))}
+	return ExecResult{ExitCode: 1, InfraError: "Linux VM: " + msg + ": " + strings.TrimSpace(lastLines(tail.String(), 3))}, false
 }
 
 // ensureLinuxVMRunning creates the VM once, boots it if it's down, and makes
@@ -653,7 +672,16 @@ func runVMContainer() int {
 		fmt.Fprintln(os.Stderr, "worker vm-container: invalid request on stdin")
 		return 2
 	}
-	ctx := context.Background()
+	if fileExists(vmStoppedFile(AttemptKey(vr.Request.JobID, vr.Request.Attempt))) {
+		_ = json.NewEncoder(os.Stdout).Encode(ExecResult{ExitCode: 1, InfraError: "stopped before it began in the Linux VM"})
+		return 0
+	}
+	// A stop's TERM ends the job in order, its checkout here removed too.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
+	// The host may have gone, and with it whoever reads what this writes.
+	// That must not end this before it has cleaned up.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	if t := vr.Request.TimeoutSec; t > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(t)*time.Second)
