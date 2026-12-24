@@ -42,7 +42,8 @@ type sleepCall struct {
 // here off, which sends them back to the queue, and waits for the machine to
 // say that they ended. Jobs stay off, or the queue would wake it at once. A
 // machine that can't sleep keeps its jobs; one whose jobs didn't end stays
-// awake, and the error names them. Asked for twice at once, as by two panels,
+// awake, and the error names them. A drain goes on, and one that ends in the
+// machine's removal (drain --remove) is refused. Asked for twice at once, as by two panels,
 // it is done once, and both hear how it went.
 func (c *Coordinator) SleepRequeue(name string) (SleepResult, error) {
 	call := &sleepCall{over: make(chan struct{})}
@@ -65,7 +66,7 @@ func (c *Coordinator) sleepRequeue(name string) (SleepResult, error) {
 	if why := c.data.keepsAwake(name, time.Now()); why != "" {
 		return SleepResult{}, fmt.Errorf("%s %s", name, why)
 	}
-	res, err := c.StopUsing(name, true)
+	res, err := c.stopUsing(name, true, true)
 	if err != nil {
 		return SleepResult{}, err
 	}

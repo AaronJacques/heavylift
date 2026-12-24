@@ -217,6 +217,42 @@ func TestSleepRequeueSaysHowTheMachineIsThen(t *testing.T) {
 	}
 }
 
+// A machine that leaves the fleet once its jobs finish keeps them: asleep, it
+// would stay in the fleet, credentials and all. A drain without that goes on.
+func TestSleepRequeueKeepsADrain(t *testing.T) {
+	p := newSleepyPC(t, nil)
+	drain := func(on, remove bool) {
+		t.Helper()
+		if _, err := p.c.DrainMachine("win-pc", on, remove); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drain(true, true)
+	want := "win-pc is draining and leaves the fleet once its jobs finish, so Takt doesn't stop them: takt machine drain win-pc --cancel ends that, and then it can sleep"
+	if _, err := p.c.SleepRequeue("win-pc"); err == nil || err.Error() != want {
+		t.Fatalf("draining to leave: %v", err)
+	}
+	if m, j := p.machine(), p.job(); !m.RemoveWhenDrained || !m.Draining() || m.Paused() || m.Asleep() || j.State != model.StateRunning || len(p.f.stops()) != 0 {
+		t.Fatalf("%+v\n%+v", m, j)
+	}
+	drain(false, false)
+	drain(true, false)
+	since := p.machine().DrainingSince
+	if res, err := p.c.SleepRequeue("win-pc"); err != nil || res.Requeued != 1 {
+		t.Fatalf("draining: %+v %v", res, err)
+	}
+	if m := p.machine(); !m.DrainingSince.Equal(since) || !m.Paused() || !m.Asleep() {
+		t.Fatalf("it lost its drain: %+v", m)
+	}
+	// Turning its jobs off or on ends a drain, as before.
+	for _, on := range []bool{false, true} {
+		if _, err := p.c.StopUsing("win-pc", on); err != nil || p.machine().Draining() {
+			t.Fatalf("jobs off %v: %v, draining %v", on, err, p.machine().Draining())
+		}
+		drain(true, false)
+	}
+}
+
 // Two panels, or two clicks, put a machine to sleep once, and hear the same.
 func TestSleepRequeueAskedTwice(t *testing.T) {
 	p := newSleepyPC(t, nil)

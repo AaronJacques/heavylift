@@ -53,10 +53,20 @@ func (c *Coordinator) selfName() string {
 // it is out of reach; stopping a stopped machine keeps the time it was first
 // stopped, and stops what stayed there since. Either ends a drain.
 func (c *Coordinator) StopUsing(name string, on bool) (PauseResult, error) {
+	return c.stopUsing(name, on, false)
+}
+
+// stopUsing is StopUsing. toSleep stops the jobs for a sleep someone asked
+// for, who may know nothing of a drain: it goes on, and a machine that is to
+// leave the fleet once its jobs finished keeps them.
+func (c *Coordinator) stopUsing(name string, on, toSleep bool) (PauseResult, error) {
 	// Under c.mu, as DrainMachine: a drained machine the tick removes
 	// meanwhile stays removed.
 	c.mu.Lock()
 	m, err := c.resolveMachine(name)
+	if err == nil && toSleep && m.RemoveWhenDrained {
+		err = fmt.Errorf("%s is draining and leaves the fleet once its jobs finish, so Takt doesn't stop them: takt machine drain %s --cancel ends that, and then it can sleep", name, name)
+	}
 	if err != nil {
 		c.mu.Unlock()
 		return PauseResult{}, err
@@ -75,7 +85,9 @@ func (c *Coordinator) StopUsing(name string, on bool) (PauseResult, error) {
 		return PauseResult{Machine: m}, nil // it runs jobs already
 	}
 	if !again {
-		m.DrainingSince, m.RemoveWhenDrained = time.Time{}, false
+		if !toSleep {
+			m.DrainingSince, m.RemoveWhenDrained = time.Time{}, false
+		}
 		err = c.store.SetAdmission(m)
 	}
 	c.mu.Unlock()
