@@ -44,11 +44,46 @@ func TestLearnAddresses(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got.URLs, want) || got.URL != inUse || got.Token != "secret" || got.Pin != "sha256//x" || got.Name != "laptop" || got.Coordinator != "coordinator" {
+	if !slices.Equal(got.Addresses(), want) || !slices.Equal(got.URLs, started.URLs) || got.URL != inUse || got.Token != "secret" || got.Pin != "sha256//x" || got.Name != "laptop" || got.Coordinator != "coordinator" {
 		t.Errorf("its config is %s", raw)
 	}
 	// What the worker posts goes there too, with the config it started with.
 	if now := addressesNow(started); !slices.Equal(now, want) {
 		t.Errorf("it posts to %v", now)
+	}
+}
+
+// The addresses of the join stay for good, behind those learned since, which
+// replace each other: the way back from outside may be a VPN's gateway or a
+// tunnel, which the coordinator doesn't know of. A config from before says
+// nothing of learned addresses, and the oldest list only one.
+func TestTheAddressesOfTheJoinStay(t *testing.T) {
+	const vpn, tunnel = "https://10.8.0.1:7743", "https://127.0.0.1:17743"
+	const lan, newLAN, ts = "https://192.168.1.10:7743", "https://192.168.1.77:7743", "https://100.101.102.103:7743"
+	t.Cleanup(func() { learned.Store(nil) })
+	for _, c := range []struct{ what, config, firstAt string }{
+		{"with a list", `{"url":"` + vpn + `","urls":["` + vpn + `","` + tunnel + `","` + lan + `"],"token":"t","pin":"p","name":"laptop"}`, lan},
+		{"with one address", `{"url":"` + vpn + `","token":"t","pin":"p","name":"laptop"}`, vpn},
+	} {
+		var saved link.WorkerConfig
+		if err := json.Unmarshal([]byte(c.config), &saved); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "worker.json")
+		joined := saved.Addresses()
+		learnAddresses(path, &saved, c.firstAt, []string{lan, ts}, t.Logf)
+		learnAddresses(path, &saved, newLAN, []string{newLAN}, t.Logf)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got link.WorkerConfig
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{newLAN, ts}
+		if now := got.Addresses(); !slices.Equal(now, append(want, joined...)) {
+			t.Errorf("%s: it dials %v, want %v and then %v", c.what, now, want, joined)
+		}
 	}
 }

@@ -25,8 +25,13 @@ type WorkerConfig struct {
 	// URLs are every address the coordinator can be reached at (its .local
 	// name, its Tailscale name and address): a worker off the LAN still
 	// finds it. Configs from before list only URL.
-	URLs  []string `json:"urls,omitempty"`
-	Token string   `json:"token"` // minted by takt join-command
+	URLs []string `json:"urls,omitempty"`
+	// Learned are the addresses the coordinator said since that it is
+	// reached at (FreshAddresses). They come first and replace each other.
+	// URLs, from the join, stay: one of them may be a way the coordinator
+	// doesn't know of, as a VPN's gateway or a tunnel.
+	Learned []string `json:"learned,omitempty"`
+	Token   string   `json:"token"` // minted by takt join-command
 	// Previous is the credential the machine held when it joined again
 	// with a new join line (Hello.Previous), until a link comes up. When
 	// the coordinator refuses the new token (a join line used before), the
@@ -71,14 +76,11 @@ var errRefused = errors.New("")
 
 // Addresses lists where to reach the coordinator, best first.
 func (c WorkerConfig) Addresses() []string {
-	if len(c.URLs) == 0 {
-		return []string{c.URL}
-	}
 	// Each once: a join by approval listed the address it asked at, then
 	// the coordinator's own list, which has it again, and the worker
 	// logged and dialed the same address twice.
-	out := make([]string, 0, len(c.URLs))
-	for _, u := range c.URLs {
+	out := make([]string, 0, len(c.Learned)+len(c.URLs))
+	for _, u := range slices.Concat(c.Learned, c.URLs) {
 		if u != "" && !slices.Contains(out, u) {
 			out = append(out, u)
 		}

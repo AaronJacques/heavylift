@@ -671,20 +671,23 @@ func addressesNow(cfg link.WorkerConfig) []string {
 }
 
 // learnAddresses keeps in saved, and in the config at path, where the
-// coordinator says it is reached now, and returns the addresses to dial. A
+// coordinator says it is reached now, beside the addresses of the join, and
+// returns the addresses to dial. A
 // worker linked over loopback keeps what it has: it is the coordinator's
 // own, or comes through a tunnel, and no address of another kind is its.
 func learnAddresses(path string, saved *link.WorkerConfig, inUse string, told []string, logf func(string, ...any)) []string {
 	if u, err := url.Parse(inUse); err != nil || u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback() {
 		return nil
 	}
-	known := saved.Addresses()
-	now := link.FreshAddresses(inUse, known, told)
-	if slices.Equal(now, known) {
+	next := *saved
+	if len(next.URLs) == 0 {
+		next.URLs = []string{next.URL} // a config from before lists the one it joined at here only
+	}
+	next.URL, next.Learned = inUse, link.FreshAddresses(inUse, saved.Learned, told)
+	now := next.Addresses()
+	if slices.Equal(now, saved.Addresses()) {
 		return nil
 	}
-	next := *saved
-	next.URL, next.URLs = inUse, now
 	if err := storeLinkConfig(path, next); err != nil {
 		logf("takt worker: couldn't store the coordinator's new addresses: %v", err)
 	} else {

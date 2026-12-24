@@ -16,11 +16,12 @@ import (
 // Coordinators from before it send none, and workers from before ignore it.
 const AddressesHeader = "X-Takt-Addresses"
 
-// maxAddresses is how many a worker keeps: it dials them one by one.
+// maxAddresses is how many a worker learns: it dials them one by one.
 const maxAddresses = 16
 
-// FreshAddresses are the addresses a worker keeps of those it knew and was
-// told, linked at inUse. What it was told replaces what it knew, by kind: a
+// FreshAddresses are the addresses a worker keeps of those it was told before
+// (known) and now, linked at inUse; those it joined with stay beside them
+// (WorkerConfig.Learned). What it is told replaces what it knew, by kind: a
 // coordinator whose Tailscale isn't up yet names no tailnet address, and the
 // one known from before is the only way back from elsewhere. inUse stays.
 func FreshAddresses(inUse string, known, told []string) []string {

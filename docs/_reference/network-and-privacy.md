@@ -29,7 +29,7 @@ Everything else it sends goes between your own machines, or fetches something a 
 
 With `--link-peers local`, the coordinator closes a connection from any other address before TLS starts. Local means this machine, private and link-local addresses, Tailscale's (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`), and public IPv6 addresses in the coordinator's own /64. It comes on top of the token and the pinned key, which every worker needs either way. A [coordinator-only Mac](/add-machines/#a-mac-that-only-coordinates) runs so. The default is `any`, for machines that dial in over a public address.
 
-Each time a worker connects, the coordinator tells it the addresses it has now, on the LAN and on the tailnet, and the worker remembers them. So a coordinator whose address changes, or that gets Tailscale later, is found again without a new join. A worker keeps the address it is connected at, the ones of a kind the coordinator names none of (its tailnet addresses, while Tailscale is still starting), and always the key it pinned when it joined.
+Each time a worker connects, the coordinator tells it the addresses it has, on the LAN and on the tailnet, and the worker remembers them. The coordinator looks them up once a minute. So a coordinator whose address changes, or that gets Tailscale later, is found again without a new join. New addresses replace the ones a worker was told before, except those of a kind the coordinator names none of (its tailnet addresses, while Tailscale is still starting). The addresses from the join always stay, tried last, and so does the key the worker pinned then.
 
 Workers open no ports. A worker's only listeners are local to its own machine.
 
