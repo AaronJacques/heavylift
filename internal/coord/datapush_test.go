@@ -620,13 +620,15 @@ func TestDataWaitsForAMachine(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	// It comes back while a submit waits.
-	go func() {
+	var back sync.WaitGroup
+	back.Go(func() {
 		time.Sleep(200 * time.Millisecond)
 		f.join(t)
-	}()
+	})
 	if j, _, err := f.ship(t, dir, nil); err != nil || j.Data[0].SentFiles != 2 {
 		t.Fatalf("%+v %v", j.Data, err)
 	}
+	back.Wait()
 	f.link()
 	waitFor(t, "win-pc to be away again", 30*time.Second, func() bool {
 		m, _, _ := f.c.store.GetMachine("win-pc")
