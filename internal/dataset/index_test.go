@@ -3,6 +3,7 @@ package dataset
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -156,6 +157,56 @@ func TestFileChangingWhileHashedIsReadAgain(t *testing.T) {
 		}
 	}})
 	refused(t, "a file that never rests", err, "d/big keeps changing while Takt reads it: stop what writes it, then run again")
+}
+
+// What changed between the listing and the hashing is told, wherever each
+// file's hash comes from: else a set is part old and part new.
+func TestHashTellsWhatChangedSinceTheListing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, root string)
+		path   string
+	}{
+		"one from the index and one read": {func(t *testing.T, root string) {
+			write(t, root, map[string]string{"d/a.jpg": "image 2", "d/b.txt": "label 2"})
+		}, "d/a.jpg"},
+		"a file more":     {func(t *testing.T, root string) { write(t, root, map[string]string{"d/a.png": "new"}) }, "d/a.png"},
+		"one more at end": {func(t *testing.T, root string) { write(t, root, map[string]string{"d/z.png": "new"}) }, "d/z.png"},
+		"a file less": {func(t *testing.T, root string) {
+			if err := os.Remove(filepath.Join(root, "d", "a.jpg")); err != nil {
+				t.Fatal(err)
+			}
+		}, "d/a.jpg"},
+		"another folder in its place": {func(t *testing.T, root string) {
+			write(t, root, map[string]string{"secret/a.jpg": "SECRET1", "secret/b.txt": "SECRET2"})
+			if err := os.Rename(filepath.Join(root, "d"), filepath.Join(root, "old")); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, "secret", filepath.Join(root, "d"))
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, opt := t.TempDir(), Options{IndexDir: t.TempDir(), now: later}
+			write(t, root, map[string]string{"d/a.jpg": "image 1"})
+			hashFolder(t, root, "d", opt)
+			write(t, root, map[string]string{"d/b.txt": "label 1"})
+			l, err := Scan(root, "d")
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(20 * time.Millisecond) // no file system's clock is slower
+			tc.change(t, root)
+			r, err := l.Hash(context.Background(), opt)
+			var changed *ChangedError
+			switch {
+			case len(r.Manifest.Files) > 0:
+				t.Errorf("there is a set to send: %+v", r.Manifest)
+			case tc.path == "":
+				refused(t, "a link", err, "d is a symbolic link")
+			case !errors.As(err, &changed) || changed.Path != tc.path:
+				t.Errorf("got %v, want %s", err, tc.path)
+			}
+		})
+	}
 }
 
 func TestHashRefusesAFileSwappedForALink(t *testing.T) {

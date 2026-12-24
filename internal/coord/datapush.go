@@ -94,7 +94,9 @@ var (
 	dataProgressLive, dataProgressLog = 2 * time.Second, 30 * time.Second
 	// dataAsked runs between the answer of what is missing and its sending.
 	dataAsked = func() {}
-	seedData  = worker.SeedData
+	// dataListed runs between the listing of a folder and its hashing.
+	dataListed = func() {}
+	seedData   = worker.SeedData
 	// stayAwake keeps this machine from sleeping while it is idle.
 	stayAwake = macStaysAwake
 )
@@ -109,8 +111,10 @@ const (
 	dataRefusals = 5
 	// dataWakesFor is how long waking a machine may take.
 	dataWakesFor = 10 * time.Minute
-	// dataSeedsFor is how long this machine may take for its own copy.
+	// dataSeedsFor is how long this machine may take for its own copy, and
+	// dataSeedRate the bytes a second it reads at least of that.
 	dataSeedsFor = 5 * time.Minute
+	dataSeedRate = 50 << 20
 )
 
 // errElsewhere: another machine is to get the data now.
@@ -133,6 +137,8 @@ type dataFolder struct {
 	root    string // the checkout it is read from
 	list    *dataset.Listing
 	read    dataset.Result
+	reads   int  // how often it was
+	unseen  bool // it changed, and its files' times don't tell (dataset.ChangedError)
 	session DataSession
 	lacked  map[string]int64 // what of each file had to be sent, by its hash
 	took    time.Duration
@@ -165,12 +171,38 @@ func prepareData(ctx context.Context, cl *Client, p *project, j *model.Job) (*jo
 	if err != nil {
 		return nil, plainRefusal(err)
 	}
-	for _, f := range d.folders {
-		if err := d.readFolder(ctx, f); err != nil {
-			return nil, err
-		}
+	if err := d.readFolders(ctx, d.folders); err != nil {
+		return nil, err
 	}
 	return d, d.checkNames(plan)
+}
+
+// readFolders reads the folders which, and again any that changed meanwhile,
+// until all of d's are as they were at one moment.
+func (d *jobData) readFolders(ctx context.Context, which []*dataFolder) error {
+	for len(which) > 0 {
+		var again []*dataFolder
+		for _, f := range which {
+			if err := d.readFolder(ctx, f); err != nil && (!asChanged(err) || f.reads >= dataReads) {
+				return err
+			} else if err != nil {
+				d.talk.say("%v changed while it was read, so its folder is read again", changedPath(err))
+				again = append(again, f)
+			}
+		}
+		if len(again) == 0 && len(d.folders) > 1 {
+			for _, f := range d.folders {
+				if err := f.list.Unchanged(f.read); err != nil && (!asChanged(err) || f.reads >= dataReads) {
+					return err
+				} else if err != nil {
+					d.talk.say("%v changed while another data folder was read, so its folder is read again", changedPath(err))
+					again = append(again, f)
+				}
+			}
+		}
+		which = again
+	}
+	return nil
 }
 
 // placeIn is where dir is in repoRoot, slash-separated. Either may name
@@ -254,6 +286,7 @@ func dataCheckout(repoRoot, folder string) (string, error) {
 // readFolder lists, checks and hashes a folder. Nothing takt.yml excludes
 // passes, nor anything that looks like a key (dataset.Scan and Hash).
 func (d *jobData) readFolder(ctx context.Context, f *dataFolder) (err error) {
+	f.reads++
 	if f.list, err = dataset.Scan(f.root, f.path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("data in takt.yml: %w", err)
@@ -277,13 +310,14 @@ func (d *jobData) readFolder(ctx context.Context, f *dataFolder) (err error) {
 	if kept := slices.DeleteFunc(paths, func(p string) bool { return !keeps[p] }); len(kept) > 0 {
 		return fmt.Errorf("exclude keeps files of the data folder %s on this machine: %s (%d in all). Takt never sends these: move them out of the folder, or take them off the list", f.path, strings.Join(config.FirstOf(kept, 5), ", "), len(kept))
 	}
+	dataListed()
 
 	total := f.list.Bytes()
 	var done atomic.Int64
 	stop := d.talk.tell(func() string {
 		return fmt.Sprintf("%s: checking %s, %d%%", f.path, model.DataSize(total), percent(done.Load(), total))
 	})
-	f.read, err = f.list.Hash(ctx, dataset.Options{IndexDir: submitterDir("data-index"), ReadAll: d.opts.Verify,
+	f.read, err = f.list.Hash(ctx, dataset.Options{IndexDir: submitterDir("data-index"), ReadAll: d.opts.Verify || f.unseen,
 		Progress: func(_ int, bytes int64) { done.Store(bytes) }})
 	stop()
 	if err != nil {
@@ -346,26 +380,27 @@ func (d *jobData) checkNames(plan DataPlan) error {
 // it. What changes here meanwhile is read again, so j never gets half of
 // one state and half of another.
 func (d *jobData) deliver(ctx context.Context, j *model.Job) error {
-	for reads := 1; ; {
+	for {
 		err := d.deliverOnce(ctx, j)
-		var changed *dataset.ChangedError
-		switch {
-		case errors.Is(err, errElsewhere):
+		if errors.Is(err, errElsewhere) {
 			for _, f := range d.folders {
 				f.session.Token = rand.Text() // the queue names the machine
 			}
 			continue
-		case !errors.As(err, &changed) || reads == dataReads:
+		}
+		var changed *dataset.ChangedError
+		if !errors.As(err, &changed) {
 			return err
 		}
-		reads++
+		i := slices.IndexFunc(d.folders, func(f *dataFolder) bool { return strings.HasPrefix(changed.Path, f.path+"/") })
+		if i < 0 || d.folders[i].reads >= dataReads {
+			return err
+		}
+		f := d.folders[i]
+		f.unseen = f.unseen || changed.Unseen
 		d.talk.say("%s changed while it was sent, so its folder is read again", changed.Path)
-		for _, f := range d.folders {
-			if strings.HasPrefix(changed.Path, f.path+"/") {
-				if err := d.readFolder(ctx, f); err != nil {
-					return err
-				}
-			}
+		if err := d.readFolders(ctx, []*dataFolder{f}); err != nil {
+			return err
 		}
 	}
 }
@@ -427,8 +462,11 @@ func (d *jobData) deliverOnce(ctx context.Context, j *model.Job) error {
 // plan's machine go away. The job runs without that.
 func (d *jobData) standIn(ctx context.Context, plan DataPlan) error {
 	for _, f := range d.folders {
+		var changed *dataset.ChangedError
 		if err := d.seed(ctx, DataTarget{plan.Self, plan.SelfSide}, f); ctx.Err() != nil {
 			return ctx.Err()
+		} else if errors.As(err, &changed) && changed.Unseen {
+			return err // then neither is what plan's machine has what is here
 		} else if err != nil {
 			note(ctx, "%s: %s can't stand in for %s with it: %s", f.path, plan.Self, plan.Machine, failureWords(err))
 			return nil
@@ -440,7 +478,7 @@ func (d *jobData) standIn(ctx context.Context, plan DataPlan) error {
 // seed gives the worker of this machine, at, a folder that is here already:
 // without sending it, and without a second place on the disk.
 func (d *jobData) seed(ctx context.Context, at DataTarget, f *dataFolder) error {
-	ctx, cancel := context.WithTimeout(ctx, dataSeedsFor)
+	ctx, cancel := context.WithTimeout(ctx, dataSeedsFor+time.Duration(f.read.Manifest.Bytes()/dataSeedRate)*time.Second)
 	defer cancel()
 	store := seedData()
 	_, lacks, err := d.cl.DataCommit(ctx, at, f.read.Manifest, f.session)
@@ -464,9 +502,15 @@ func (d *jobData) seed(ctx context.Context, at DataTarget, f *dataFolder) error 
 	return err
 }
 
-func asChanged(err error) bool {
+func asChanged(err error) bool { return changedPath(err) != "" }
+
+// changedPath is the file that err says changed, "" when it says no such thing.
+func changedPath(err error) string {
 	var changed *dataset.ChangedError
-	return errors.As(err, &changed)
+	if errors.As(err, &changed) {
+		return changed.Path
+	}
+	return ""
 }
 
 // place waits until there is a machine for the data of j.

@@ -217,9 +217,12 @@ Put `data` under the jobs that read it. At the top it holds for every job, and a
 | Files that look like keys or passwords (`.env`, `id_rsa`, a private key inside a file) | Sends nothing, and names them. Pass such values as [secrets](#secrets). |
 | Links in the folder | Sends nothing, and names the link: Takt follows none, so nothing from outside the folder can go along. |
 | `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`, empty folders | Leaves them out. |
-| A file that changes while it is read or sent | Reads the folder again, up to three times. A job never gets half of one state and half of another. |
+| A file that changes while it is read or sent | Reads the folder again, up to three times. A job never gets half of one state and half of another, also across its data folders. |
+| A folder written in other capitals than on the disk | Sends nothing, and says how it is called there. |
 | A linked worktree without the folder | Uses the main checkout's, and says so. |
 | Submodules, `artifacts` in the folder, one data folder in another, `../`, wildcards | Refuses them. |
+
+Takt reads a file again when its size or times changed. A program that has a file mapped into its memory (`numpy.memmap`, some databases) changes it at once, but its times tell only once the program writes it out or ends. Until then a run may use the content from before. Close such files before you start the job, or have `takt data push --verify` read all of them.
 
 What the job sees:
 

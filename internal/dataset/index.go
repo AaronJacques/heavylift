@@ -45,7 +45,8 @@ type Result struct {
 	Hashed      int // files read; the others were unchanged since last time
 	HashedBytes int64
 
-	at map[string]entry // a file with each content, as it was then
+	at     map[string]entry // a file with each content, as it was then
+	stamps []stamp          // of all files, in the listing's order
 }
 
 const (
@@ -61,7 +62,9 @@ const (
 
 // Hash reads the listing's files that aren't in the index and returns their
 // data set, or refuses it for the private keys it found in them. The index
-// has only files of folders that were not refused.
+// has only files of folders that were not refused. It fails with a
+// *ChangedError when the folder changed since it was listed: a set is always
+// what the folder held at one moment.
 func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 	if opt.now == nil {
 		opt.now = time.Now
@@ -174,7 +177,40 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 		// Only a shortcut: without it the next run reads more.
 		_ = writeIndex(index, next, l.entries)
 	}
-	return Result{Manifest: m, Hashed: len(toRead), HashedBytes: bytes.Load(), at: at}, nil
+	r := Result{Manifest: m, Hashed: len(toRead), HashedBytes: bytes.Load(), at: at, stamps: stamps}
+	if err := l.Unchanged(r); err != nil {
+		return Result{}, err
+	}
+	return r, nil
+}
+
+// Unchanged lists the folder again. It fails with a *ChangedError unless each
+// file is still the one r was read from, and there is no other.
+func (l *Listing) Unchanged(r Result) error {
+	now, err := Scan(l.root, l.folder)
+	if err != nil {
+		return err
+	}
+	changed := func(p string) error { return &ChangedError{Path: l.folder + "/" + p} }
+	for i, e := range l.entries {
+		if i == len(now.entries) || now.entries[i].path > e.path {
+			return changed(e.path) // it went
+		}
+		if n := now.entries[i]; n.path != e.path {
+			return changed(n.path)
+		} else if n.stamp == r.stamps[i] {
+			continue
+		}
+		// Windows lists a file's times late: ask for the file itself.
+		info, err := os.Lstat(filepath.Join(l.root, filepath.FromSlash(l.folder), filepath.FromSlash(e.path)))
+		if err != nil || !info.Mode().IsRegular() || stampOf(info) != r.stamps[i] {
+			return changed(e.path)
+		}
+	}
+	if len(now.entries) > len(l.entries) {
+		return changed(now.entries[len(l.entries)].path)
+	}
+	return nil
 }
 
 var (
