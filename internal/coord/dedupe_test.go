@@ -342,8 +342,8 @@ func TestThreeIdenticalJobsEndTogether(t *testing.T) {
 }
 
 // Jobs that an earlier version stored attached to attached ones: the next
-// coordinator attaches them to the run while it goes on, and gives them one
-// when it is over.
+// coordinator attaches them to the run while it goes on. When it is over they
+// end as it did, or get one of their own if it had no result.
 func TestARestartSettlesJobsAttachedToAttachedOnes(t *testing.T) {
 	const second, third = jobB, jobC
 	for name, tc := range map[string]struct {
@@ -351,8 +351,9 @@ func TestARestartSettlesJobsAttachedToAttachedOnes(t *testing.T) {
 		want          map[string]string // who shares whose run then
 	}{
 		"the run goes on":                {model.StateRunning, model.StateRunning, map[string]string{jobA: "", second: jobA, third: jobA}},
-		"the run is over":                {model.StateDone, model.StateDone, map[string]string{third: ""}},
-		"it ended as Takt stopped":       {model.StateFailed, model.StateRunning, map[string]string{second: "", third: second}},
+		"the run is over":                {model.StateDone, model.StateDone, map[string]string{}},
+		"it ended as Takt stopped":       {model.StateFailed, model.StateRunning, map[string]string{}},
+		"it was lost as Takt stopped":    {model.StateLost, model.StateRunning, map[string]string{second: "", third: second}},
 		"the first is no longer in Takt": {"", model.StateDone, map[string]string{third: ""}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -407,6 +408,69 @@ func TestARestartSettlesJobsAttachedToAttachedOnes(t *testing.T) {
 	}
 }
 
+// A coordinator that stopped between storing how a run ended and ending the
+// jobs that shared it leaves those to the next one: they end as the run did,
+// with its artifacts, and nothing runs again. Without a result to take, or
+// with its artifacts gone, one gets a run of its own.
+func TestAJobLeftAttachedTakesTheResult(t *testing.T) {
+	began := time.Now().Add(-time.Minute).Truncate(time.Second)
+	for name, tc := range map[string]struct {
+		orig        model.Job // but for what all share
+		kept        bool      // its artifacts are still here
+		takes, tile bool
+	}{
+		"done":                        {model.Job{State: model.StateDone, PeakMemMB: 300}, true, true, true},
+		"failed":                      {model.Job{State: model.StateFailed, ExitCode: 3, Reason: "exit 3"}, true, true, true},
+		"its artifacts got lost":      {model.Job{State: model.StateFailed, ExitCode: 3, Reason: "exit 3", ArtifactsMissing: "the link broke"}, false, true, false},
+		"its client has them already": {model.Job{State: model.StateDone}, false, false, false},
+		"cancelled":                   {model.Job{State: model.StateCancelled}, true, false, false},
+		"lost":                        {model.Job{State: model.StateLost, ExitCode: 1}, true, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			c, err := New(Config{StateDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			orig, left := tc.orig, renderJob(t.TempDir())
+			orig.ID, orig.Machine, orig.StartedAt, orig.EndedAt = jobA, "win-pc", began, began.Add(9*time.Second)
+			left.ID, left.State, left.Machine, left.AttachedTo, left.Submitter = jobB, model.StateRunning, "win-pc", jobA, "laptop"
+			queueUp(t, c, orig, left)
+			if tc.kept {
+				if _, err := c.keepArtifacts(jobA, artifactsTar(t, map[string]string{"gallery/sheets-x/tiles/a.png": "pixels"})); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.Close()
+			if c, err = New(Config{StateDir: dir}); err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			c.mu.Lock()
+			c.settleAttachedLocked()
+			c.mu.Unlock()
+			got, _, _ := c.store.GetJob(jobB)
+			if !tc.takes {
+				if got.State != model.StateQueued || got.AttachedTo != "" {
+					t.Fatalf("it got no run of its own: %+v", got)
+				}
+				return
+			}
+			why := ""
+			if orig.Reason != "" {
+				why = orig.Reason + " (in job " + jobA + ", whose run it shared)"
+			}
+			if got.State != orig.State || got.ExitCode != orig.ExitCode || got.PeakMemMB != orig.PeakMemMB || got.ArtifactsMissing != orig.ArtifactsMissing ||
+				got.Reason != why || !got.StartedAt.Equal(orig.StartedAt) || !got.EndedAt.Equal(orig.EndedAt) {
+				t.Fatalf("got %+v", got)
+			}
+			if _, err := os.Stat(c.artifactPath(jobB)); (err == nil) != tc.tile {
+				t.Fatalf("its artifacts: %v", err)
+			}
+		})
+	}
+}
+
 // The next coordinator settles them before anything else, and such a job
 // runs to its end.
 func TestAJobLeftAttachedRunsAfterARestart(t *testing.T) {
@@ -417,7 +481,7 @@ func TestAJobLeftAttachedRunsAfterARestart(t *testing.T) {
 	}
 	left := shippedJob()
 	left.ID, left.State, left.Machine, left.AttachedTo = jobC, model.StateRunning, "win-pc", jobB
-	queueUp(t, c, model.Job{ID: jobA, State: model.StateDone}, model.Job{ID: jobB, State: model.StateDone, AttachedTo: jobA}, left)
+	queueUp(t, c, model.Job{ID: jobA, State: model.StateCancelled}, model.Job{ID: jobB, State: model.StateCancelled, AttachedTo: jobA}, left)
 	c.Close()
 	f := newFakeWorker()
 	c, _ = fakeFleet(t, dir, "win-pc", f)

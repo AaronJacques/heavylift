@@ -171,8 +171,8 @@ func (c *Coordinator) releaseAttachedLocked(orig model.Job) {
 // before a new coordinator follows any: an earlier version attached jobs to
 // attached ones too, which outlived the run they shared, and a coordinator
 // that stopped just as a run ended may not have ended the jobs attached to
-// it. One whose run goes on is attached to that; the others get a run, as
-// when it is cancelled.
+// it. One whose run goes on is attached to that, and one whose run ended by
+// itself ends as that did; the others get a run, as when it is cancelled.
 func (c *Coordinator) settleAttachedLocked() {
 	active, _ := c.store.ListJobsByStates(model.StateQueued, model.StateRunning)
 	over := map[string]model.Job{}
@@ -197,7 +197,7 @@ func (c *Coordinator) settleAttachedLocked() {
 			j.LogPath, j.Reason = orig.LogPath, attachReason(orig)
 			_ = c.store.SaveJob(j)
 		}
-		if orig.State.Terminal() {
+		if orig.State.Terminal() && !c.takeResultLocked(j, orig) {
 			over[orig.ID] = orig
 		}
 	}
@@ -208,6 +208,48 @@ func (c *Coordinator) settleAttachedLocked() {
 		fmt.Fprintf(os.Stderr, "takt: jobs still shared the run of job %s, which is over; they get one of their own\n", orig.ID)
 		c.releaseAttachedLocked(orig)
 	}
+}
+
+// takeResultLocked ends attached job aj as orig did, whose run is over, and
+// says whether it could: the run must have ended by itself, and its artifacts,
+// when aj wants them, still be here, where orig's client fetches them.
+func (c *Coordinator) takeResultLocked(aj, orig model.Job) bool {
+	// One that failed before it got a machine had no run.
+	if orig.State != model.StateDone && orig.State != model.StateFailed || orig.Machine == "" {
+		return false
+	}
+	if len(aj.Artifacts) > 0 && orig.ArtifactsMissing == "" {
+		data, err := os.ReadFile(c.artifactPath(orig.ID))
+		if err != nil {
+			return false
+		}
+		if err := c.shareArtifacts(aj, data); err != nil {
+			fmt.Fprintf(os.Stderr, "takt: artifacts of %s for attached job %s: %v\n", orig.ID, aj.ID, err)
+			return false
+		}
+	}
+	aj = endedAs(aj, orig)
+	_ = c.store.SaveJob(aj)
+	fmt.Fprintf(os.Stderr, "takt: job %s ends as job %s did, whose run it shared\n", aj.ID, orig.ID)
+	go c.notifyWaiters(aj)
+	return true
+}
+
+// endedAs is attached job aj once the run of orig that it shared has ended.
+func endedAs(aj, orig model.Job) model.Job {
+	aj.State, aj.ExitCode = orig.State, orig.ExitCode
+	aj.PeakMemMB, aj.PeakGPUMemMB = orig.PeakMemMB, orig.PeakGPUMemMB
+	aj.Machine, aj.VM = orig.Machine, orig.VM
+	if len(aj.Artifacts) > 0 {
+		aj.ArtifactsMissing = orig.ArtifactsMissing
+	}
+	if orig.Reason != "" {
+		aj.Reason = orig.Reason + " (in job " + orig.ID + ", whose run it shared)"
+	}
+	// It ran as the job it attached to: without that job's start, its
+	// duration came out as the time since year 1.
+	aj.StartedAt, aj.EndedAt = orig.StartedAt, orig.EndedAt
+	return aj
 }
 
 // endAttachedLocked ends the jobs attached to orig as orig ended, when its

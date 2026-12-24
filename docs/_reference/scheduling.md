@@ -235,7 +235,7 @@ A `--here` job works in your folder as it is, and what it did there isn't undone
 ## Not wasting work
 
 - **Fail-fast groups.** When a job in a `--group` fails, the group's other jobs are cancelled on every machine, except one whose command has already ended.
-- **In-flight deduplication.** An identical job already queued or running is joined instead of run twice: the same snapshot (uncommitted and untracked files included), command, subdirectory, features, environment, artifact patterns and `--with` snapshots. Files under `exclude` don't count, as the job doesn't get them. The joined job names the run it joined, gets its result, and gets its artifacts in its own checkout. If that run is cancelled, it runs on its own. `--no-cache` opts out.
+- **In-flight deduplication.** An identical job already queued or running is joined instead of run twice: the same snapshot (uncommitted and untracked files included), command, subdirectory, features, environment, artifact patterns and `--with` snapshots. Files under `exclude` don't count, as the job doesn't get them. The joined job names the run it joined, gets its result, and gets its artifacts in its own checkout. If that run is cancelled, it runs on its own. When the coordinator stops just as the run ends, the joined job takes its result once the coordinator is back. It runs on its own if the run's artifacts are gone by then. `--no-cache` opts out.
 
 `takt status` reports wasted machine-hours by cause, and submit-to-result latency at p50 and p90.
 

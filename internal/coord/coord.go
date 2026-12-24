@@ -2175,21 +2175,7 @@ func (c *Coordinator) finishJobSharing(run model.Job, state model.JobState, exit
 	// restart, or while this one's artifacts came back, still ends with it.
 	var attachedFinished []model.Job
 	for _, aj := range c.attachedToLocked(jobID) {
-		aj.State = state
-		aj.ExitCode = exitCode
-		aj.PeakMemMB = peakMemMB
-		aj.PeakGPUMemMB = j.PeakGPUMemMB
-		aj.Machine, aj.VM = j.Machine, j.VM
-		if len(aj.Artifacts) > 0 {
-			aj.ArtifactsMissing = j.ArtifactsMissing
-		}
-		if reason != "" {
-			aj.Reason = reason + " (in job " + j.ID + ", whose run it shared)"
-		}
-		// It ran as the job it attached to: without that job's start,
-		// its duration came out as the time since year 1.
-		aj.StartedAt = j.StartedAt
-		aj.EndedAt = now
+		aj = endedAs(aj, j)
 		_ = c.store.SaveJob(aj)
 		attachedFinished = append(attachedFinished, aj)
 	}
