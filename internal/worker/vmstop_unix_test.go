@@ -116,10 +116,10 @@ func TestStopEndsABuildInTheLinuxVM(t *testing.T) {
 	dir := fakeLinuxVM(t, `[ -e "$D/second" ] && exit 0
 if [ -e "$D/first" ]; then daemon other.pid; else daemon build.pid; touch "$D/first"; fi
 sleep 60`)
-	const job = "20991231-000000-0000b111"
+	job := ownJob("20991231-000000-0000b111")
 	run, first := inFakeVM(t, context.Background(), job, 0)
 	jobPID(t, dir, "build.pid")
-	otherRun, _ := inFakeVM(t, context.Background(), "20991231-000000-0000b222", 0)
+	otherRun, _ := inFakeVM(t, context.Background(), ownJob("20991231-000000-0000b222"), 0)
 	other := jobPID(t, dir, "other.pid")
 	if !fileExists(filepath.Join(run, vmMark)) {
 		t.Fatal("nothing says that the job is in the VM")
@@ -166,7 +166,7 @@ func TestReapEndsAContainerInTheLinuxVM(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "image"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const job = "20991231-000000-0000b333"
+	job := ownJob("20991231-000000-0000b333")
 	run, done := inFakeVM(t, context.Background(), job, 0)
 	pid := jobPID(t, dir, "job.pid")
 	key := AttemptKey(job, 0)
@@ -196,10 +196,10 @@ func TestReapEndsAContainerInTheLinuxVM(t *testing.T) {
 // A stop can arrive in the VM before the job does, which then never begins.
 func TestAVMStopOvertakesItsJob(t *testing.T) {
 	dir := fakeLinuxVM(t, "")
-	if err := stopInVM("/vm/takt", "j-late-r0"); err != nil {
+	if err := stopInVM("/vm/takt", ownJob("j-late")+"-r0"); err != nil {
 		t.Fatal(err)
 	}
-	_, done := inFakeVM(t, context.Background(), "j-late", 0)
+	_, done := inFakeVM(t, context.Background(), ownJob("j-late"), 0)
 	if res := <-done; !strings.Contains(res.InfraError, "stopped before it began") {
 		t.Errorf("%+v", res)
 	}
@@ -211,7 +211,7 @@ func TestAVMStopOvertakesItsJob(t *testing.T) {
 // Without an answer from the VM Takt can't know, and says so.
 func TestAStopSaysWhatTheLinuxVMDoesnt(t *testing.T) {
 	dir := fakeLinuxVM(t, "")
-	run := JobRuntimeDir("j-old", 0)
+	run := JobRuntimeDir(ownJob("j-old"), 0)
 	if err := os.MkdirAll(run, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestAStopSaysWhatTheLinuxVMDoesnt(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(dir, "container"), []byte(tc.container), 0o600)
 			_ = os.Chmod(dir, 0o500)
 		}
-		err := StopAttempt("j-old", 0)
+		err := StopAttempt(ownJob("j-old"), 0)
 		_ = os.Chmod(dir, 0o700)
 		if err == nil || err.Error() != tc.want {
 			t.Errorf("%s: %v, want %q", tc.bin, err, tc.want)
@@ -242,7 +242,7 @@ func TestAStopSaysWhatTheLinuxVMDoesnt(t *testing.T) {
 func TestAJobOutOfTimeEndsInTheLinuxVM(t *testing.T) {
 	dir := fakeLinuxVM(t, "daemon build.pid; sleep 60")
 	ctx, cancel := context.WithCancel(context.Background())
-	run, done := inFakeVM(t, ctx, "j-time", 0)
+	run, done := inFakeVM(t, ctx, ownJob("j-time"), 0)
 	jobPID(t, dir, "build.pid")
 	cancel()
 	res := <-done
@@ -259,13 +259,13 @@ func TestAJobOutOfTimeEndsInTheLinuxVM(t *testing.T) {
 // still there for a moment, says so. Of a job it stopped itself it doesn't.
 func TestAnEndedLinuxVMIsNoResultOfItsJob(t *testing.T) {
 	fakeLinuxVM(t, "kill -9 $PPID; exit 1") // the takt there
-	_, done := inFakeVM(t, context.Background(), "j-vmgone", 0)
+	_, done := inFakeVM(t, context.Background(), ownJob("j-vmgone"), 0)
 	if res := <-done; !res.VMGone || !strings.HasPrefix(res.InfraError, "Linux VM: ") {
 		t.Errorf("%+v", res)
 	}
 	dir := fakeLinuxVM(t, "daemon build.pid; sleep 60")
 	ctx, cancel := context.WithCancel(context.Background())
-	_, done = inFakeVM(t, ctx, "j-vmstop", 0)
+	_, done = inFakeVM(t, ctx, ownJob("j-vmstop"), 0)
 	jobPID(t, dir, "build.pid")
 	cancel()
 	if res := <-done; res.VMGone {
@@ -353,7 +353,7 @@ func TestAStoppedVMJobTidiesUpWithNobodyReading(t *testing.T) {
 		os.Exit(runVMContainer())
 	}
 	mirror, dir := vmMirror(t), t.TempDir()
-	payload, _ := json.Marshal(vmJobRequest{Mirror: mirror, Request: ExecRequest{JobID: "j-pipe", RepoID: "r-pipe", SnapshotRef: "refs/takt/snap-1", Container: &model.Container{}}})
+	payload, _ := json.Marshal(vmJobRequest{Mirror: mirror, Request: ExecRequest{JobID: ownJob("j-pipe"), RepoID: "r-pipe", SnapshotRef: "refs/takt/snap-1", Container: &model.Container{}}})
 	cmd := exec.Command(os.Args[0], "-test.run="+self)
 	cmd.Env = append(os.Environ(), "TAKT_TEST_VM_JOB=1", "TAKT_HERE_SHELL_HELPER=1", "D="+dir)
 	cmd.Stdin = strings.NewReader(string(payload))

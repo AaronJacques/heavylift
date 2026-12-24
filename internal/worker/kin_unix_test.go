@@ -23,7 +23,7 @@ func TestAnAppInAUnitOfItsOwnIsNotTheJobs(t *testing.T) {
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	}
-	const key, user = "stop-unit-r0", "0::/user.slice/user-1000.slice/user@1000.service/"
+	key, user := ownJob("stop-unit")+"-r0", "0::/user.slice/user-1000.slice/user@1000.service/"
 	// Its parent goes: a stop never takes its own process's children.
 	sh := exec.Command("sh", "-c", shellQuote(os.Args[0])+" -test.run="+shellQuote(self)+" >/dev/null 2>&1 & echo $!")
 	sh.Env = append(os.Environ(), "TAKT_HERE_SHELL_HELPER=1", runMarkEnv+"="+key)

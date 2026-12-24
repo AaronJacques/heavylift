@@ -232,7 +232,7 @@ chmod 555 data/images/sub; echo $$ > $D/up.new; mv $D/up.new $D/up; sleep 60; :`
 func TestALateStopKeepsTheNextAttemptsData(t *testing.T) {
 	req, _ := dataJob(t)
 	natively(t, &req)
-	req.JobID = "20991231-000000-0000da7e"
+	req.JobID = ownJob("20991231-000000-0000da7e")
 	file := filepath.Join(jobRepoRoot(gitship.JobRoot("", req.RepoID, req.JobID), req), "labels", "l.txt")
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		t.Fatal(err)

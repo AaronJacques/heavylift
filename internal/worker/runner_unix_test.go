@@ -43,6 +43,16 @@ const daemon = `daemon() {
 const orphan = `(daemon orphan apart)
 `
 
+// ownJob is job as this run of the tests names it: a stop finds a job's
+// processes all over the machine by its name, those of the same test running
+// in another checkout too. An id of the coordinator's kind stays one.
+func ownJob(job string) string {
+	if coordinatorJobID.MatchString(job) {
+		return fmt.Sprintf("%s-%06d-%s", job[:8], os.Getpid()%1000000, job[16:])
+	}
+	return fmt.Sprintf("%s-%d", job, os.Getpid())
+}
+
 // startJob starts command as a job on this machine, with $D a folder of its
 // own, and returns that folder, the job's runtime directory and its runner.
 func startJob(t *testing.T, job, command string, timeoutSec int) (dir, run string, runner int) {
@@ -100,7 +110,7 @@ func gone(t *testing.T, dir string, names ...string) {
 func TestRunnerEndsAJobOverItsTimeWhole(t *testing.T) {
 	// The job's shell ends at TERM, long before the grace is up.
 	t.Run("a child that ignores TERM", func(t *testing.T) {
-		dir, run, runner := startJob(t, "time-child", "daemon child\nsleep 60", 2)
+		dir, run, runner := startJob(t, ownJob("time-child"), "daemon child\nsleep 60", 2)
 		jobPID(t, dir, "child")
 		ended(t, runner)
 		gone(t, dir, "child")
@@ -109,7 +119,7 @@ func TestRunnerEndsAJobOverItsTimeWhole(t *testing.T) {
 		}
 	})
 	t.Run("an orphan in a group of its own", func(t *testing.T) {
-		dir, run, runner := startJob(t, "time-orphan", orphan+"sleep 60", 2)
+		dir, run, runner := startJob(t, ownJob("time-orphan"), orphan+"sleep 60", 2)
 		jobPID(t, dir, "orphan")
 		ended(t, runner)
 		gone(t, dir, "orphan")
@@ -121,9 +131,9 @@ func TestRunnerEndsAJobOverItsTimeWhole(t *testing.T) {
 
 // takt cancel finds what left the job's group and lost its parent.
 func TestStopFindsAnOrphanByItsSession(t *testing.T) {
-	dir, _, runner := startJob(t, "stop-orphan", orphan+"echo $$ > $D/up; sleep 60", 0)
+	dir, _, runner := startJob(t, ownJob("stop-orphan"), orphan+"echo $$ > $D/up; sleep 60", 0)
 	jobPID(t, dir, "up")
-	if err := StopAttempt("stop-orphan", 0); err != nil {
+	if err := StopAttempt(ownJob("stop-orphan"), 0); err != nil {
 		t.Fatal(err)
 	}
 	ended(t, runner)
@@ -134,7 +144,7 @@ func TestStopFindsAnOrphanByItsSession(t *testing.T) {
 // with their cleanup undone.
 func TestStopSendsTermOnce(t *testing.T) {
 	const n = 30
-	dir, _, runner := startJob(t, "stop-once", fmt.Sprintf(`for i in $(seq %d); do
+	dir, _, runner := startJob(t, ownJob("stop-once"), fmt.Sprintf(`for i in $(seq %d); do
 	perl -e '$SIG{TERM} = sub { open F, ">>", "$ENV{D}/terms"; syswrite F, "$ARGV[0]\n"; close F }; open F, ">", "$ENV{D}/up$ARGV[0]"; close F; $end = time + 60; select undef, undef, undef, 0.01 while time < $end' $i >/dev/null 2>&1 &
 done
 wait`, n), 0)
@@ -177,12 +187,12 @@ func TestAJobWithoutItsRunnerIsStoppedWhole(t *testing.T) {
 		how, job string
 		stop     func(t *testing.T, job string)
 	}{
-		{"cancel", "20991231-000000-0000dea1", func(t *testing.T, job string) {
+		{"cancel", ownJob("20991231-000000-0000dea1"), func(t *testing.T, job string) {
 			if err := Stop(job); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"reap", "20991231-000000-0000dea2", func(t *testing.T, job string) {
+		{"reap", ownJob("20991231-000000-0000dea2"), func(t *testing.T, job string) {
 			key := AttemptKey(job, 0)
 			if res := Reap(map[string]bool{key: true}, 0, ""); len(res.Reaped) != 0 {
 				t.Fatalf("reaped %v, which it was told to keep", res.Reaped)
@@ -224,7 +234,7 @@ func TestAJobWithoutItsRunnerIsStoppedWhole(t *testing.T) {
 // takt run --here -- sh -c 'npm run dev &' does: the reaper never takes it.
 func TestReapLeavesWhatAFinishedJobLeftRunning(t *testing.T) {
 	noOtherReapers(t)
-	const job = "20991231-000000-0000fee1"
+	job := ownJob("20991231-000000-0000fee1")
 	dir, run, runner := startJob(t, job, "daemon server\n"+orphan, 0)
 	ended(t, runner)
 	if !fileExists(filepath.Join(run, "result.json")) {
@@ -248,7 +258,7 @@ func TestReapLeavesWhatAFinishedJobLeftRunning(t *testing.T) {
 // is still there or not.
 func TestASessionWithAnOldRunnersNumberIsLeftAlone(t *testing.T) {
 	noOtherReapers(t)
-	const job = "20991231-000000-0000a11e"
+	job := ownJob("20991231-000000-0000a11e")
 	run := JobRuntimeDir(job, 0)
 	if err := os.MkdirAll(run, 0o700); err != nil {
 		t.Fatal(err)

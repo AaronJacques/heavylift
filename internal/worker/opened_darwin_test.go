@@ -68,7 +68,7 @@ func TestStopLeavesAnAppTheJobOpened(t *testing.T) {
 		"TAKT_TEST_OPENED=app open -g -n " + shellQuote(bundle) + " --args -test.run=" + shellQuote(self) + " || echo 1 > $D/unable\n" +
 		"TAKT_TEST_OPENED=job " + shellQuote(os.Args[0]) + " -test.run=" + shellQuote(self) + " >/dev/null 2>&1 </dev/null\n" +
 		"echo $$ > $D/up; sleep 60"
-	dir, run, runner := startJob(t, "stop-opened", command, 0)
+	dir, run, runner := startJob(t, ownJob("stop-opened"), command, 0)
 	jobPID(t, dir, "up")
 	if fileExists(filepath.Join(dir, "unable")) {
 		t.Skip("no session here that macOS opens apps in")
@@ -79,11 +79,11 @@ func TestStopLeavesAnAppTheJobOpened(t *testing.T) {
 		t.Fatalf("%+v: the runner saw the app start it", k)
 	}
 	for _, pid := range []int{app, child, server} {
-		if markedKin(pid, "stop-opened-r0") != ofJob {
+		if markedKin(pid, ownJob("stop-opened")+"-r0") != ofJob {
 			t.Fatalf("%d doesn't carry the job's mark: this shows nothing", pid)
 		}
 	}
-	if err := StopAttempt("stop-opened", 0); err != nil {
+	if err := StopAttempt(ownJob("stop-opened"), 0); err != nil {
 		t.Errorf("the stop says %v", err)
 	}
 	ended(t, runner)
@@ -110,7 +110,7 @@ func TestStopFindsADaemonThatRanItsProgramLate(t *testing.T) {
 	}
 	command := `TAKT_TEST_LATE=1 TAKT_HERE_SHELL_HELPER=1 perl -MPOSIX -e 'exit if fork; setsid; select undef, undef, undef, 0.02 while getppid != 1; exec @ARGV' ` +
 		shellQuote(os.Args[0]) + " -test.run=" + shellQuote(self) + " >/dev/null 2>&1 </dev/null\necho $$ > $D/up; sleep 60"
-	dir, run, runner := startJob(t, "stop-late", command, 0)
+	dir, run, runner := startJob(t, ownJob("stop-late"), command, 0)
 	jobPID(t, dir, "up")
 	server := jobPID(t, dir, "server")
 	procs, err := births()
@@ -128,7 +128,7 @@ func TestStopFindsADaemonThatRanItsProgramLate(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.Remove(filepath.Join(run, kinFile))
-	if err := StopAttempt("stop-late", 0); err != nil {
+	if err := StopAttempt(ownJob("stop-late"), 0); err != nil {
 		t.Errorf("the stop says %v", err)
 	}
 	_ = syscall.Kill(runner, syscall.SIGCONT)

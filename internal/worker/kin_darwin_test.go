@@ -54,7 +54,7 @@ func noted(t *testing.T, run string, pid int) kinProc {
 // takt cancel ends a daemon of the job, and none that someone else started
 // in the same way meanwhile.
 func TestStopEndsADetachedGrandchild(t *testing.T) {
-	dir, run, runner := startJob(t, "stop-detached", detach+"detach server 3\necho $$ > $D/up; sleep 60", 0)
+	dir, run, runner := startJob(t, ownJob("stop-detached"), detach+"detach server 3\necho $$ > $D/up; sleep 60", 0)
 	jobPID(t, dir, "up")
 	server := jobPID(t, dir, "server")
 	apart(t, server, runner)
@@ -72,7 +72,7 @@ func TestStopEndsADetachedGrandchild(t *testing.T) {
 	t.Cleanup(func() { _ = syscall.Kill(stranger, syscall.SIGKILL) })
 	time.Sleep(3 * kinEvery) // the runner has seen it
 
-	if err := StopAttempt("stop-detached", 0); err != nil {
+	if err := StopAttempt(ownJob("stop-detached"), 0); err != nil {
 		t.Errorf("the stop says %v", err)
 	}
 	ended(t, runner)
@@ -102,29 +102,30 @@ func TestStopFindsADaemonByItsEnvironment(t *testing.T) {
 		os.Exit(0)
 	}
 	command := fmt.Sprintf("TAKT_HERE_SHELL_HELPER=1 TAKT_TEST_DAEMON=parent %s -test.run='^TestStopFindsADaemonByItsEnvironment$' >/dev/null 2>&1 </dev/null\necho $$ > $D/up; sleep 60", shellQuote(os.Args[0]))
-	dir, run, runner := startJob(t, "stop-marked", command, 0)
+	dir, run, runner := startJob(t, ownJob("stop-marked"), command, 0)
 	jobPID(t, dir, "up")
 	server := jobPID(t, dir, "server")
 	apart(t, server, runner)
+	noted(t, run, server) // so it isn't writing that down now
 	// As if the runner had never looked while its parent lived.
 	if err := syscall.Kill(runner, syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
 	_ = os.Remove(filepath.Join(run, kinFile))
-	if err := StopAttempt("stop-marked", 0); err != nil {
+	if err := StopAttempt(ownJob("stop-marked"), 0); err != nil {
 		t.Errorf("the stop says %v", err)
 	}
 	_ = syscall.Kill(runner, syscall.SIGCONT)
 	ended(t, runner)
 	gone(t, dir, "server")
-	if got := markedKin(os.Getpid(), "stop-marked-r0"); got != notKin {
+	if got := markedKin(os.Getpid(), ownJob("stop-marked")+"-r0"); got != notKin {
 		t.Errorf("this test counts as %v of the job", got)
 	}
 }
 
 // What nobody can tell is left alone, and the stop names it.
 func TestStopNamesWhatItCantTell(t *testing.T) {
-	dir, run, runner := startJob(t, "stop-unsure", "echo $$ > $D/up; sleep 60", 0)
+	dir, run, runner := startJob(t, ownJob("stop-unsure"), "echo $$ > $D/up; sleep 60", 0)
 	jobPID(t, dir, "up")
 	theirs := t.TempDir()
 	other := exec.Command("sh", "-c", detach+"detach server 0")
@@ -144,7 +145,7 @@ func TestStopNamesWhatItCantTell(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(run, kinFile), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = StopAttempt("stop-unsure", 0)
+	err = StopAttempt(ownJob("stop-unsure"), 0)
 	_ = syscall.Kill(runner, syscall.SIGCONT)
 	if want := fmt.Sprintf("(process %d)", pid); err == nil || !strings.Contains(err.Error(), "can't tell") || !strings.Contains(err.Error(), want) {
 		t.Errorf("the stop says %v, want it to name %s", err, want)
@@ -157,7 +158,7 @@ func TestStopNamesWhatItCantTell(t *testing.T) {
 	// The same number from before a restart of the Mac is nobody's.
 	raw, _ = json.Marshal([]kinProc{{PID: pid, Start: procs[i].Start - 60, ID: procs[i].ID}})
 	_ = os.WriteFile(filepath.Join(run, kinFile), raw, 0o600)
-	if err := StopAttempt("stop-unsure", 0); err != nil || !processRunning(pid) {
+	if err := StopAttempt(ownJob("stop-unsure"), 0); err != nil || !processRunning(pid) {
 		t.Fatalf("a record of another start: %v, running %v", err, processRunning(pid))
 	}
 }
@@ -167,13 +168,13 @@ func TestStopNamesWhatItCantTell(t *testing.T) {
 func TestDaemonsEndWithTheirJob(t *testing.T) {
 	noOtherReapers(t)
 	t.Run("out of time", func(t *testing.T) {
-		dir, _, runner := startJob(t, "time-detached", detach+"detach server 2\nsleep 60", 8)
+		dir, _, runner := startJob(t, ownJob("time-detached"), detach+"detach server 2\nsleep 60", 8)
 		jobPID(t, dir, "server")
 		ended(t, runner)
 		gone(t, dir, "server")
 	})
 	t.Run("no runner", func(t *testing.T) {
-		const job = "20991231-000000-0000dea3"
+		job := ownJob("20991231-000000-0000dea3")
 		dir, run, runner := startJob(t, job, detach+"detach server 2\necho $$ > $D/shell; exec sleep 60", 0)
 		shell, server := jobPID(t, dir, "shell"), jobPID(t, dir, "server")
 		noted(t, run, server)
@@ -188,7 +189,7 @@ func TestDaemonsEndWithTheirJob(t *testing.T) {
 		gone(t, dir, "server")
 	})
 	t.Run("ended by itself", func(t *testing.T) {
-		dir, run, runner := startJob(t, "20991231-000000-0000fee2", detach+"detach server 2\nsleep 5", 0)
+		dir, run, runner := startJob(t, ownJob("20991231-000000-0000fee2"), detach+"detach server 2\nsleep 5", 0)
 		server := jobPID(t, dir, "server")
 		noted(t, run, server)
 		ended(t, runner)

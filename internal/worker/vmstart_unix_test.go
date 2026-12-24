@@ -17,7 +17,8 @@ import (
 // it started, never the VM: other jobs run in it. The next job, which may
 // come before the VM answers, starts no second one.
 func TestStopLeavesTheLinuxVMTheJobStarted(t *testing.T) {
-	const self, job = "^TestStopLeavesTheLinuxVMTheJobStarted$", "stop-vmstarter"
+	const self = "^TestStopLeavesTheLinuxVMTheJobStarted$"
+	job := ownJob("stop-vmstarter")
 	if os.Getenv("TAKT_TEST_STARTS_VM") != "" { // the job's runner
 		if err := startLinuxVMDetached(); err != nil {
 			t.Fatal(err)
