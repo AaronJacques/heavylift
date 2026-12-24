@@ -76,6 +76,7 @@ still travel encrypted to the selected worker.
 ## What leaves your machine, and what doesn't
 
 - **Your code** goes to the coordinator as a git snapshot, and from there to the worker that runs the job. It never leaves your fleet. The git history goes along, unless `takt.yml` has an [`exclude`]({{ '/takt-yml/' | relative_url }}#files-that-stay-on-your-machine): then only the working tree goes, without the files it names. Those reach neither the coordinator nor a worker. `takt.yml` itself travels, so the patterns can be read there.
+- **[Data folders]({{ '/takt-yml/' | relative_url }}#data-folders)** that `takt.yml` names go to the machine that runs the job, through the coordinator, which passes them on and keeps nothing. That machine keeps them for later jobs, for 30 days after the last one. Files that `exclude` names or that look like keys or passwords stop the whole folder before anything is sent. A folder no `data` names never leaves: git ignores it, and so does Takt.
 - **Secrets** go to the coordinator sealed to the one worker that runs the job. The coordinator can't read them. See [Keep secrets]({{ '/secrets/' | relative_url }}).
 - **Machine statistics** (CPU, memory, disk, network) go from each worker to its own coordinator, for the dashboard and the scheduler. Nowhere else.
 - **Agents.** Teaching your agents runs their own CLIs (`claude mcp add`, `codex mcp add`) and writes files in their folders. Takt itself sends nothing. `--no-agents` skips it.

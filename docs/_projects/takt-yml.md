@@ -58,6 +58,7 @@ Over MCP, `run` takes `job` instead of `command`: `{"job": "test", "work_dir": "
 | `windows` | What the project's Windows jobs need. See [Windows jobs](#windows-jobs). |
 | `with` | Other local git repositories every job builds against, one or a list, relative to `takt.yml`'s folder or absolute. See [Build against another local repository](#build-against-another-local-repository). |
 | `exclude` | Versioned files that never leave the submitting machine, one or a list, as in `.gitignore`. See [Files that stay on your machine](#files-that-stay-on-your-machine). |
+| `data` | Folders git ignores that every job needs, one or a list, relative to `takt.yml`'s folder. Better under the jobs that read them. See [Data folders](#data-folders). |
 | `move` | Project commands the hook should move into a Takt job. Uses the same patterns as `local`. |
 | `local` | Commands the agents' hook lets run in the agent's session, one or a list. See [Commands that stay local](#commands-that-stay-local). |
 | `hook` | What the agents' hook does with heavy work started in an agent's session: `rewrite` (the default) runs it as a Takt job in place, `deny` refuses it with the `takt run` line to use. `TAKT_HOOK=deny` in the environment does the same for every project. See [the hook](/hook/). |
@@ -79,6 +80,7 @@ Over MCP, `run` takes `job` instead of `command`: `{"job": "test", "work_dir": "
 | `secrets` | This job's own secrets, on top of the top-level ones. |
 | `artifacts` | Paths, globs or folders copied back to the working directory after the job, passed or failed. |
 | `with` | This job's own local repositories to build against, on top of the top-level ones. |
+| `data` | This job's own data folders, on top of the top-level ones. See [Data folders](#data-folders). |
 
 Flags on the command line win over a job's keys. `--feature`, `--env`, `--artifact` and `--with` add to them. Every job gets `TAKT_JOB_ID`, `TAKT_CORES` and `TAKT_MEM_MB` in its environment, so parallel suites can size themselves, and the well-known worker counts (`PARALLEL_WORKERS`, `OMP_NUM_THREADS`, `CARGO_BUILD_JOBS`, `GOMAXPROCS`, `MAKEFLAGS=-jN`, `CMAKE_BUILD_PARALLEL_LEVEL`, `PYTEST_XDIST_AUTO_NUM_WORKERS`) set to its cores unless `env:` or `--env` sets them (see [CPU](/scheduling/#cpu)).
 
@@ -180,6 +182,56 @@ A `takt.yml` elsewhere that can't be read, or in a clone with a list a worktree 
 Another clone, a colleague's for example, knows the list once it has fetched a branch with it. A clone that never fetched one sends everything.
 
 If the project was sent before, see [Files you already sent](/secrets/#files-you-already-sent).
+
+## Data folders
+
+A job gets the files git tracks, and none that git ignores. A training set or a set of sample images usually belongs to the second kind. Name its folder under `data`, and Takt brings it to the machine that runs the job:
+
+```yaml
+jobs:
+  train:
+    run: python train.py
+    data: data/images        # one or a list, relative to this file's folder
+```
+
+```sh
+# .gitignore
+data/images/
+```
+
+The job finds the folder where it is in your checkout. The first run sends all of it, which can take hours for a big one. After that only files with new content go, and a renamed or deleted file sends nothing. Each run says what it did, and so does the job's log:
+
+```text
+takt: data/images: 6722 files (28.0 GB) checked, 3 hashed, the rest unchanged since last time
+takt: data/images: on win-pc: 6722 files (28.0 GB) checked, 3 sent (6.1 MB), 6719 already there, 4.1s
+```
+
+`takt run` submits the job once all of its data is there and checked, and says what it waits for until then. Press Ctrl+C at any time, or lose the connection: what arrived stays, and the next run goes on from there. To send a big folder ahead of the first job, run `takt data push train`. `takt data push --verify` reads every file on both sides, and sends again what is damaged. `takt data status` lists what each machine has.
+
+Put `data` under the jobs that read it. At the top it holds for every job, and a lint job would wait for 28 GB too.
+
+| Case | What Takt does |
+| :--- | :--- |
+| Files in the folder that git neither tracks nor ignores | Sends nothing, and names the line for `.gitignore`: they would travel twice. Versioned files in the folder go with it. |
+| Files that [`exclude`](#files-that-stay-on-your-machine) names | Sends nothing. `exclude` always wins, a list in another branch or worktree included. |
+| Files that look like keys or passwords (`.env`, `id_rsa`, a private key inside a file) | Sends nothing, and names them. Pass such values as [secrets](#secrets). |
+| Links in the folder | Sends nothing, and names the link: Takt follows none, so nothing from outside the folder can go along. |
+| `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`, empty folders | Leaves them out. |
+| A file that changes while it is read or sent | Reads the folder again, up to three times. A job never gets half of one state and half of another. |
+| A linked worktree without the folder | Uses the main checkout's, and says so. |
+| Submodules, `artifacts` in the folder, one data folder in another, `../`, wildcards | Refuses them. |
+
+What the job sees:
+
+- In a container the folder is read-only. A job on Windows, macOS or Linux itself gets a copy of its own, which goes with the job. Write results elsewhere and bring them back with `artifacts`.
+- All files have the same time, 1 January 2000, and none is executable. Tools that look for changes by file times don't notice new data, so have them compare content.
+- `--here` jobs use the folder in your checkout. Windows VMs don't get data folders yet: use a container job or `--feature windows-native`.
+
+A machine keeps what it got. A folder no job used for 30 days goes, and sooner when the disk runs short or unused ones take more than 100 GB or a fifth of it. The next run sends it again. A machine takes a folder only if 5% of its disk stays free. A Windows PC that runs both container and Windows jobs with the same data keeps it twice, once in WSL and once on Windows.
+
+If your own machine can run the job too, its worker gets the folder as well, without a second copy where the disk can clone files (APFS, Btrfs, XFS). A [fallback machine](/scheduling/#fallback-machines) can then stand in when the others are away. That one goes after 7 days unused.
+
+Update Takt on the coordinator and the workers first. An older coordinator or worker is named in the message, but an older `takt run` ignores `data` with a warning, and its jobs start without the folder.
 
 ## Secrets
 

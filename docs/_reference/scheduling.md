@@ -47,6 +47,7 @@ A machine is **feasible** for a job only if all of these hold:
 - **Room now.** The machine has memory, CPU and GPU memory for it at this moment ([admission control](#admission-control)).
 - **Limits per kind.** At most two macOS VMs per Mac and two Windows VMs per host.
 - **Disk.** At least 5% of the disk its jobs write to is free.
+- **Data.** It has all of the job's [data folders](/takt-yml/#data-folders), whole and checked. They go to a machine before the job is submitted: one that has them already, else a regular one that is awake, else one Takt wakes for it. If no machine has them any more for 5 minutes, the job ends and says to run it again.
 
 A request no machine can ever satisfy is clamped to the most the biggest feasible machine could give, and the job says so when it asked for that size (`--mem`); a size Takt chose itself, such as a Windows job's 4 GB, is clamped without a word. A job whose needs no machine has, and no setting could give, is rejected at submit with the reason.
 
@@ -164,6 +165,8 @@ A machine set to `--fallback on` (a laptop someone works on) stands in for the o
 | offline without a word | after 2 minutes |
 
 A machine that is away or asleep counts with what it could do when it last had Docker: Docker and WSL 2 often go a moment before the link when a machine shuts down. One that is online with its Docker down is there, and container jobs wait for it. After 5 minutes online without Docker, that machine counts as one that has none, until Docker runs there again: Takt doesn't wake it for container jobs, and the fallback machine doesn't stand in for it. New container jobs are still taken, and wait for it: *waits for win-pc, which had no Docker when it was last up (14:02): start Docker there, or run the job again with --machine laptop*. An hour after it was last up, Takt counts on it once more: it wakes the machine to look again, or the fallback machine takes the job when it can't. A machine woken for a job stays awake for it for up to an hour, so a Docker that is slow to start gets its time.
+
+For a job with [data folders](/takt-yml/#data-folders), only a regular machine that has them counts. If only the fallback machine has them, it runs the job.
 
 A job that uses a GPU (a GPU feature, `--gpu-mem`, or a devcontainer that requires one) never goes to a fallback machine, and neither does one no regular machine could ever run. `--machine` and `--here` still send work there, GPU jobs with `--machine` excepted. Overflow workers come first. The job's log and `takt status` say what happened: *on the fallback machine laptop: win-pc is offline since 14:02*.
 

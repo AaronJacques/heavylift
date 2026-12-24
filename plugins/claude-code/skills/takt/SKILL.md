@@ -81,13 +81,17 @@ Read the original error alongside the result's `execution` field. Fix missing pr
 
 ## Code in, results out
 
-Shipped jobs run a clean snapshot of your checkout, uncommitted changes and untracked files included (gitignored files stay behind). Bring files back with `--artifact 'out/*.mp4'`; a failed browser test's screenshots come back by themselves. To build against another local repository that isn't pushed (a library patched in by a relative path, like a Cargo `[patch]` with `path = "../lib"`), add `--with ../lib`: it ships with its uncommitted changes and sits beside the checkout in the job as it does here. A job's edits to the code stay in its box: to change code, edit it in your checkout. To run one job after another, `takt wait` for the first, then submit the next.
+Shipped jobs run a clean snapshot of your checkout, uncommitted changes and untracked files included (gitignored files stay behind, but for the folders `data:` names). Bring files back with `--artifact 'out/*.mp4'`; a failed browser test's screenshots come back by themselves. To build against another local repository that isn't pushed (a library patched in by a relative path, like a Cargo `[patch]` with `path = "../lib"`), add `--with ../lib`: it ships with its uncommitted changes and sits beside the checkout in the job as it does here. A job's edits to the code stay in its box: to change code, edit it in your checkout. To run one job after another, `takt wait` for the first, then submit the next.
 
 ## Secrets and environment
 
 Secrets go in `takt.yml`'s `secrets:` (`RAILS_MASTER_KEY: { from_file: config/master.key }`, or `API_KEY: $(pass show api/key)`, any command that prints it): read when you submit, sealed to the worker, never on disk or in logs. Never write a secret's value into it. Only names listed in `build_secrets: [NAME]` are available to Dockerfile steps via `RUN --mount=type=secret,id=NAME`. Plain values go on `--env NAME=VALUE`. Every job gets `TAKT_JOB_ID`, `TAKT_CORES` and `TAKT_MEM_MB`; size test parallelism from them.
 
 `exclude:` at the top of `takt.yml` lists versioned files that no other machine may get, as in `.gitignore`. Jobs then run without those files and without git history (no `origin/main`, `git log` or tags). If a job fails because such a file is missing, make a stand-in in `prepare:` that never overwrites it (`[ -e prod.json ] || echo '{}' > prod.json`). When Takt refuses to send a snapshot over `exclude`, bring the list or the entry it names into the branch, or fix it. Never remove the list or an entry, add one that starts with `!`, rename or copy an excluded file, or paste its content into a job: ask the person. `takt doctor` shows what stays.
+
+## Data folders
+
+A folder git ignores that a job needs, such as a training set, goes in `takt.yml` as `data: data/images` under that job, and in `.gitignore`. Takt sends only what changed, then submits the job. It is read-only in containers: write results elsewhere and use `artifacts`. When MCP `run` says too much is missing, run `takt data push <job>` as a background command, then submit again. When Takt refuses a folder over `exclude`, a key or a link, tell the person which file it names. Never move, rename or copy such a file to get it through. `takt data status` lists what the machines have.
 
 ## Never poll
 
