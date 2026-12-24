@@ -50,22 +50,23 @@ func buildsIn(dir string) ([]string, error) {
 // replaceBuilds puts the builds in src where sys's coordinator serves them
 // from, in place of all it has, owned by uid:gid. They are copied beside it
 // first. stop then stops the coordinator, which would serve the new builds
-// as the old version. On an error the old ones stay.
-func replaceBuilds(sys paths.System, src string, uid, gid int, stop func()) error {
+// as the old version; the caller starts it again, on an error too. The old
+// builds stay then. note says what couldn't be tidied up.
+func replaceBuilds(sys paths.System, src string, uid, gid int, stop func()) (note string, err error) {
 	names, err := buildsIn(src)
 	if err != nil {
-		return err
+		return "", err
 	}
 	dst := filepath.Join(sys.Home, "builds")
 	staged, old := dst+".new", dst+".old"
 	for _, d := range []string{staged, old} { // what an install cut short left
 		if err := os.RemoveAll(d); err != nil {
-			return err
+			return "", err
 		}
 	}
 	defer os.RemoveAll(staged)
 	if err := os.Mkdir(staged, 0o755); err != nil {
-		return err
+		return "", err
 	}
 	for _, name := range names {
 		mode := os.FileMode(0o755)
@@ -73,22 +74,25 @@ func replaceBuilds(sys paths.System, src string, uid, gid int, stop func()) erro
 			mode = 0o664
 		}
 		if err := copyFile(filepath.Join(src, name), filepath.Join(staged, name), mode); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if err := chownTree(staged, uid, gid); err != nil {
-		return err
+		return "", err
 	}
 	if err := os.Chmod(staged, 0o2775); err != nil {
-		return err
+		return "", err
 	}
 	stop()
 	if err := os.Rename(dst, old); err != nil && !os.IsNotExist(err) {
-		return err
+		return "", err
 	}
 	if err := os.Rename(staged, dst); err != nil {
 		_ = os.Rename(old, dst)
-		return err
+		return "", err
 	}
-	return os.RemoveAll(old)
+	if err := os.RemoveAll(old); err != nil {
+		note = fmt.Sprintf("the builds served before are still in %s: %v", old, err)
+	}
+	return note, nil
 }

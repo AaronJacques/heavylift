@@ -413,3 +413,55 @@ func TestTheLinuxVMStopsWithItsWorker(t *testing.T) {
 		t.Errorf("the VM wasn't stopped after the worker:\n%s", log)
 	}
 }
+
+// takt uninstall finds what an install that failed halfway left, by its
+// marker. An install of the person's own is still theirs until it has moved.
+func TestAFailedInstallCanBeUninstalled(t *testing.T) {
+	for _, moves := range []bool{false, true} {
+		m := newFakeMac(t)
+		m.program("dseditgroup", "exit 1") // just after the account is made
+		if moves {
+			m.write(filepath.Join(m.home(), "Library", "LaunchAgents", WorkerLabel+".plist"), "")
+		}
+		if _, err := m.install(Options{CoordinatorOnly: true}); err == nil {
+			t.Fatal("installed without the group")
+		}
+		paths.ReloadSystem()
+		if _, found := paths.SystemInstall(); found == moves {
+			t.Errorf("with an install of the person's own %v: uninstall finds it %v", moves, found)
+		}
+	}
+	m := newFakeMac(t)
+	m.write(filepath.Join(m.home(), "Library", "LaunchAgents", WorkerLabel+".plist"), "")
+	if err := os.Remove(m.exe); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.install(Options{CoordinatorOnly: true}); err == nil {
+		t.Fatal("installed a program that isn't there")
+	}
+	paths.ReloadSystem()
+	if _, found := paths.SystemInstall(); !found {
+		t.Error("after the move, uninstall finds nothing")
+	}
+}
+
+// Builds that can't be put in place don't leave the fleet without its
+// coordinator.
+func TestACoordinatorStartsAgainWithoutItsNewBuilds(t *testing.T) {
+	m := newFakeMac(t)
+	m.wasWorker("https://127.0.0.1:7743")
+	src := filepath.Join(m.root, "new-builds")
+	m.write(filepath.Join(src, "takt-linux-amd64"), "new")
+	m.write(filepath.Join(src, "VERSION"), model.BuildVersion)
+	m.program("launchctl", `case "$*" in print*) exit 1;; "bootout system/`+CoordinatorLabel+`") /bin/chmod 555 '`+m.sys.Home+`';; esac`)
+	_, err := m.install(Options{Builds: src})
+	if cerr := os.Chmod(m.sys.Home, 0o755); cerr != nil {
+		t.Fatal(cerr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "the fleet's builds") {
+		t.Fatalf("it ended with %v", err)
+	}
+	if log := m.log(); !strings.HasSuffix(log, "launchctl bootstrap system "+DaemonPlistPath(CoordinatorLabel)+"\n") {
+		t.Errorf("the coordinator wasn't started again:\n%s", log)
+	}
+}

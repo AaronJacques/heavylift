@@ -64,7 +64,7 @@ func Install(o Options) (_ paths.System, _ Result, err error) {
 	if euid() != 0 {
 		return paths.System{}, res, ErrNeedAdmin
 	}
-	sys, _ := installedOrNew()
+	sys, had := installedOrNew()
 	if o.Builds != "" {
 		if err := CheckBuilds(o.Builds); err != nil {
 			return sys, res, err
@@ -99,6 +99,14 @@ func Install(o Options) (_ paths.System, _ Result, err error) {
 	if note != "" {
 		res.Notes = append(res.Notes, note)
 	}
+	// The marker comes first on a new Mac: takt uninstall finds by it what an
+	// install that fails from here on leaves. With an install of the person's
+	// own it waits until that has moved, whose services would read it.
+	if !had && !personHasInstall(o.person()) {
+		if err := paths.WriteSystem(sys); err != nil {
+			return sys, res, err
+		}
+	}
 	uid, gid, err := ensureMacAccount(sys)
 	if err != nil {
 		return sys, res, err
@@ -116,6 +124,11 @@ func Install(o Options) (_ paths.System, _ Result, err error) {
 		}
 		res.Migrated, res.Notes = m.moved, append(res.Notes, m.notes...)
 		coordinator = coordinator || m.coordinator
+	}
+	if !had { // where the cache is, too, once an install has moved
+		if err := paths.WriteSystem(sys); err != nil {
+			return sys, res, err
+		}
 	}
 	if o.WorkerOnly && !o.Coordinator {
 		// A worker of another machine's fleet: never a coordinator here, and
@@ -170,10 +183,23 @@ func Install(o Options) (_ paths.System, _ Result, err error) {
 		res.Notes = append(res.Notes, err.Error())
 	}
 	if o.Builds != "" && coordinator {
-		// It starts again below.
-		stop := func() { _ = exec.Command("launchctl", "bootout", "system/"+CoordinatorLabel).Run() }
-		if err := replaceBuilds(sys, o.Builds, uid, gid, stop); err != nil {
+		// It starts again below, or here when something fails before that.
+		stopped := false
+		stop := func() {
+			_ = exec.Command("launchctl", "bootout", "system/"+CoordinatorLabel).Run()
+			stopped = exists(DaemonPlistPath(CoordinatorLabel))
+		}
+		defer func() {
+			if err != nil && stopped {
+				_ = bootstrap(CoordinatorLabel)
+			}
+		}()
+		note, err := replaceBuilds(sys, o.Builds, uid, gid, stop)
+		if err != nil {
 			return sys, res, fmt.Errorf("the fleet's builds: %w", err)
+		}
+		if note != "" {
+			res.Notes = append(res.Notes, note)
 		}
 	}
 	res.Notes = append(res.Notes, GrantPeople(sys)...)
@@ -609,6 +635,18 @@ func writeSudoers(path string, sys paths.System) error {
 		return fmt.Errorf("the sudo rule for --here jobs didn't check out: %s", strings.TrimSpace(string(out)))
 	}
 	return os.Rename(tmp, path)
+}
+
+// personHasInstall says whether person has a Takt of their own for
+// migrateMac to move, or something of it.
+func personHasInstall(person string) bool {
+	home, _, _, err := LookupPerson(person)
+	if err != nil || person == "" {
+		return false
+	}
+	agents, _ := filepath.Glob(filepath.Join(home, "Library", "LaunchAgents", "now.takt.*.plist"))
+	return len(agents) > 0 || slices.ContainsFunc([]string{filepath.Join("Library", "Application Support", "takt"), filepath.Join(".local", "state", "takt"), filepath.Join(".config", "takt", "worker.json")},
+		func(p string) bool { return exists(filepath.Join(home, p)) })
 }
 
 type migration struct {
