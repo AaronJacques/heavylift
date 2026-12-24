@@ -497,6 +497,9 @@ func projectChecks(dir string) (project string, out []check) {
 		out = append(out, mk("takt.yml", checkInfo, "No takt.yml. It's optional: takt init writes one to fill in.", ""))
 	case cfg != nil:
 		out = append(out, mk("takt.yml", checkOK, fmt.Sprintf("takt.yml: %s", plural(len(cfg.JobNames()), "job")), ""))
+		for _, w := range cfg.Warnings {
+			out = append(out, mk("takt.yml", checkWarning, w, ""))
+		}
 	}
 	if cfgErr != nil {
 		return project, out // the list may be what can't be read

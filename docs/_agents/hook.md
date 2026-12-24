@@ -82,7 +82,9 @@ What carries over into the job:
 
 The hook looks through `&&`, pipes, `bash -c '...'`, heredocs, `bundle exec`, `npx`, `uv run`, `timeout`, `nohup`, `setsid` and the like.
 
-It judges a command by the program it starts. It never opens a script the command runs or guesses from a task-runner target or a package script's name: `bash ci.sh`, `./bin/ci`, `node shoot.mjs`, `make test`, `just ci` and `npm run e2e` run as usual. A project names its own wrappers, scripts and targets under [`move`]({{ '/takt-yml/#project-commands-that-need-a-job' | relative_url }}) in `takt.yml`, and the hook moves those.
+It judges a command by the program it starts. It never opens a script the command runs or guesses from a task-runner target or a package script's name: `bash ci.sh`, `./bin/ci`, `node shoot.mjs`, `make test`, `just ci` and `npm run e2e` run as usual. A project names its own wrappers, scripts and targets under [`move`]({{ '/takt-yml/#project-commands-that-need-a-job' | relative_url }}) in `takt.yml`, and the hook moves those. A command that has a job in `takt.yml` goes under [that job's `move`]({{ '/takt-yml/#a-command-that-has-a-job' | relative_url }}): typed by an agent, it becomes `takt run <job>`, with the GPU, the time limit, the artifacts and the data the job declares.
+
+The hook moves one command of a line, the first heavy one. In `npm test && npm run e2e` the second runs in the session, so agents give each its own line.
 
 A command inside a Takt job is the job's own work and runs. If the hook can't read the event, it lets the command run. So does every command of a session that sees no fleet: one on a machine that hasn't joined, or one with a HOME of its own, such as a bot's sandbox.
 
@@ -121,6 +123,7 @@ Where a line can't be rewritten in place, the hook denies it and gives the exact
 | :--- | :--- |
 | Heavy work inside `bash -c '...'` or a heredoc, or over `ssh` | The `takt run` line to use |
 | A sleep loop that waits on a Takt job | `takt wait <id>` |
+| A job's own command with something added, such as one test file | `takt run <job>`, and how to run the command with those arguments |
 | A loop that greps `takt logs <id>` for a line | `takt logs <id> --until '<regex>'`, with the job's id, for the agent to put its own pattern in |
 
 ```text

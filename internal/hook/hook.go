@@ -210,29 +210,53 @@ func deniedCommand(command, cwd string) (*Finding, string, string, bool) {
 	// stays here.
 	// Project wrappers may be opaque to the built-in classifier. Look up
 	// move rules after cd, once per directory across both passes.
-	rules := map[string][]string{}
-	check := func(local []string) *Finding {
-		k := checker{dir: cwd, local: local, vars: map[string]string{}, move: func(dir string) []string {
+	rules := map[string]projectRules{}
+	check := func(local []string, more bool) *Finding {
+		k := checker{dir: cwd, local: local, more: more, vars: map[string]string{}, project: func(dir string) projectRules {
 			if _, ok := rules[dir]; !ok && dir != "" {
-				rules[dir] = nil
-				if cfg, _, err := config.FindAndLoad(dir); err == nil && cfg != nil {
-					rules[dir] = cfg.Move
-				}
+				rules[dir] = rulesAt(dir)
 			}
 			return rules[dir]
 		}}
 		return k.check(command, "", 0)
 	}
-	heavy := check(nil)
-	if heavy == nil {
-		return nil, "", "", false
+	// A job's command with more words only counts when nothing on the line
+	// can be moved.
+	for _, more := range []bool{false, true} {
+		heavy := check(nil, more)
+		if heavy == nil {
+			continue
+		}
+		dir := cwd
+		if heavy.At != "" && inRepository(heavy.At) {
+			dir = heavy.At
+		}
+		project, local, mode, noImage := projectAt(dir)
+		if f := check(local, more); f != nil {
+			return f, project, mode, noImage
+		}
 	}
-	dir := cwd
-	if heavy.At != "" && inRepository(heavy.At) {
-		dir = heavy.At
+	return nil, "", "", false
+}
+
+// rulesAt are what the takt.yml that holds for dir moves.
+func rulesAt(dir string) (r projectRules) {
+	cfg, root, err := config.FindAndLoad(dir)
+	if err != nil || cfg == nil {
+		return r
 	}
-	project, local, mode, noImage := projectAt(dir)
-	return check(local), project, mode, noImage
+	r.move = cfg.Move
+	if root != filepath.Clean(dir) {
+		return r
+	}
+	for _, name := range cfg.JobNames() {
+		for _, typed := range cfg.Jobs[name].Move {
+			if cmds := parse(typed); len(cmds) == 1 {
+				r.jobs = append(r.jobs, jobRule{name, cmds[0].texts()})
+			}
+		}
+	}
+	return r
 }
 
 // commandText takes the command as a string, or as Codex's argv list.
@@ -303,6 +327,9 @@ func Reason(f *Finding, project string) string {
 	if f.Poll {
 		return pollReason(f)
 	}
+	if f.More {
+		return moreReason(f, project)
+	}
 	var b strings.Builder
 	if f.Over != "" {
 		b.WriteString("Takt: this starts " + f.Kind + " on " + f.Over + " over ssh, where the scheduler can't see it. ")
@@ -321,6 +348,20 @@ func Reason(f *Finding, project string) string {
 	b.WriteString("If it may run longer than your shell tool's timeout, start it as a background command and wait for its notification, never a sleep loop. ")
 	b.WriteString("If this project keeps such a command local on purpose, it lists it under local: in takt.yml.")
 	return b.String()
+}
+
+// moreReason is what the agent reads when it typed a job's command with more
+// words: the job, and both ways to run the command with those words.
+func moreReason(f *Finding, project string) string {
+	whole, typed := *f, *f
+	whole.Env, whole.Exported = nil, nil
+	typed.Job = ""
+	return "Takt: this is the command of the project's job " + f.Job + " with something added, and the job runs without that. The whole job is:\n\n" +
+		"  " + Suggest(&whole, project) + "\n\n" +
+		"To run it with your own arguments, leave takt.yml as it is: take the command under run: of jobs." + f.Job + " there, add them, and start it with takt run --, before the -- a flag for each thing the job asks for (--feature for runs-on, --gpu-mem, --env, --artifact). " +
+		"If it has to run in this checkout, on this machine:\n\n" +
+		"  " + strings.Replace(Suggest(&typed, project), "takt run ", "takt run --here ", 1) + "\n\n" +
+		"If this project keeps such a command local on purpose, it lists it under local: in takt.yml."
 }
 
 // Rewrite is the agent's command line with its heavy command run as a
@@ -363,6 +404,9 @@ func Suggest(f *Finding, project string) string {
 // the job's first line tells.
 func takeLine(f *Finding, project string, rewrite bool, fromHook string) string {
 	parts := []string{"takt run --name " + dquote(project+": "+f.What)}
+	if f.Job != "" {
+		parts = []string{"takt run"} // the job has its name, its needs and its command
+	}
 	switch {
 	case f.Dir == "" || (rewrite && f.DirFromCd):
 	case f.DirFromCd:
@@ -394,6 +438,9 @@ func takeLine(f *Finding, project string, rewrite bool, fromHook string) string 
 	}
 	if fromHook != "" {
 		parts = append(parts, "--from-hook "+fromHook)
+	}
+	if f.Job != "" {
+		return strings.Join(append(parts, f.Job), " ")
 	}
 	parts = append(parts, "--", strings.TrimSuffix(strings.TrimSpace(f.Run), "&"))
 	return strings.TrimSpace(strings.Join(parts, " "))

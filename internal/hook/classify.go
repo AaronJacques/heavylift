@@ -3,6 +3,7 @@ package hook
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -13,7 +14,11 @@ type Finding struct {
 	Run  string   // the command to hand Takt, as typed
 	Env  []string // NAME=VALUE assignments it was typed with
 	What string   // a short name for the job: a test file, "cargo test"
-	Over string   // the host when it ran over ssh
+	Job  string   // the takt.yml job that has this command under its move
+	// More says the command has words that Job's move doesn't: the job would
+	// run without them, so it is named and not started.
+	More bool
+	Over string // the host when it ran over ssh
 	// Exported are the variables the line set before it (export A=x;
 	// A=x;), by name: the suggestion passes them with --env NAME, so their
 	// values (a token) never show in it.
@@ -63,12 +68,52 @@ func CheckIn(src string, local []string, dir string) *Finding {
 // variables it set, which a job moved out of it takes along.
 type checker struct {
 	local    []string
-	move     func(string) []string
-	dir      string            // where relative paths are, "" when unknown
-	vars     map[string]string // NAME=value set earlier in the line
-	cdTyped  string            // the last cd's directory as typed
-	cdAt     string            // and resolved, "" when it couldn't be
-	exported []string          // the names the line set, in order
+	project  func(string) projectRules // what the project of a directory moves
+	more     bool                      // look for a job's command with more words too (Finding.More)
+	dir      string                    // where relative paths are, "" when unknown
+	vars     map[string]string         // NAME=value set earlier in the line
+	cdTyped  string                    // the last cd's directory as typed
+	cdAt     string                    // and resolved, "" when it couldn't be
+	exported []string                  // the names the line set, in order
+}
+
+// projectRules are what a project's takt.yml moves, seen from one directory.
+type projectRules struct {
+	move []string
+	jobs []jobRule // only in takt.yml's own folder, where its commands are typed
+}
+
+// jobRule is one command under a job's move.
+type jobRule struct {
+	job   string
+	words []string
+}
+
+// job is the takt.yml job that words, a command from its program on, start,
+// "" for none.
+func (k *checker) job(words, env []string) string {
+	// A cd that couldn't be followed may have led to another project.
+	if k.project == nil || k.cdTyped != "" && k.cdAt == "" {
+		return ""
+	}
+	for _, r := range k.project(k.dir).jobs {
+		n := len(r.words)
+		if n == 0 || len(words) < n || strings.TrimPrefix(words[0], "./") != strings.TrimPrefix(r.words[0], "./") || !slices.Equal(words[1:n], r.words[1:]) {
+			continue
+		}
+		switch {
+		case !k.more:
+			// What it writes would stay behind in the job's own checkout.
+			if len(words) == n && !writesBack("", nil, env) {
+				return r.job
+			}
+		case len(words) > n && n == 1 && !strings.Contains(words[0], "/"):
+			// make is a job, and make lint another command.
+		case !asksForHelp(words[n:]) && !writesBack(progName(words[0]), words[1:], env):
+			return r.job
+		}
+	}
+	return ""
 }
 
 func (k *checker) check(src string, over string, depth int) *Finding {
@@ -139,10 +184,23 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 	// isn't an assignment (those become --env) or a word that only makes
 	// sense in a shell (nohup, time, exec).
 	start, leading := -1, true
+	alone := true // nothing before it that changes how it runs (sudo, npx)
 	for i < len(w) {
 		prog := progName(w[i])
 		if start < 0 && !keywords[w[i]] && !(leading && assignment.MatchString(w[i])) && !detach[prog] {
 			start = i
+		}
+		if start >= 0 && over == "" && (alone || k.more) {
+			if job := k.job(w[i:], env); job != "" {
+				if allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local) {
+					return nil
+				}
+				f := &Finding{Kind: "a project command", Run: c.raw(start), Env: env, What: job, Job: job, More: k.more}
+				if !k.more {
+					k.placed(f, c, start, depth)
+				}
+				return f
+			}
 		}
 		switch {
 		case keywords[w[i]]:
@@ -157,7 +215,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			// its own arguments. A project sends a hook's heavy step to
 			// Takt itself, with takt run in the hook.
 			return nil
-		case k.move != nil && start >= 0 && prog != "ssh" && prog != "autossh" && allowedLocally(w[i:], k.move(k.dir)):
+		case k.project != nil && start >= 0 && prog != "ssh" && prog != "autossh" && allowedLocally(w[i:], k.project(k.dir).move):
 			if over == "" && (allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local)) {
 				return nil
 			}
@@ -168,6 +226,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			return f
 		case hasKey(wrappers, prog):
 			leading = false
+			alone = alone && detach[prog]
 			i = skipOptions(w, i+1, wrappers[prog])
 			for prog == "env" && i < len(w) && assignment.MatchString(w[i]) {
 				i++
@@ -176,7 +235,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			leading = false
 			i = skipOptions(w, i+1, "-k -s --kill-after --signal") + 1 // and the duration
 		case isRunner(w, i):
-			leading = false
+			leading, alone = false, false
 			i = skipRunner(w, i)
 		case shells[prog]:
 			if shellSyntaxCheck(w, i+1) {

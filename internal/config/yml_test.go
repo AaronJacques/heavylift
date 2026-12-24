@@ -380,3 +380,54 @@ func TestNamedJobIsolation(t *testing.T) {
 		}
 	}
 }
+
+// A job's move names the commands the agents' hook runs as that job.
+func TestLoadYAMLJobMove(t *testing.T) {
+	load := func(body string) *Config {
+		t.Helper()
+		cfg, err := LoadYAML(filepath.Join(writeFiles(t, map[string]string{"takt.yml": body}), "takt.yml"))
+		if err != nil {
+			t.Fatalf("%s\n%v", body, err)
+		}
+		return cfg
+	}
+	cfg := load("jobs:\n  unit: { run: npm test, move: [npm test, ./bin/unit] }\n  e2e: { run: sh e2e.sh, move: npm run e2e }\n  lint: ruff check\n")
+	if got := cfg.Jobs["unit"].Move; !reflect.DeepEqual(got, []string{"npm test", "./bin/unit"}) {
+		t.Errorf("a list: %q", got)
+	}
+	if got := cfg.Jobs["e2e"].Move; !reflect.DeepEqual(got, []string{"npm run e2e"}) || cfg.Jobs["lint"].Move != nil || len(cfg.Warnings) != 0 {
+		t.Errorf("one: %q, warnings %q", got, cfg.Warnings)
+	}
+	// What can't be a job's command is left out and named, with its line. It
+	// is no error: that would stop every takt run in the project, the line
+	// the hook puts in place of an agent's command included.
+	for move, want := range map[string]string{
+		`"npm run e2e*"`:               "has a wildcard",
+		`npm run e2e ?`:                "has a wildcard",
+		`""`:                           "has an empty entry",
+		`true`:                         "expected the command to move",
+		`{ run: npm run e2e }`:         "expected a value or a list",
+		`[[npm run e2e]]`:              "expected a list of values",
+		`cd web && npm run e2e`:        "is more than one plain command",
+		`npm run e2e | tail`:           "is more than one plain command",
+		`CI=1 npm run e2e`:             "is more than one plain command",
+		`takt run e2e`:                 "the hook never moves a takt command",
+		`git push`:                     "the hook never moves a git command",
+		`npm  test`:                    "is job unit's already",
+		`[npm run e2e, npm run "x*y"]`: "has a wildcard",
+	} {
+		cfg := load("jobs:\n  unit: { run: npm test, move: npm test }\n  e2e:\n    run: sh e2e.sh\n    move: " + move + "\n")
+		if len(cfg.Warnings) != 1 || !strings.HasPrefix(cfg.Warnings[0], "takt.yml:5: jobs.e2e.move: ") ||
+			!strings.Contains(cfg.Warnings[0], want) || !strings.HasSuffix(cfg.Warnings[0], "; ignoring it") {
+			t.Errorf("move: %s\n%q", move, cfg.Warnings)
+		}
+		if got := cfg.Jobs["e2e"]; got.Run != "sh e2e.sh" || len(got.Move) != strings.Count(move, ",") || len(cfg.Jobs["unit"].Move) != 1 {
+			t.Errorf("move: %s\n%+v", move, got)
+		}
+	}
+	// So with move at the top, and a key that is no key.
+	cfg = load("move: { e2e: npm run e2e }\njobs:\n  e2e: { run: sh e2e.sh, moves: npm run e2e }\n")
+	if want := []string{"takt.yml:1: move: expected a value or a list; ignoring it", "takt.yml: ignoring jobs.e2e.moves (not a key Takt reads)"}; !reflect.DeepEqual(cfg.Warnings, want) || cfg.Move != nil {
+		t.Errorf("at the top: %q %q", cfg.Move, cfg.Warnings)
+	}
+}

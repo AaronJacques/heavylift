@@ -59,7 +59,7 @@ Over MCP, `run` takes `job` instead of `command`: `{"job": "test", "work_dir": "
 | `with` | Other local git repositories every job builds against, one or a list, relative to `takt.yml`'s folder or absolute. See [Build against another local repository](#build-against-another-local-repository). |
 | `exclude` | Versioned files that never leave the submitting machine, one or a list, as in `.gitignore`. See [Files that stay on your machine](#files-that-stay-on-your-machine). |
 | `data` | Folders git ignores that every job needs, one or a list, relative to `takt.yml`'s folder. Better under the jobs that read them. See [Data folders](#data-folders). |
-| `move` | Project commands the hook should move into a Takt job. Uses the same patterns as `local`. |
+| `move` | Project commands the hook should move into a Takt job as they are, without a job's needs. Uses the same patterns as `local`. For a command that has a job, use that [job's own `move`](#a-command-that-has-a-job). |
 | `local` | Commands the agents' hook lets run in the agent's session, one or a list. See [Commands that stay local](#commands-that-stay-local). |
 | `hook` | What the agents' hook does with heavy work started in an agent's session: `rewrite` (the default) runs it as a Takt job in place, `deny` refuses it with the `takt run` line to use. `TAKT_HOOK=deny` in the environment does the same for every project. See [the hook](/hook/). |
 | `jobs` | Named jobs: a command (`lint: bin/rubocop`) or the keys below. |
@@ -81,6 +81,7 @@ Over MCP, `run` takes `job` instead of `command`: `{"job": "test", "work_dir": "
 | `artifacts` | Paths, globs or folders copied back to the working directory after the job, passed or failed. |
 | `with` | This job's own local repositories to build against, on top of the top-level ones. |
 | `data` | This job's own data folders, on top of the top-level ones. See [Data folders](#data-folders). |
+| `move` | The commands the agents' hook runs as this job when an agent types one, one or a list. See [A command that has a job](#a-command-that-has-a-job). |
 
 Flags on the command line win over a job's keys. `--feature`, `--env`, `--artifact` and `--with` add to them. Every job gets `TAKT_JOB_ID`, `TAKT_CORES` and `TAKT_MEM_MB` in its environment, so parallel suites can size themselves, and the well-known worker counts (`PARALLEL_WORKERS`, `OMP_NUM_THREADS`, `CARGO_BUILD_JOBS`, `GOMAXPROCS`, `MAKEFLAGS=-jN`, `CMAKE_BUILD_PARALLEL_LEVEL`, `PYTEST_XDIST_AUTO_NUM_WORKERS`) set to its cores unless `env:` or `--env` sets them (see [CPU](/scheduling/#cpu)). On Linux and macOS, a job that runs in no container, VM or sandbox also gets `TAKT_RUN`, by which Takt finds what it left running when it is stopped (see [Safety](/safety/)); leave it as it is.
 
@@ -283,6 +284,31 @@ move:
 local: bin/ci --help
 ```
 
+### A command that has a job
+
+A command under the top-level `move` runs bare: in the project's image, with the project's secrets, and with none of the needs, artifacts or data folders a job declares. When there is a job for it, put the command under that job:
+
+```yaml
+jobs:
+  e2e:
+    run: bash scripts/e2e.sh npm run test:e2e
+    runs-on: browser
+    artifacts: test-results/
+    move: npm run test:e2e       # one or a list
+```
+
+An agent that types `npm run test:e2e` now gets `takt run e2e`. A `cd` into the project, variables, pipes and redirections around the command stay as they were typed.
+
+| Typed | What the hook does |
+| :--- | :--- |
+| Exactly the command, in `takt.yml`'s own folder | Starts the job. `nohup` and `time` in front stay, and `timeout` goes: the job has its own. |
+| The command with more words (`npm run test:e2e -- login.spec.js`), or behind `sudo` or `env` | Refuses it, unless the hook moves it anyway (`npm test -- a.test.js`). The agent reads the job's name and how to run the command with its own arguments, as a job or here. |
+| The command with `--help`, or with something that updates snapshots | As without the job's `move`. |
+| Anything under `local` | Runs it in the session. List single test files and the like there. |
+| The command from another folder, or over `ssh` | As without the job's `move`. |
+
+Write each command out as it is typed, without `*`, `cd`, variables or pipes. A command belongs to one job. A program's bare name, such as `make`, stands for that command alone: `make lint` still runs in the session. Without a coordinator to reach, `takt run` runs the job's `run` command in the checkout, outside the image, unless the job uses a GPU, or asks for isolation or another system.
+
 ## Windows jobs
 
 Declare what Windows jobs need once. Takt installs it into the project's own Windows image, and every Windows job starts from a fresh copy of it.
@@ -309,5 +335,7 @@ A key Takt doesn't know is named in one line and ignored, so a newer `takt.yml` 
 ```text
 takt: takt.yml:7: jobs.test.mem: "6Q" is not a size (use 512M or 6G)
 ```
+
+A `move` that Takt can't use only warns, in `takt run` and `takt doctor`, and is left out: an error would stop the commands the hook moves as well. An older Takt ignores a job's `move` with a warning too.
 
 Takt still reads a `takt.toml` from an earlier Takt, for now, and says so on every run that reads it. Next to a `takt.yml` it fills in only what `takt.yml` leaves out. `takt config migrate` writes the `takt.yml` for you.

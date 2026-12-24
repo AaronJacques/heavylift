@@ -40,6 +40,7 @@ type Job struct {
 	Artifacts  []string
 	With       []string // other local repositories it builds against, absolute
 	Data       []string // data folders it gets, slash-separated from takt.yml's folder
+	Move       []string // commands the agents' hook runs as this job when one is typed
 }
 
 var jobNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]*$`)
@@ -117,7 +118,7 @@ func LoadYAML(path string) (*Config, error) {
 			}
 		case "move":
 			if cfg.Move, err = p.list(v, "move"); err != nil {
-				return nil, err
+				p.note(err)
 			}
 		case "local":
 			if cfg.Local, err = p.list(v, "local"); err != nil {
@@ -140,6 +141,7 @@ func LoadYAML(path string) (*Config, error) {
 	if err := p.checkData(cfg); err != nil {
 		return nil, err
 	}
+	cfg.Warnings = append(cfg.Warnings, p.notes...)
 	if len(p.unknownKeys) > 0 {
 		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: ignoring %s (not a key Takt reads)", p.file, strings.Join(p.unknownKeys, ", ")))
 	}
@@ -191,7 +193,14 @@ type ymlParser struct {
 	unknownKeys  []string
 	meantExclude error                 // an unknown key that was meant to keep files here
 	dataAt       map[string]*yaml.Node // each data key, by its name
+	notes        []string              // values that were left out, and why
+	moves        map[string]string     // each command under a job's move, and that job
 }
+
+// note leaves a value out with a warning. An error would stop every takt run
+// in the project, the ones the hook puts in place of an agent's command
+// included.
+func (p *ymlParser) note(err error) { p.notes = append(p.notes, err.Error()+"; ignoring it") }
 
 func (p *ymlParser) errf(n *yaml.Node, key, format string, args ...any) error {
 	where := p.file
@@ -556,6 +565,8 @@ func (p *ymlParser) job(name string, n *yaml.Node) (Job, error) {
 			j.With, err = p.dirs(v, key)
 		case "data":
 			j.Data, err = p.data(v, key)
+		case "move":
+			j.Move = p.move(v, key, name)
 		default:
 			p.unknown(k, key)
 		}
@@ -567,6 +578,43 @@ func (p *ymlParser) job(name string, n *yaml.Node) (Job, error) {
 		return j, p.errf(n, at, "run is required (the command the job runs)")
 	}
 	return j, nil
+}
+
+// move takes the commands the hook runs as job, each one plain command as it
+// is typed. What can't be one is left out with a warning.
+func (p *ymlParser) move(n *yaml.Node, key, job string) []string {
+	l, err := p.list(n, key)
+	if err != nil {
+		p.note(err)
+		return nil
+	}
+	if p.moves == nil {
+		p.moves = map[string]string{}
+	}
+	var out []string
+	for _, c := range l {
+		words := strings.Fields(strings.TrimPrefix(c, "./"))
+		typed := strings.Join(words, " ")
+		other, taken := p.moves[typed]
+		switch {
+		case len(words) == 0:
+			p.note(p.errf(n, key, "has an empty entry"))
+		case typed == "true" || typed == "false":
+			p.note(p.errf(n, key, "expected the command to move, such as npm run e2e, got %s", c))
+		case strings.ContainsAny(c, "*?"):
+			p.note(p.errf(n, key, "%q has a wildcard, and a job runs one command: write each command out", c))
+		case strings.ContainsAny(c, "&|;<>()$`\n") || strings.Contains(words[0], "="):
+			p.note(p.errf(n, key, "%q is more than one plain command: leave out variables, cd, pipes and redirections, which may stand around it when it is typed", c))
+		case words[0] == "takt" || words[0] == "git":
+			p.note(p.errf(n, key, "%q: the hook never moves a %s command", c, words[0]))
+		case taken && other != job:
+			p.note(p.errf(n, key, "%q is job %s's already", c, other))
+		case !taken:
+			p.moves[typed] = job
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func (p *ymlParser) int(n *yaml.Node, key string) (int, error) {
