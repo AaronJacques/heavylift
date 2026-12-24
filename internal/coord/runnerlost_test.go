@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,42 @@ func TestAJobSurvivesItsMachineRestarting(t *testing.T) {
 	}
 }
 
+// A PC that shuts down slowly (Windows restarting for an update) ends the run
+// well before its link, so the worker still says that the run is gone. The
+// job is no failure then: it runs once more after the restart, and not
+// before, though its time ran out while the PC was away.
+func TestAJobSurvivesItsMachineShuttingDownSlowly(t *testing.T) {
+	f := newFakeWorker()
+	c, drop := fakeFleet(t, t.TempDir(), "win-pc", f)
+	asked := shippedJob()
+	asked.TimeoutSec = 3
+	j, err := c.Submit(asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedTimes(t, f, 1)
+	f.reboot()
+	waitFor(t, "the run's end to be noticed", 20*time.Second, func() bool {
+		log, _ := os.ReadFile(j.LogPath)
+		return strings.Contains(string(log), "to see whether win-pc is shutting down")
+	})
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateRunning {
+		t.Fatalf("while win-pc may be shutting down: %+v", got)
+	}
+	drop()
+	queued := jobIn(t, c, j.ID, model.StateQueued, 20*time.Second)
+	if queued.RunnerLost != 1 || queued.Retries != 0 || len(queued.TriedMachines) != 0 || !strings.Contains(queued.Reason, "shut down") {
+		t.Fatalf("got %+v", queued)
+	}
+	time.Sleep(3 * time.Second) // past its time limit
+	f.end(j.ID+"#1", worker.ExecResult{})
+	linkWorkerCalls(t, c, "win-pc", false, f.calls("win-pc"))
+	jobIn(t, c, j.ID, model.StateDone, 20*time.Second)
+	if s := f.starts(); len(s) != 2 {
+		t.Fatalf("started %v, want once before and once after", s)
+	}
+}
+
 // The same when the coordinator was away while the machine restarted.
 func TestAJobSurvivesItsMachineRestartingWithoutACoordinator(t *testing.T) {
 	stateDir := t.TempDir()
@@ -79,6 +116,7 @@ func TestAJobSurvivesItsMachineRestartingWithoutACoordinator(t *testing.T) {
 // A --here job isn't run again by itself, and a run that ends without a
 // result while its machine stayed connected is a failure like before.
 func TestARunnerLostOtherwiseIsNotRunAgain(t *testing.T) {
+	setFor(t, &ShutdownWait, 300*time.Millisecond)
 	here := shippedJob()
 	here.Here, here.WorkDir, here.Submitter = true, "/srv/app", "win-pc"
 	for _, tc := range []struct {
@@ -111,6 +149,7 @@ func TestARunnerLostOtherwiseIsNotRunAgain(t *testing.T) {
 // a restart of the machine.
 func TestARunnerLostLongAfterTheLinkCameBackIsAFailure(t *testing.T) {
 	setFor(t, &RunnerLostWithin, 300*time.Millisecond)
+	setFor(t, &ShutdownWait, 300*time.Millisecond)
 	f := newFakeWorker()
 	c, drop := fakeFleet(t, t.TempDir(), "win-pc", f)
 	j, err := c.Submit(shippedJob())

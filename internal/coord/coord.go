@@ -1790,6 +1790,9 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 	if unseen && time.Since(attached) < RunnerLostWithin && res.InfraError == worker.RunnerGone && res.OOMKills == 0 && c.requeueRunnerLost(j, m) {
 		return
 	}
+	if c.endedWithItsMachine(ctx, j, m, res, logFile) {
+		return
+	}
 	c.completeJobExecution(ctx, j, m, res, capMem, logFile)
 }
 
@@ -1815,6 +1818,43 @@ func (c *Coordinator) requeueRunnerLost(j model.Job, m model.Machine) bool {
 	}
 	_, ok := c.updateRun(j, func(cur *model.Job) { cur.RunnerLost++ })
 	return ok && c.requeue(j.ID, m, m.Name+" restarted and lost this job's run; back to the queue", RequeueStopWait)
+}
+
+// ShutdownWait is how long a job whose run vanished waits to see whether its
+// machine is shutting down. A PC that restarts for an update ends the run
+// well before the worker and its link.
+var ShutdownWait = 2 * time.Minute
+
+// endedWithItsMachine sends j back to the queue when its run on m, followed
+// until then, ended without a result because m is shutting down: m's link
+// goes too. It waits for that only when the job would be lost otherwise, not
+// when another machine can run it at once. It says whether it did.
+func (c *Coordinator) endedWithItsMachine(ctx context.Context, j model.Job, m model.Machine, res worker.ExecResult, logFile io.Writer) bool {
+	m = c.hostOf(m)
+	cur, _, _ := c.store.GetJob(j.ID)
+	if res.InfraError != worker.RunnerGone || res.OOMKills > 0 || cur.Here || cur.RunnerLost >= RunnerLostRequeues ||
+		cur.Attempt() != j.Attempt() || cur.State != model.StateRunning || c.retriesElsewhere(cur, m) {
+		return false
+	}
+	fmt.Fprintf(logFile, "\ntakt: the job's run on %s ended without a result; Takt waits up to %s to see whether %s is shutting down\n", m.Name, ShutdownWait, m.Name)
+	for end := time.Now().Add(ShutdownWait); c.hub.Connected(m.Name); time.Sleep(50 * time.Millisecond) {
+		if ctx.Err() != nil || c.isStopping() || time.Now().After(end) {
+			return false
+		}
+	}
+	c.markOffline(m.Name) // before the hub's own word of it, as requeueForLink does
+	why := m.Name + " shut down and ended this job's run; back to the queue"
+	fmt.Fprintf(logFile, "takt: %s\n", why)
+	_, ok := c.updateRun(j, func(cur *model.Job) {
+		backToQueue(cur)
+		cur.RunnerLost++
+		cur.Reason = why
+	})
+	if ok {
+		_ = os.Remove(attachOffsetPath(j.LogPath))
+		c.triggerTick()
+	}
+	return ok
 }
 
 // stopOnWorker has m stop a job that is over, and waits a moment for it to
@@ -2045,37 +2085,37 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 		return
 	}
 
-	if j.Retries < 1 {
-		j.TriedMachines = append(j.TriedMachines, m.Name)
-		j.TriedAt = now
-		// Only requeue for retry elsewhere if another online machine can statically fit this job.
-		hasAlternative := false
-		if machines, merr := c.fleet(); merr == nil {
-			n := sched.EffectiveNeeds(j, nil)
-			c.mu.Lock()
-			probe := []model.Job{j} // only where a box of its secrets is
-			c.sealedForLocked(probe)
-			c.mu.Unlock()
-			for _, cand := range sched.PlaceableOn(machines, probe[0], n, now) {
-				if sched.MachineFitsStatic(cand, probe[0], n, now) {
-					hasAlternative = true
-					break
-				}
-			}
-		}
-		if hasAlternative {
-			c.updateRun(j, func(cur *model.Job) {
-				cur.TriedMachines, cur.TriedAt = append(cur.TriedMachines, m.Name), now
-				cur.Retries++
-				cur.State, cur.Starting = model.StateQueued, false
-				cur.Machine, cur.VM, cur.PlaceNote = "", "", ""
-				cur.Reason = "retrying elsewhere after infra failure: " + reason
-			})
-			c.triggerTick()
-			return
-		}
+	if c.retriesElsewhere(j, m) {
+		c.updateRun(j, func(cur *model.Job) {
+			cur.TriedMachines, cur.TriedAt = append(cur.TriedMachines, m.Name), now
+			cur.Retries++
+			cur.State, cur.Starting = model.StateQueued, false
+			cur.Machine, cur.VM, cur.PlaceNote = "", "", ""
+			cur.Reason = "retrying elsewhere after infra failure: " + reason
+		})
+		c.triggerTick()
+		return
 	}
 	c.finishJob(j, model.StateLost, 1, peakMemMB, 0, 0, "infra failure: "+reason, "infra", m)
+}
+
+// retriesElsewhere says whether j has its retry left, and an online machine
+// other than m that can statically fit it.
+func (c *Coordinator) retriesElsewhere(j model.Job, m model.Machine) bool {
+	machines, err := c.fleet()
+	if j.Retries > 0 || err != nil {
+		return false
+	}
+	now := time.Now()
+	j.TriedMachines, j.TriedAt = append(slices.Clone(j.TriedMachines), m.Name), now
+	n := sched.EffectiveNeeds(j, nil)
+	probe := []model.Job{j} // only where a box of its secrets is
+	c.mu.Lock()
+	c.sealedForLocked(probe)
+	c.mu.Unlock()
+	return slices.ContainsFunc(sched.PlaceableOn(machines, probe[0], n, now), func(cand model.Machine) bool {
+		return sched.MachineFitsStatic(cand, probe[0], n, now)
+	})
 }
 
 // finishJob ends j's attempt, if it is the one still running.
