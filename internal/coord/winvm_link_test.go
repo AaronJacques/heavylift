@@ -32,6 +32,7 @@ func TestAWindowsVMJobOutlivesABrokenLink(t *testing.T) {
 		says       string
 	}{
 		{"as the PC starts the VM", "windows-vm", 0, model.StateQueued, "win-pc to reconnect"},
+		{"as the PC starts the VM once too often", "windows-vm", RunnerLostRequeues, model.StateLost, "link to the Windows VM"},
 		{"as the VM gets its checkout", "mirror-haves", 0, model.StateQueued, "back to the queue"},
 		{"as the VM gets it once too often", "mirror-haves", RunnerLostRequeues, model.StateLost, "link to the Windows VM"},
 		{"as the VM takes the start", "start", 0, model.StateDone, ""},
@@ -121,8 +122,8 @@ func TestAWindowsVMJobOutlivesABrokenLink(t *testing.T) {
 			if got.State != tc.want || got.Retries != 0 || !strings.Contains(got.Reason, tc.says) {
 				t.Errorf("%s (%s), want %s", got.State, got.Reason, tc.want)
 			}
-			if tc.want == model.StateQueued && got.Attempt() != 1 {
-				t.Errorf("attempt %d", got.Attempt())
+			if tc.want == model.StateQueued && (got.Attempt() != 1 || got.RunnerLost != 1) {
+				t.Errorf("attempt %d, counted %d times", got.Attempt(), got.RunnerLost)
 			}
 			if len(f.starts()) > 1 || len(stops.list()) != 1 {
 				t.Errorf("started %v, VMs ended %v", f.starts(), stops.list())

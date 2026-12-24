@@ -274,7 +274,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 		case linkLost && c.workerRestarted(host):
 			c.backToQueueAfterRestart(j, host, logFile)
 		case link.LinkFailed(err):
-			c.requeueForLink(j, host, logFile, err)
+			c.requeueForVMLink(j, host, logFile, err, true)
 		default:
 			c.handleInfraFailure(j, host, "Windows VM: "+err.Error(), 0)
 		}
@@ -300,7 +300,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 	if j.SnapshotRef != "" && j.RepoID != "" {
 		if err := c.shipBundle(ctx, vm, j); err != nil {
 			if link.LinkFailed(err) {
-				c.requeueForVMLink(j, host, logFile, err)
+				c.requeueForVMLink(j, host, logFile, err, false)
 				return true
 			}
 			c.handleInfraFailure(j, host, "ship git bundle to the Windows VM: "+err.Error(), 0)
@@ -313,7 +313,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 		// the host did, or a canary job could never run on Windows.
 		if err := c.fetchCanary(ctx, vm, j.Canary); err != nil {
 			if link.LinkFailed(err) {
-				c.requeueForVMLink(j, host, logFile, err)
+				c.requeueForVMLink(j, host, logFile, err, false)
 				return true
 			}
 			c.handleInfraFailure(j, host, "canary build on the Windows VM: "+err.Error(), 0)
@@ -328,7 +328,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 		c.handleInfraFailure(j, host, "start on the Windows VM: "+missed.Error(), 0)
 		return true
 	case errors.Is(missed, link.ErrNotConnected):
-		c.requeueForVMLink(j, host, logFile, missed) // the start never went out
+		c.requeueForVMLink(j, host, logFile, missed, false) // the start never went out
 		return true
 	case !c.currentAttempt(j.ID, j.Attempt()):
 		return true // that is what broke it off, and the VM goes
@@ -341,10 +341,12 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 }
 
 // requeueForVMLink sends j back to the queue when the link to its VM on host
-// failed before the job started there: host's network dropped, or host is
-// going down, and neither is the job's failure. Past RunnerLostRequeues it
-// may be the VM that fails, which counts as one.
-func (c *Coordinator) requeueForVMLink(j model.Job, host model.Machine, logFile io.Writer, err error) {
+// failed before the job started there, or, with booting, that to host as it
+// started the VM: host's network dropped, or host is going down, and neither
+// is the job's failure. Past RunnerLostRequeues it may be the VM that fails,
+// or that brings host down, which counts as one. However long lies between
+// two such trips, they count: host may take minutes to be back from each.
+func (c *Coordinator) requeueForVMLink(j model.Job, host model.Machine, logFile io.Writer, err error, booting bool) {
 	if c.isStopping() {
 		return // the next coordinator sends it back to the queue
 	}
@@ -355,11 +357,14 @@ func (c *Coordinator) requeueForVMLink(j model.Job, host model.Machine, logFile 
 	if !c.hub.Connected(host.Name) {
 		c.markOffline(host.Name)
 	}
-	why := fmt.Sprintf("the link to the Windows VM on %s failed before the job started there; back to the queue", host.Name)
+	why, waitsFor := fmt.Sprintf("the link to the Windows VM on %s failed before the job started there; back to the queue", host.Name), ""
+	if booting {
+		why, waitsFor = fmt.Sprintf("waits for %s to reconnect (its link failed as it was starting the job's Windows VM)", host.Name), host.Name
+	}
 	if _, ok := c.updateRun(j, func(cur *model.Job) {
 		backToQueue(cur)
 		cur.RunnerLost++
-		cur.Reason = why
+		cur.LinkWait, cur.Reason = waitsFor, why
 	}); ok {
 		_, _ = fmt.Fprintf(logFile, "takt: %s (%v)\n", why, err)
 		c.triggerTick()
