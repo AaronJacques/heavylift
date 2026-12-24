@@ -25,6 +25,9 @@ var (
 	maxManifest = 64 << 20
 )
 
+// midScan is told of a file before it is looked at; tests set it.
+var midScan func(p string)
+
 // Listing is a data folder's files as they were found, not yet read.
 type Listing struct {
 	// Notes are things worth a line to the person that stop nothing.
@@ -60,7 +63,8 @@ func skipped(name string) bool {
 // Scan lists the data folder at the slash-separated path folder in root. It
 // follows no link, reads only what is named like a key but may be none, and
 // refuses a folder that can't travel whole or that holds keys or passwords,
-// as far as names tell: Hash looks into the files.
+// as far as names tell: Hash looks into the files. What goes while it lists is
+// left out: Hash looks again whether the folder is still what was listed.
 func Scan(root, folder string) (*Listing, error) {
 	if !ValidPath(folder) {
 		return nil, fmt.Errorf("%q is not a folder inside the project", folder)
@@ -102,6 +106,9 @@ func Scan(root, folder string) (*Listing, error) {
 	var accents []string
 	manifest := len(manifestHeader)
 	err = fs.WalkDir(dir.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && p != "." {
+			return nil
+		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", path.Join(folder, p), err)
 		}
@@ -127,7 +134,9 @@ func Scan(root, folder string) (*Listing, error) {
 		}
 		isSecret, maybe := isSecretName(name)
 		if maybe {
-			if isSecret, err = holdsPrivateKey(dir, filepath.FromSlash(p)); err != nil {
+			if isSecret, err = holdsPrivateKey(dir, filepath.FromSlash(p)); errors.Is(err, fs.ErrNotExist) {
+				return nil
+			} else if err != nil {
 				return fmt.Errorf("%s: %w", full, err)
 			}
 		}
@@ -138,7 +147,13 @@ func Scan(root, folder string) (*Listing, error) {
 		if !ValidPath(p) {
 			return fmt.Errorf("%q can't travel: its name is one git keeps for itself", full)
 		}
+		if midScan != nil {
+			midScan(p)
+		}
 		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", full, err)
 		}

@@ -176,6 +176,16 @@ func TestHashTellsWhatChangedSinceTheListing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "d/a.jpg"},
+		"one to be read less": {func(t *testing.T, root string) {
+			if err := os.Remove(filepath.Join(root, "d", "b.txt")); err != nil {
+				t.Fatal(err)
+			}
+		}, "d/b.txt"},
+		"the folder moved away": {func(t *testing.T, root string) {
+			if err := os.Rename(filepath.Join(root, "d"), filepath.Join(root, "old")); err != nil {
+				t.Fatal(err)
+			}
+		}, "d"},
 		"another folder in its place": {func(t *testing.T, root string) {
 			write(t, root, map[string]string{"secret/a.jpg": "SECRET1", "secret/b.txt": "SECRET2"})
 			if err := os.Rename(filepath.Join(root, "d"), filepath.Join(root, "old")); err != nil {

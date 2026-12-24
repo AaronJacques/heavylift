@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -75,6 +76,9 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 	}
 	defer top.Close()
 	dir, err := top.OpenRoot(filepath.FromSlash(l.folder))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Result{}, &ChangedError{Path: l.folder}
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -117,6 +121,10 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 					began := opt.now()
 					p := l.entries[i].path
 					sha, st, key, err := hashFile(ctx, dir, p, buf, opt.midRead)
+					if errors.Is(err, fs.ErrNotExist) {
+						cancel(&ChangedError{Path: l.folder + "/" + p})
+						return
+					}
 					if err != nil {
 						cancel(fmt.Errorf("%s/%s %w", l.folder, p, err))
 						return
@@ -188,6 +196,9 @@ func (l *Listing) Hash(ctx context.Context, opt Options) (Result, error) {
 // file is still the one r was read from, and there is no other.
 func (l *Listing) Unchanged(r Result) error {
 	now, err := Scan(l.root, l.folder)
+	if errors.Is(err, fs.ErrNotExist) {
+		return &ChangedError{Path: l.folder}
+	}
 	if err != nil {
 		return err
 	}

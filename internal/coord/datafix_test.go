@@ -70,6 +70,21 @@ func TestDataChangingWhileItIsRead(t *testing.T) {
 	}
 	f.arrived()
 
+	// One goes between the listing and the hashing, as a script renames it.
+	write(t, dir, map[string]string{"data/images/c.tmp": "image 3"})
+	reads = 0
+	onListed(t, func(n int) {
+		if reads = n; n == 1 {
+			if err := os.Rename(filepath.Join(dir, "data/images/c.tmp"), filepath.Join(dir, "data/images/c.jpg")); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if j, _, err := f.ship(t, dir, nil); err != nil || reads != 2 || j.Data[0].ID != setNow(t, dir, "data/images") {
+		t.Errorf("one that went: read %d times, %+v %v", reads, j.Data, err)
+	}
+	f.arrived()
+
 	reads = 0 // never at rest: a file more each time
 	onListed(t, func(n int) {
 		reads = n

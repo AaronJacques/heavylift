@@ -1,6 +1,7 @@
 package dataset
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -236,5 +237,28 @@ func TestScanRefusesOtherCapitals(t *testing.T) {
 	}
 	if _, err := Scan(root, "data/images"); err != nil {
 		t.Error(err)
+	}
+}
+
+// What goes while a folder is listed is no longer in it.
+func TestScanLeavesOutWhatGoesMeanwhile(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"d/a.jpg": "one", "d/gone/c.jpg": "three", "d/gone.pem": "x"})
+	t.Cleanup(func() { midScan = nil })
+	midScan = func(string) {
+		midScan = nil
+		if err := errors.Join(os.RemoveAll(filepath.Join(root, "d", "gone")), os.Remove(filepath.Join(root, "d", "gone.pem"))); err != nil {
+			t.Error(err)
+		}
+	}
+	l, err := Scan(root, "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(l); !slices.Equal(got, []string{"a.jpg"}) {
+		t.Errorf("listed %q", got)
+	}
+	if _, err := l.Hash(context.Background(), Options{}); err != nil {
+		t.Errorf("what is left: %v", err)
 	}
 }
