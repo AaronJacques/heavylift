@@ -260,7 +260,7 @@ func rulesAt(dir string) (r projectRules) {
 			if cmds := parse(typed); len(cmds) == 1 {
 				j := cfg.Jobs[name]
 				other := strings.TrimPrefix(strings.TrimSpace(j.Run), "./") != strings.TrimPrefix(strings.TrimSpace(typed), "./") || len(j.Env) > 0
-				r.jobs = append(r.jobs, jobRule{name, cmds[0].texts(), j.Run, other, runsBare(j, other)})
+				r.jobs = append(r.jobs, jobRule{name, cmds[0].texts(), j.Run, other, runsBare(j)})
 			}
 		}
 	}
@@ -268,19 +268,13 @@ func rulesAt(dir string) (r projectRules) {
 }
 
 // runsBare says whether j may run outside a container or VM: takt.yml sends it
-// to the checkout or to a machine itself. A macOS job runs on the Mac itself
-// where its owner allows that, so there only one that runs another command
-// than the one typed counts.
-func runsBare(j config.Job, other bool) bool {
+// to the checkout or to a machine itself. A Windows or macOS job that only
+// names its system doesn't: Takt gives it MXC or a VM, or refuses it.
+func runsBare(j config.Job) bool {
 	feats, _ := model.CanonicalFeatures(j.RunsOn)
-	n := model.Needs{Features: feats}
-	for _, f := range []string{"linux-native", "macos-native", model.WindowsNative} {
-		if slices.Contains(feats, f) {
-			return true
-		}
-	}
-	walled := j.Isolation == "isolated" || j.Isolation == "sandbox" || slices.Contains(feats, "macos-vm")
-	return j.Here || j.Isolation == "native" || n.Mac() && other && !walled
+	return j.Here || j.Isolation == "native" || slices.ContainsFunc(feats, func(f string) bool {
+		return f == "linux-native" || f == "macos-native" || f == model.WindowsNative
+	})
 }
 
 // commandText takes the command as a string, or as Codex's argv list.

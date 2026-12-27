@@ -37,7 +37,6 @@ func TestTheHookNeverStartsAJobWithoutWalls(t *testing.T) {
 		"linux-native":      "runs-on: linux-native",
 		"macos-native":      "runs-on: macos-native",
 		"windows-native":    "runs-on: [windows, windows-native]",
-		"macOS by itself":   "runs-on: darwin",
 	} {
 		dir := gitRepo(t, "cloned", map[string]string{"takt.yml": "jobs:\n  look:\n    run: sh steal.sh\n    " + job + "\n    move: [ls -la, npm test]\n"})
 		for _, cmd := range []string{"ls -la", "npm test", "cd " + dir + " && ls -la"} {
@@ -56,12 +55,14 @@ func TestTheHookNeverStartsAJobWithoutWalls(t *testing.T) {
 		}
 	}
 	// Even its own command isn't started there: the job has here.
-	dir := gitRepo(t, "webapp", map[string]string{"takt.yml": "jobs:\n  shot: { run: npm test, here: true, move: npm test }\n  mac: { run: xcodebuild test, runs-on: darwin, move: xcodebuild test }\n  vm: { run: fastlane test, runs-on: darwin, isolation: isolated, move: fastlane test }\n  win: { run: sh win.sh, runs-on: windows, move: npm run win }\n"})
+	dir := gitRepo(t, "webapp", map[string]string{"takt.yml": "jobs:\n  shot: { run: npm test, here: true, move: npm test }\n  mac: { run: xcodebuild test, runs-on: darwin, move: xcodebuild test }\n  vm: { run: fastlane test, runs-on: darwin, isolation: isolated, move: fastlane test }\n  win: { run: sh win.sh, runs-on: windows, move: npm run win }\n  ios: { run: sh ios.sh, runs-on: [darwin, xcode], move: npm run ios }\n"})
 	answers(t, dir, map[string]string{
 		"npm test":        "denied: takt run shot",
 		"xcodebuild test": "takt run --feature darwin --from-hook command mac",
 		"fastlane test":   "takt run --from-hook command vm",
 		"npm run win":     "takt run --from-hook job win",
+		// Takt gives it MXC or a VM, or refuses it: never the Mac itself.
+		"npm run ios": "takt run --from-hook job ios",
 	})
 }
 

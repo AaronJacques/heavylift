@@ -304,7 +304,7 @@ An agent that types `npm run test:e2e` now gets `takt run e2e`. A `cd` into the 
 | Exactly the command, in `takt.yml`'s own folder | Starts the job. `nohup` and `time` in front stay, and `timeout` goes: the job has its own. |
 | The command with more words (`npm run test:e2e -- login.spec.js`), or behind `sudo` or `env` | Refuses it, unless the hook moves it anyway (`npm test -- a.test.js`). The agent reads the job's name and how to run the command with its own arguments, as a job or here. |
 | The command reading a pipe or a file (`cat list \| ...`, `... < data.csv`) | Refuses it: a job gets no input from the line. The agent reads how to give it to the job. |
-| The command of a job with `here: true` or `isolation: native`, or that otherwise may run outside a container or VM | Refuses it, and names the job and what it runs. The agent can start it with `takt run <job>`. In Codex so too when `run` is another command than the one typed, or the job has `env`. |
+| The command of a job that may run outside a container or VM: `here: true`, `isolation: native`, or a `-native` feature in `runs-on` | Refuses it, and names the job and what it runs. The agent can start it with `takt run <job>`. In Codex so too when `run` is another command than the one typed, or the job has `env`. |
 | The command with `--help`, or with something that updates snapshots | As without the job's `move`. |
 | Anything under `local` | Runs it in the session. List single test files and the like there. |
 | The command from another folder, or over `ssh` | As without the job's `move`. The [`move` at the top](#project-commands-that-need-a-job) counts in the folders below too. |

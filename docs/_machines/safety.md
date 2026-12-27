@@ -48,7 +48,7 @@ Whoever writes a repository's `takt.yml` decides what its jobs run. Read it, as 
 With [the hook](/hook/), a command under a job's `move` becomes that job, and any command can stand there, `ls` too. So the hook keeps to this:
 
 - It names the job and the start of its `run` in the line it writes, which goes through Claude Code's usual permission prompts.
-- It never starts a job for an agent that may run outside a container or VM: `here: true`, `isolation: native`, a `-native` feature in `runs-on`, or a macOS job that runs another command than the one typed. It refuses the command, and says what the job starts and how.
+- It never starts a job for an agent that may run outside a container or VM: `here: true`, `isolation: native`, or a `-native` feature in `runs-on`. It refuses the command, and says what the job starts and how. A macOS or Windows job that asks for none of these gets MXC or a VM, or isn't run.
 - In Codex, where a rewritten line skips the question, it refuses every job that runs another command than the one typed.
 - When no coordinator answers, a job that runs another command than the one typed doesn't run in the checkout instead.
 
