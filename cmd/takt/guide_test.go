@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -53,22 +54,51 @@ func guideShells(t *testing.T) (out []string) {
 
 // The guide's list for .gitignore was shorter than its search, and the search
 // missed the default branch, what a file in the history once had in it, and
-// names with an umlaut. Each name on the list has a file here in every place.
+// names with an umlaut. Each name on the list has a file here in every place,
+// and each word of the search one that the list ignores, or a reason why not.
 func TestTheGuideFindsWhatWouldGo(t *testing.T) {
 	ignore := guideBlock(t, "# .gitignore")
 	search := guideBlock(t, "git ls-files -z")
 	names := []string{"schlüssel-küche.p12", `a "b".pem`}
 	samples := map[string][]string{
 		".env*": {".env", ".env.production"}, "*.env": {"prod.env"}, ".secret*": {".secret.local"}, ".netrc": {".netrc"},
-		"*[Cc]redential*.json": {"credentials.json", "my-Credential-1.json"}, "*[Ss]ervice*[Aa]ccount*.json": {"service-account.json", "service_account.json", "serviceAccountKey.json"},
-		"*firebase-adminsdk*.json": {"demo-firebase-adminsdk-x1.json"}, "id_rsa": {"id_rsa"}, "id_ecdsa": {"id_ecdsa"}, "id_ed25519": {"id_ed25519"},
+		"*[Ss]ecret*.json": {"client_secret.json", "client_secret_1-a.apps.example.com.json", "secrets.json"}, "*[Ss]ecret*.y*ml": {"secrets.yml", "appSecrets.yaml"},
+		"*[Ss]ecret*.toml": {"secrets.toml"}, "*[Ss]ecret*.properties": {"secrets.properties"}, "*[Ss]ecret*.csv": {"secret.csv"}, "*[Ss]ecret*.txt": {"deploy-secret.txt"},
+		"*[Cc]redential*.json": {"credentials.json", "my-Credential-1.json"}, "*[Cc]redential*.y*ml": {"credentials.yml", "credentials.yaml"},
+		"*[Cc]redential*.toml": {"credentials.toml"}, "*[Cc]redential*.properties": {"credentials.properties"}, "*[Cc]redential*.csv": {"credentials.csv"}, "*[Cc]redential*.txt": {"credentials.txt"},
+		".aws/": {".aws/credentials"}, "*[Ss]ervice*[Aa]ccount*.json": {"service-account.json", "service_account.json", "serviceAccountKey.json"},
+		"*adminsdk*.json": {"demo-firebase-adminsdk-x1.json"}, "id_rsa": {"id_rsa"}, "id_ecdsa": {"id_ecdsa"}, "id_ed25519": {"id_ed25519"},
 		"*.pem": {"a.pem"}, "*.key": {"a.key"}, "*.p8": {"a.p8"}, "*.p12": {"a.p12"}, "*.pfx": {"a.pfx"}, "*.jks": {"a.jks"}, "*.keystore": {"app.keystore"},
 	}
-	for _, p := range strings.Fields(strings.TrimPrefix(ignore, "# .gitignore")) {
+	list := strings.Fields(strings.TrimPrefix(ignore, "# .gitignore"))
+	for _, p := range list {
 		if len(samples[p]) == 0 && p != "!.env.example" {
 			t.Errorf("%s is on the guide's list and has no file in this test", p)
 		}
-		names = append(names, samples[p]...)
+	}
+	for p, files := range samples {
+		if !slices.Contains(list, p) {
+			t.Errorf("%s is missing in the guide's list", p)
+		}
+		names = append(names, files...)
+	}
+	// What the search finds and the list leaves to whoever reads its result.
+	kept := map[string]string{
+		".env.example":               "made to be shared",
+		".npmrc":                     "belongs in git without a token",
+		"config/prod.json":           "production settings: tracked, so under exclude",
+		"src/secrets.ts":             "code, and git would say nothing about a new file it ignores",
+		"src/credential_store.go":    "code",
+		"secrets/db.conf":            "the folder may hold code",
+		"config/credentials.yml.enc": "encrypted, made to be committed",
+		"k8s/service-account.yaml":   "names an account, and has no key",
+	}
+	_, words, _ := strings.Cut(search, "names='")
+	words, _, _ = strings.Cut(words, "'")
+	for _, word := range regexp.MustCompile(`[a-z0-9_]+`).FindAllString(words, -1) {
+		if !slices.ContainsFunc(names, func(n string) bool { return strings.Contains(strings.ToLower(n), word) }) && word != "npmrc" && word != "prod" {
+			t.Errorf("the search has %s, and no name for it that the list ignores is in this test", word)
+		}
 	}
 
 	dir := t.TempDir()
@@ -133,6 +163,9 @@ func TestTheGuideFindsWhatWouldGo(t *testing.T) {
 	// In the checkout, tracked.
 	all("now")
 	write("now/.npmrc", "//registry.example.com/:_authToken=abc\n")
+	for n := range kept {
+		write("kept/"+n, "")
+	}
 	write("fine/npmrc.txt", "//registry.example.com/:_authToken=${NPM_TOKEN}\n")
 	commit("h")
 	write("new.txt", key)
@@ -145,6 +178,9 @@ func TestTheGuideFindsWhatWouldGo(t *testing.T) {
 		want := []string{"settings.txt", "merged/a.pem", "main/notes.txt", "now/.npmrc", "new.txt"}
 		for _, n := range names {
 			want = append(want, "old/"+n, "main/"+n, "now/"+n)
+		}
+		for n := range kept {
+			want = append(want, "kept/"+n)
 		}
 		for _, w := range want {
 			if !slices.Contains(found, w) {
@@ -161,12 +197,20 @@ func TestTheGuideFindsWhatWouldGo(t *testing.T) {
 		}
 	}
 
-	// With the list in .gitignore, none that turns up later would go.
+	// With the list in .gitignore, none that turns up later would go, but those
+	// with a reason.
 	write(".gitignore", ignore)
 	all("later")
-	write("later/.env.example", "")
-	if got := git("ls-files", "-o", "--exclude-standard", "later"); got != "later/.env.example" {
-		t.Errorf("would be sent:\n%s", got)
+	var stay []string
+	for n := range kept {
+		write("later/"+n, "")
+		stay = append(stay, "later/"+n)
+	}
+	slices.Sort(stay)
+	got := strings.Split(git("ls-files", "-o", "--exclude-standard", "later"), "\n")
+	slices.Sort(got)
+	if !slices.Equal(got, stay) {
+		t.Errorf("would be sent:\n%s\nwant only:\n%s", strings.Join(got, "\n"), strings.Join(stay, "\n"))
 	}
 }
 

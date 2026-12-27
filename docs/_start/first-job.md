@@ -124,10 +124,22 @@ A job gets every file git tracks **with the whole history** of your branch and o
    !.env.example
    *.env
    .secret*
-   .netrc
+   *[Ss]ecret*.json
+   *[Ss]ecret*.y*ml
+   *[Ss]ecret*.toml
+   *[Ss]ecret*.properties
+   *[Ss]ecret*.csv
+   *[Ss]ecret*.txt
    *[Cc]redential*.json
+   *[Cc]redential*.y*ml
+   *[Cc]redential*.toml
+   *[Cc]redential*.properties
+   *[Cc]redential*.csv
+   *[Cc]redential*.txt
    *[Ss]ervice*[Aa]ccount*.json
-   *firebase-adminsdk*.json
+   *adminsdk*.json
+   .aws/
+   .netrc
    id_rsa
    id_ecdsa
    id_ed25519
@@ -140,7 +152,7 @@ A job gets every file git tracks **with the whole history** of your branch and o
    *.keystore
    ```
 
-   `.gitignore` does nothing for a file git already tracks. If one of these names is a harmless test file, take it out of the list again with `!`. An `.npmrc` belongs in git only without a token: `${NPM_TOKEN}` in its place is fine. Otherwise it goes under `exclude`, or in this list.
+   `.gitignore` does nothing for a file git already tracks. If one of these names is a harmless file, take it out of the list again with `!`: git says nothing about a new file that it ignores. The list leaves out what the search below finds too, but what may belong in git: code such as `secrets.ts`, everything in a folder named `secrets`, and production settings. Add such a folder yourself if it holds values. An `.npmrc` belongs in git only without a token: `${NPM_TOKEN}` in its place is fine. Otherwise it goes under `exclude`, or in this list.
 
 2. Look at what would go. The first command lists files by name, the second those that your branch and the default branch have or ever had, the third files with a key inside, the fourth files that have or had one in that history. They print names only: never print the content. Read the whole first list once without the filter. The history of a big project takes a while:
 
