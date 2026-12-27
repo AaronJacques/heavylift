@@ -201,7 +201,7 @@ func TestXargsBeforeAShellStaysInTheLine(t *testing.T) {
 func TestOnlyWhatGitClearlySendsIsRepeated(t *testing.T) {
 	files := map[string]string{
 		"takt.yml": "move: bin/import\nexclude: [/kept.csv, private/]\n", ".gitignore": "inbox/*.csv\nnew.csv\n",
-		"in.txt": "", "more.txt": "", "kept.csv": "", "private/a.csv": "", "a b.txt": "", ":x": "",
+		"in.txt": "", "more.txt": "", "kept.csv": "", "private/a.csv": "", "a b.txt": "",
 		"inbox/a.csv": "", "inbox/b.csv": "", "inbox/readme": "", "sub/in.txt": "", "sub/private/a.csv": "", "deep/er/a.csv": "",
 	}
 	dir := gitRepo(t, "webapp", files)
@@ -241,7 +241,7 @@ func TestOnlyWhatGitClearlySendsIsRepeated(t *testing.T) {
 		}
 	}
 	for _, cmd := range []string{
-		"cat in.txt | bin/import", "cat in.txt more.txt | bin/import", "cat *.txt | bin/import", "cat ./*.txt sub/in.txt | bin/import", "cat 'a b.txt' :x | bin/import",
+		"cat in.txt | bin/import", "cat in.txt more.txt | bin/import", "cat *.txt | bin/import", "cat ./*.txt sub/in.txt | bin/import", "cat 'a b.txt' :x :/ | bin/import", // no pathspec, only names
 		"cat inbox/readme deep/er/a.csv | bin/import", "bin/import < in.txt", "echo inbox/a.csv | bin/import", "printf '%s\\n' 'a*' /x ../y | bin/import",
 		"awk '{print $1}' in.txt | bin/import", "grep -n '[a-z]*' in.txt | bin/import", "cut -d/ -f1 in.txt | bin/import", "head -n 5 in.txt more.txt | bin/import",
 		"export f=in.txt; cat \"$f\" | bin/import", "cat \"$PWD/in.txt\" more.txt | bin/import", "grep -i x in.txt | sort -r | bin/import",
