@@ -249,6 +249,20 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     });
   }
 
+  test("clicking on gets through on the answer, never from what opened it", async t => {
+    await Promise.all([["on the answer", 1, 250, 1], ["on the answer, slowly", 1, 400, 1], ["from opening it, onward", 2, 250, 0]].map(async ([what, first, every, want]) => {
+      const page = await open(t);
+      await page.click("settings-win-pc");
+      await page.click("sleep");
+      const at = await page.at("confirm");
+      for (let n = 0; n < 6 && await page.has("confirm"); n++) {
+        await page.press(at, first + n);
+        await wait(every);
+      }
+      assert.equal(page.ran().filter(c => c.startsWith("sleep")).length, want, what);
+    }));
+  });
+
   test("a question is answered from the keyboard", async t => {
     const page = await open(t);
     await page.click("settings-win-pc");

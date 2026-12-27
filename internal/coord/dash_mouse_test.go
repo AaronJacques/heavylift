@@ -286,6 +286,41 @@ func TestADoubleClickNeverAnswersTheDashboard(t *testing.T) {
 	}
 }
 
+// Someone who clicks the answer too early and goes on clicking gets through.
+// Someone who goes on clicking where they opened the question doesn't.
+func TestClickingOnAnswersTheDashboard(t *testing.T) {
+	open, url := realBrowser(t), busyDashboard(t)
+	for name, c := range map[string]struct {
+		first int           // the click count of the first click on the answer
+		every time.Duration // between the clicks
+		want  float64
+	}{
+		"on the answer":           {1, 250 * time.Millisecond, 1},
+		"on the answer, slowly":   {1, 400 * time.Millisecond, 1},
+		"from opening it, onward": {2, 250 * time.Millisecond, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := open(t, url, 900)
+			p.js(busyPC)
+			p.click(`[data-job-id="r2"] .jrow-name`)
+			p.click(`[data-job-act="cancel"][data-job="r2"]`)
+			time.Sleep(100 * time.Millisecond)
+			at := p.at(`[data-answer="yes"]`)
+			for n := range 6 {
+				p.press(at, c.first+n)
+				if p.js(`!!document.querySelector('[data-answer="yes"]')`) != true {
+					break
+				}
+				time.Sleep(c.every)
+			}
+			if got := p.js(`asked('/cancel')`); got != c.want {
+				t.Errorf("asked %v times, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // What a click does shows at once, not with the next live update, and an
 // update never takes the button from under it.
 func TestTheDashboardAnswersAClickAtOnce(t *testing.T) {

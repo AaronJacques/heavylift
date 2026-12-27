@@ -439,6 +439,17 @@ function watchConfirmation(action: any) {
   }, 200)
 }
 
+// The second click of a double click is refused, too: it began before the
+// question could be read. Whoever began on the button itself and goes on
+// clicking gets through: only the clicks that opened the question never answer
+// it. clicks is a click's detail, which counts on until a pause and is 0 for a
+// key.
+function tooSoon(action: any, clicks: number) {
+  if (action.ready && (clicks < 2 || (clicks > 2 && action.tried))) return false
+  if (clicks === 1) action.tried = true
+  return true
+}
+
 function confirmation() {
   const action = p.pending
   return h('div', { class: 'confirm' },
@@ -449,8 +460,7 @@ function confirmation() {
     h('div', { class: 'row end gap6' },
       button('cancel', action.no || 'Cancel', () => { p.pending = null; render() }),
       button('confirm', action.yes || 'Confirm', e => {
-        // detail counts the clicks of a double click, and is 0 for a key.
-        if (p.pending !== action || !action.ready || e.detail > 1) return
+        if (p.pending !== action || tooSoon(action, e.detail)) return
         p.pending = null
         if (Date.now() < action.expires) fetchData(action)
         render()

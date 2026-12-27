@@ -1410,6 +1410,16 @@ function ask(key, say, yes, no, go) {
   setTimeout(() => { if (asking.get(key) === q) { asking.delete(key); redraw(); } }, 30000);
   redraw();
 }
+// tooSoon refuses the second click of a double click, too, which began before
+// the question could be read. Whoever began on the button itself and goes on
+// clicking gets through: only the clicks that opened the question never answer
+// it. clicks is a click's detail, which counts on until a pause and is 0 for a
+// key.
+function tooSoon(q, clicks) {
+  if (q.ready && (clicks < 2 || (clicks > 2 && q.tried))) return false;
+  if (clicks === 1) q.tried = true;
+  return true;
+}
 // act runs what someone asked for and shows it until it is done; run answers
 // what to say then, or nothing.
 async function act(key, text, run) {
@@ -1445,8 +1455,7 @@ document.addEventListener('click', (e) => {
     return;
   }
   const q = asking.get(b.dataset.key);
-  // detail counts the clicks of a double click, and is 0 for a key.
-  if (q && b.dataset.answer === 'yes' && (!q.ready || e.detail > 1)) return;
+  if (q && b.dataset.answer === 'yes' && tooSoon(q, e.detail)) return;
   asking.delete(b.dataset.key);
   if (q && b.dataset.answer === 'yes') q.go();
   else redraw();
