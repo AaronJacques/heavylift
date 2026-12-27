@@ -136,7 +136,7 @@ func TestExcludeOnEveryWayIn(t *testing.T) {
 	}
 	check("run", said, out)
 
-	out, said, err = takt("", "run", "--from-hook", "make", "--", command("hook"))
+	out, said, err = takt("", "run", "--from-hook", "command", "--", command("hook"))
 	if err != nil {
 		t.Fatalf("from the hook: %v\n%s%s", err, out, said)
 	}
