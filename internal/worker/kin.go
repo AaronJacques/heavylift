@@ -134,12 +134,12 @@ func (f family) launched(p darwinproc.Birth) bool {
 	return sid <= launchdID || sid == p.PID && markSays(p.PID, "") == maybeKin
 }
 
-// openedApp says whether p, which launchd started, may be an app that the
-// job attempt key had the system open. Such an app carries the job's mark.
-// Some hide that, Apple's own among them, so one that shows nothing may be
-// one too.
-func openedApp(p darwinproc.Birth, key string) bool {
-	switch markSays(p.PID, key) {
+// openedApp says whether p, which launchd started, and whose environment says
+// mark, may be an app that the job had the system open. Such an app carries
+// the job's mark. Some hide that, Apple's own among them, so one that shows
+// nothing may be one too.
+func openedApp(p darwinproc.Birth, mark kinship) bool {
+	switch mark {
 	case ofJob:
 		return true
 	case maybeKin:
@@ -178,6 +178,29 @@ type kinSeen struct {
 	is       kinship
 	version  int32
 	launched bool
+
+	// Of the program it runs, as the version tells: what its environment
+	// says (markSays), how often that was read, and openedApp.
+	mark  kinship
+	reads int
+	app   bool
+}
+
+// kinReads is how often a look reads the environment of a program that shows
+// nothing: it may only be starting, or be launchd's helper, which becomes the
+// app. One that showed something is read once. Reading them all each time is
+// most of what a look costs, on a Mac with many processes several times the
+// rest.
+const kinReads = 10
+
+// read reads what p's environment says to the job attempt key, unless that
+// is known.
+func (s *kinSeen) read(p darwinproc.Birth, key string) {
+	if p.Version != 0 && s.reads > 0 && (s.mark != maybeKin || s.reads >= kinReads) {
+		return
+	}
+	s.mark, s.reads = markSays(p.PID, key), s.reads+1
+	s.app = s.launched && openedApp(p, s.mark)
 }
 
 // kinEvery is how often a job's processes are looked at.
@@ -229,12 +252,13 @@ func (k *kinWatch) look() bool {
 		if !seen || s.launched && !launched {
 			s.is = k.born(p, runner, launched, now)
 		}
-		s.version, s.launched = p.Version, launched
+		if s.version != p.Version || s.launched != launched {
+			s.version, s.launched, s.reads = p.Version, launched, 0
+		}
 		if launched {
-			// Looked at again each time: launchd's helper runs first, and
-			// becomes the app.
+			s.read(p, k.key)
 			delete(k.apps, p.ID)
-			if openedApp(p, k.key) {
+			if s.app {
 				if k.apps == nil {
 					k.apps = map[uint64]bool{}
 				}
@@ -243,14 +267,17 @@ func (k *kinWatch) look() bool {
 		}
 		app := k.openedBefore(p.ID)
 		if s.is == maybeKin { // looked at again too: a new program may show it
-			s.is = strayKin(markSays(p.PID, k.key), app)
+			s.read(p, k.key)
+			s.is = strayKin(s.mark, app)
 		}
-		now[p.ID] = s
 		theirs := false
 		if s.is == notKin && app && !launched {
-			_, alive := f.byID[p.Parent]
-			theirs = (!alive || p.Parent == launchdID) && markSays(p.PID, k.key) == ofJob
+			if _, alive := f.byID[p.Parent]; !alive || p.Parent == launchdID {
+				s.read(p, k.key)
+				theirs = s.mark == ofJob
+			}
 		}
+		now[p.ID] = s
 		if theirs || s.is == maybeKin || s.is == ofJob && !inSession(p.PID, int(jobSession.Load())) {
 			found = append(found, kinProc{PID: p.PID, Start: p.Start, ID: p.ID, Unsure: s.is == maybeKin, Theirs: theirs})
 		}
@@ -473,7 +500,7 @@ func (t *stopTargets) whose(pid int, f family) kinship {
 		return maybeKin
 	}
 	for _, app := range f.procs { // since the runner's last look
-		if app.ID > t.runner && app.ID < p.ID && t.runner != 0 && f.launched(app) && openedApp(app, t.mark) {
+		if app.ID > t.runner && app.ID < p.ID && t.runner != 0 && f.launched(app) && openedApp(app, markSays(app.PID, t.mark)) {
 			return maybeKin
 		}
 	}

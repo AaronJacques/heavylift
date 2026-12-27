@@ -180,6 +180,48 @@ func TestTheLikeliestAreNamedFirst(t *testing.T) {
 	}
 }
 
+// The runner looks ten times a second for as long as its job runs, at every
+// process of the machine. It reads what each program's environment says once,
+// and a few times where that shows nothing.
+func TestKinWatchReadsAProgramsEnvironmentOnce(t *testing.T) {
+	k := kinTestWatch(t)
+	reads := map[int]int{}
+	env := envOf
+	envOf = func(pid int) [][]byte { reads[pid]++; return env(pid) }
+	launched := func(id uint64, env string) kinTestProc {
+		return kinTestProc{id: id, parent: tLaunchd, version: int32(id), parentVersion: 5, session: tLaunchd, env: env, path: "/usr/libexec/served"}
+	}
+	orphan := func(id uint64, env string) kinTestProc {
+		return kinTestProc{id: id, parent: tDead, version: int32(id), parentVersion: tDead, env: env}
+	}
+	procs := []kinTestProc{
+		launched(tProc, tMark), launched(tProc+1, tPlain), orphan(tProc+2, tPlain), orphan(tProc+3, tMark),
+		launched(tProc+4, tHidden), orphan(tProc+5, tHidden),
+	}
+	look := func(want ...int) {
+		t.Helper()
+		clear(reads)
+		kinTestShows(procs)
+		for range 5 * kinReads {
+			k.look()
+		}
+		for i, n := range want {
+			if got := reads[tProc+i]; got != n {
+				t.Errorf("process %d: its environment was read %d times, want %d", i, got, n)
+			}
+		}
+	}
+	look(1, 1, 1, 1, kinReads, kinReads)
+	look(0, 0, 0, 0, 0, 0)
+	// Another program may show what the one before didn't.
+	procs[4].version, procs[4].env, procs[4].path = tProc+100, tMark, tAppPath
+	procs[5].version, procs[5].env = tProc+101, tOther
+	look(0, 0, 0, 0, 1, 1)
+	if note := k.now(); note.Opened != tProc || slices.ContainsFunc(note.Procs, func(p kinProc) bool { return p.PID == tProc+5 }) {
+		t.Errorf("%+v", note)
+	}
+}
+
 var kinTestProcs []kinTestProc
 
 // kinTestShows makes ps the machine's processes, besides launchd, the runner
