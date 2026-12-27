@@ -16,7 +16,10 @@ import (
 // in another branch or worktree: a list that grew on main names files that
 // an older branch would still send.
 type Lists struct {
-	Used map[string]bool // the patterns that name a file of any repository taken (gitship.PatternKey)
+	// Preview: nobody sends the snapshots, so nothing of them stays in the
+	// repositories' object stores.
+	Preview bool
+	Used    map[string]bool // the patterns that name a file of any repository taken (gitship.PatternKey)
 	// Warnings are the lists elsewhere that nobody can read, a sentence each:
 	// they stop nothing, as the others hold, and most often there are none.
 	// So is an exclude that has nothing left to take back, and a shallow clone
@@ -44,10 +47,15 @@ func (s *Lists) Take(root string) (gitship.Excludes, gitship.Snapshot, error) {
 		return nil, gitship.Snapshot{}, err
 	}
 	ex := excludes(l)
-	snap, err := gitship.TakeSnapshot(root, ex)
+	take := gitship.TakeSnapshot
+	if s.Preview {
+		take = gitship.PreviewSnapshot
+	}
+	snap, err := take(root, ex)
 	if err != nil {
 		return nil, gitship.Snapshot{}, err
 	}
+	defer snap.Drop()
 	if len(ex) > 0 && gitship.Shallow(root) {
 		s.warn(fmt.Sprintf("%s is a shallow clone (git clone --depth), so nobody can tell what the files that exclude names held in the commits it lacks. A file with such content is sent under any other name. git fetch --unshallow there gets those commits", root))
 	}
@@ -90,11 +98,10 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, snap gitship.Snapshot) (
 	for _, l := range l {
 		s.onlyBack(l)
 	}
-	root, sha := l[0].root, snap.SHA
-	if len(others) == 0 && len(s.others[root]) == 0 {
+	if len(others) == 0 && len(s.others[l[0].root]) == 0 {
 		return nil, nil
 	}
-	files, err := gitship.Files(root, sha)
+	files, err := snap.Files()
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +114,7 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, snap gitship.Snapshot) (
 		for _, u := range back {
 			sent = append(sent, u.Path)
 		}
-		more, err := s.renamed(l[0], ex, sha, files, history)
+		more, err := s.renamed(l[0], ex, snap, files, history)
 		if err != nil {
 			return nil, err
 		}
@@ -118,11 +125,7 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, snap gitship.Snapshot) (
 			return sent, nil
 		}
 		// Without a list the history goes along.
-		revs := []string{sha}
-		if snap.Base != "" {
-			revs = append(revs, snap.Base)
-		}
-		if files, err = gitship.PastFiles(root, revs...); err != nil {
+		if files, err = snap.PastFiles(); err != nil {
 			return nil, err
 		}
 		if open, _, err = ex.Uncovered(others, gitship.Paths(files)); err != nil {
@@ -130,7 +133,7 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, snap gitship.Snapshot) (
 		}
 		history = " in the git history"
 		if len(open) == 0 {
-			_, err := s.renamed(l[0], ex, sha, files, history)
+			_, err := s.renamed(l[0], ex, snap, files, history)
 			return nil, err
 		}
 	}
@@ -154,11 +157,11 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, snap gitship.Snapshot) (
 	return nil, fmt.Errorf("%s. Add %q to exclude in %s, or bring in the branch that has it. Only if the project's owner decides that jobs may have it: write %q as the first entry there instead", msg, first.Pattern, own.file(), takeBack)
 }
 
-// renamed refuses files of commit sha that have the content of one that a
-// list keeps here in another state of l's repository, where it has another
+// renamed refuses files of snap that have the content of one that a list
+// keeps here in another state of l's repository, where it has another
 // name: from before it moved to where the list looks for it. l's own list
 // may be that one too. It names those that l's list takes back.
-func (s *Lists) renamed(l level, ex gitship.Excludes, sha string, files []gitship.File, history string) (sent []string, err error) {
+func (s *Lists) renamed(l level, ex gitship.Excludes, snap gitship.Snapshot, files []gitship.File, history string) (sent []string, err error) {
 	var lists gitship.Excludes
 	var commits []string
 	for _, o := range s.others[l.root] {
@@ -166,7 +169,7 @@ func (s *Lists) renamed(l level, ex gitship.Excludes, sha string, files []gitshi
 		commits = append(commits, o.state.Commits...)
 	}
 	slices.Sort(commits)
-	same, err := gitship.SameContent(l.root, sha, slices.Compact(commits), files)
+	same, err := snap.SameContent(slices.Compact(commits), files)
 	if err != nil {
 		s.warn(fmt.Sprintf("the files that stay on this machine can't be compared with those of other branches, so one that has another name there may be sent: %v", err))
 		return nil, nil

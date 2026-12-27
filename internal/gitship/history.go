@@ -54,8 +54,13 @@ func Paths(files []File) []string {
 }
 
 // Files are the files in commit sha.
-func Files(repoRoot, sha string) ([]File, error) {
-	out, err := outputGitEnv(repoRoot, OwnEnv(), "ls-tree", "-r", "-z", "--full-tree", sha)
+func Files(repoRoot, sha string) ([]File, error) { return filesIn(repoRoot, OwnEnv(), sha) }
+
+// Files are the files in the snapshot.
+func (s Snapshot) Files() ([]File, error) { return filesIn(s.root, s.env, s.SHA) }
+
+func filesIn(repoRoot string, env []string, sha string) ([]File, error) {
+	out, err := outputGitEnv(repoRoot, env, "ls-tree", "-r", "-z", "--full-tree", sha)
 	var files []File
 	for _, l := range splitZ(out) {
 		meta, p, ok := strings.Cut(l, "\t")
@@ -75,9 +80,22 @@ func Files(repoRoot, sha string) ([]File, error) {
 // ever had, the deleted ones too, each with every content it had. It reads
 // the whole history: some 60 µs a commit, so 3 s for 50,000 of them.
 func PastFiles(repoRoot string, revs ...string) ([]File, error) {
+	return pastFiles(repoRoot, OwnEnv(), revs)
+}
+
+// PastFiles are those of the snapshot and of its Base.
+func (s Snapshot) PastFiles() ([]File, error) {
+	revs := []string{s.SHA}
+	if s.Base != "" {
+		revs = append(revs, s.Base)
+	}
+	return pastFiles(s.root, s.env, revs)
+}
+
+func pastFiles(repoRoot string, env, revs []string) ([]File, error) {
 	seen := map[File]bool{}
 	var out []File
-	err := history(repoRoot, OwnEnv(), revs, func(p, blob string) {
+	err := history(repoRoot, env, revs, func(p, blob string) {
 		if f := (File{p, blob}); !seen[f] {
 			seen[f] = true
 			out = append(out, f)
@@ -87,10 +105,10 @@ func PastFiles(repoRoot string, revs ...string) ([]File, error) {
 }
 
 // SameContent finds the files that go by another name elsewhere: the paths
-// in commits, of which commit sha has none with that content, that hold what
+// in commits, of which the snapshot has none with that content, that hold what
 // one of files does, and the paths of those. It compares trees, 1,000 of
 // them in some 0.1 s, and doesn't look into the history of commits.
-func SameContent(repoRoot, sha string, commits []string, files []File) (map[string][]string, error) {
+func (s Snapshot) SameContent(commits []string, files []File) (map[string][]string, error) {
 	here := map[string][]string{}
 	for _, f := range files {
 		if f.Blob != "" && !emptyBlobs[f.Blob] && !slices.Contains(here[f.Blob], f.Path) {
@@ -100,9 +118,9 @@ func SameContent(repoRoot, sha string, commits []string, files []File) (map[stri
 	there := map[string][]string{} // by blob
 	var pairs strings.Builder
 	for _, c := range commits {
-		fmt.Fprintln(&pairs, c, sha) // c as if sha were its parent
+		fmt.Fprintln(&pairs, c, s.SHA) // c as if the snapshot were its parent
 	}
-	err := rawDiff(repoRoot, OwnEnv(), strings.NewReader(pairs.String()), []string{"diff-tree", "--stdin", "-r", "--raw", "-z", "--no-renames", "--no-commit-id", "--no-abbrev"}, func(p, blob string) {
+	err := rawDiff(s.root, s.env, strings.NewReader(pairs.String()), []string{"diff-tree", "--stdin", "-r", "--raw", "-z", "--no-renames", "--no-commit-id", "--no-abbrev"}, func(p, blob string) {
 		if here[blob] != nil && !slices.Contains(there[blob], p) {
 			there[blob] = append(there[blob], p)
 		}
@@ -110,7 +128,7 @@ func SameContent(repoRoot, sha string, commits []string, files []File) (map[stri
 	if err != nil || len(there) == 0 {
 		return nil, err
 	}
-	if err := dropStandIns(repoRoot, OwnEnv(), there); err != nil {
+	if err := dropStandIns(s.root, s.env, there); err != nil {
 		return nil, err
 	}
 	out := map[string][]string{}

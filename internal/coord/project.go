@@ -83,7 +83,7 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 	if err != nil {
 		return nil, err
 	}
-	ships, err := takeSnapshots(repoRoot, cfg, j)
+	ships, err := takeSnapshots(repoRoot, cfg, j, false)
 	if err != nil {
 		return nil, err
 	}
@@ -360,9 +360,10 @@ type Preview struct {
 // PreviewExclude is what a job from repoRoot would do about takt.yml's
 // exclude, its submodules' and its with: repositories' included, with
 // nothing sent, or the error that stops it: a private key in a new file does
-// so in a project without a list too, so it takes the snapshots of any.
+// so in a project without a list too, so it takes the snapshots of any. None
+// of them stays in a repository. CheckDataFolders comes first.
 func PreviewExclude(repoRoot string, cfg *config.Config, spec *model.Container) (Preview, error) {
-	ships, err := takeSnapshots(repoRoot, cfg, &model.Job{WorkDir: repoRoot})
+	ships, err := takeSnapshots(repoRoot, cfg, &model.Job{WorkDir: repoRoot}, true)
 	if err == nil {
 		err = ships.hasImage(spec)
 	}
@@ -466,9 +467,10 @@ func sameDir(a, b string) bool {
 
 // takeSnapshots snapshots everything j ships and sends none of it: when
 // one of them fails, nothing has left this machine. It records the
-// repositories beside and inside the job's own on j.
-func takeSnapshots(repoRoot string, cfg *config.Config, j *model.Job) (*shipments, error) {
-	s := &shipments{}
+// repositories beside and inside the job's own on j. With preview nobody can
+// send them.
+func takeSnapshots(repoRoot string, cfg *config.Config, j *model.Job, preview bool) (*shipments, error) {
+	s := &shipments{lists: config.Lists{Preview: preview}}
 	own, err := s.take(repoRoot, fmt.Sprintf("refs/takt/snap-%d", time.Now().UnixNano()), "git snapshot", ".")
 	if err != nil {
 		return nil, fmt.Errorf("snapshot %s: %w", filepath.Base(repoRoot), err)

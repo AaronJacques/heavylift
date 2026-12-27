@@ -504,6 +504,12 @@ func projectChecks(dir string) (project string, out []check) {
 	if cfgErr != nil {
 		return project, out // the list may be what can't be read
 	}
+	// As takt run does, before a snapshot: it would read all of a data folder
+	// that git doesn't ignore.
+	quiet, _ := coord.WithNotes(context.Background())
+	if err := coord.CheckDataFolders(quiet, root, cfg); err != nil {
+		return project, append(out, mk("data", checkProblem, "Jobs with data can't be sent, and what others would send wasn't checked: "+err.Error(), ""))
+	}
 	// What a job would leave here, while nothing has been sent yet.
 	pre, err := coord.PreviewExclude(root, cfg, spec)
 	if err != nil {

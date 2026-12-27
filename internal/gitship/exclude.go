@@ -477,6 +477,19 @@ type Snapshot struct {
 	// The branch itself can move on while the snapshot is on its way, to a
 	// commit that no list was held against.
 	Base, BaseBranch string
+
+	leftBlobs []string // what only the files in Left hold
+	root      string
+	env       []string    // for git to find the snapshot
+	own       *ownObjects // where a preview is, until Drop
+}
+
+// Drop removes what git wrote for a preview (PreviewSnapshot). A snapshot
+// that was taken stays.
+func (s Snapshot) Drop() {
+	if s.own != nil {
+		s.own.drop()
+	}
 }
 
 type indexEntry struct{ mode, blob, path string }
@@ -573,6 +586,15 @@ func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapsh
 	}
 	if err := e.refuse(twins); err != nil {
 		return Snapshot{}, err
+	}
+	goes := map[string]bool{}
+	for _, en := range entries {
+		goes[en.blob] = goes[en.blob] || !hit[en.path]
+	}
+	for _, en := range entries {
+		if !goes[en.blob] {
+			s.leftBlobs = append(s.leftBlobs, en.blob)
+		}
 	}
 	if len(s.Left) == 0 {
 		return s, nil

@@ -160,6 +160,54 @@ func TestProjectChecksOutsideAProject(t *testing.T) {
 	}
 }
 
+// takt doctor writes nothing into the project that stays, and nothing at all
+// of a data folder that git doesn't ignore: it says so, as takt run does.
+func TestProjectChecksLeaveTheProjectAsItWas(t *testing.T) {
+	app := t.TempDir()
+	put := func(name, body string) {
+		t.Helper()
+		p := filepath.Join(app, filepath.FromSlash(name))
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", app, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return string(out)
+	}
+	put("Dockerfile", "FROM scratch\n")
+	put("takt.yml", "jobs:\n  lint: true\n  train:\n    run: python train.py\n    data: data/images\n")
+	git("init", "-q")
+	git("add", "-A")
+	git("commit", "-qm", "one")
+	objects := git("count-objects", "-v")
+	put("data/images/a.jpg", "a picture")
+	put("new.txt", "new")
+
+	var data []check
+	_, all := projectChecks(app)
+	for _, c := range all {
+		if c.Status == checkProblem {
+			data = append(data, c)
+		}
+	}
+	if len(data) != 1 || data[0].Name != "data" || !strings.Contains(data[0].Message, "add data/images/ to .gitignore") {
+		t.Errorf("%+v", all)
+	}
+	put(".gitignore", "data/images/\n")
+	if _, all = projectChecks(app); slices.ContainsFunc(all, func(c check) bool { return c.Status == checkProblem }) {
+		t.Errorf("%+v", all)
+	}
+	if now := git("count-objects", "-v"); now != objects {
+		t.Errorf("git had\n%sand has\n%s", objects, now)
+	}
+}
+
 // Before anything is sent, takt doctor shows what takt.yml's exclude keeps
 // here, a pattern that matches nothing, and a list Takt can't use.
 func TestProjectChecksPreviewExclude(t *testing.T) {

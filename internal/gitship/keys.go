@@ -2,16 +2,20 @@ package gitship
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
 	"takt.now/takt/internal/dataset"
+	"takt.now/takt/internal/filelock"
 )
 
 // A key people keep in their checkout may have any name, so no .gitignore
@@ -139,30 +143,129 @@ func keysError(files []string) error {
 		"Only a key that was made for tests and opens nothing may be committed: Takt sends what is committed", names)
 }
 
-// ownObjects has git put what env's commands write into a folder of its own
-// in repoRoot's object store, so a refused snapshot leaves nothing there.
-// keep moves it to where it belongs, drop removes the folder. Its name is one
-// that git gc clears away, should this process be killed.
-func ownObjects(repoRoot string, env []string) (own []string, keep func() error, drop func(), err error) {
+// ownObjects is a folder in a repository's object store where git puts what a
+// snapshot has it write, so a refused one leaves nothing in the store. No
+// other takt touches it while this one holds its lock.
+type ownObjects struct {
+	env        []string // for git to write there
+	dir, store string   // dir is "" where nobody can write
+	unlock     func()
+}
+
+// ownLock is the file in the folder that is locked for as long as it is used.
+const ownLock = "takt.lock"
+
+// newOwnObjects makes one for repoRoot, for git commands with env. It clears
+// away those of a takt that was killed.
+func newOwnObjects(repoRoot string, env []string) (*ownObjects, error) {
 	out, err := outputGitEnv(repoRoot, OwnEnv(), "rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	store := filepath.FromSlash(strings.TrimRight(out, "\r\n"))
-	tmp, err := os.MkdirTemp(store, "tmp_takt_")
+	o := &ownObjects{env: env, store: filepath.FromSlash(strings.TrimRight(out, "\r\n"))}
+	// Git gc clears away what is called tmp_, in time.
+	name := "tmp_takt_"
+	if here := lockScope(); here != "" {
+		name += here + "_"
+		clearOwnObjects(o.store, name)
+	}
+	for try := 0; ; try++ {
+		if try == 3 {
+			name = "tmp_takt_" // no locks here: a name that no takt clears away
+		}
+		dir, err := os.MkdirTemp(o.store, name)
+		if err != nil {
+			// A store nobody can write to is fine for a checkout without changes.
+			return o, nil
+		}
+		o.dir = dir
+		var ok bool
+		if o.unlock, ok = filelock.TryLock(filepath.Join(dir, ownLock)); ok || try == 3 {
+			break
+		}
+		o.drop() // another takt took it for an old one
+	}
+	if err = os.Mkdir(filepath.Join(o.dir, "info"), 0o755); err == nil {
+		err = os.WriteFile(filepath.Join(o.dir, "info", "alternates"), []byte(out), 0o644)
+	}
 	if err != nil {
-		// A store nobody can write to is fine for a checkout without changes.
-		return env, func() error { return nil }, func() {}, nil
+		o.drop()
+		return nil, err
 	}
-	drop = func() { _ = os.RemoveAll(tmp) }
-	if err = os.Mkdir(filepath.Join(tmp, "info"), 0o755); err == nil {
-		err = os.WriteFile(filepath.Join(tmp, "info", "alternates"), []byte(out), 0o644)
+	o.env = append(slices.Clone(env), "GIT_OBJECT_DIRECTORY="+o.dir)
+	return o, nil
+}
+
+// lockScope names, in a few letters, those who see each other's locks: this
+// system on this machine. Others may share the folder, over a network or from
+// a container or WSL. It is "" when nobody can tell.
+func lockScope() string {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		return ""
 	}
-	if err != nil {
-		drop()
-		return nil, nil, nil, err
+	sum := sha256.Sum256([]byte(host + "\x00" + runtime.GOOS + "\x00" + os.Getenv("WSL_DISTRO_NAME")))
+	return hex.EncodeToString(sum[:3])
+}
+
+// clearOwnObjects removes the folders in store called name and more whose takt
+// is gone: a lock ends with who holds it, however that ended. One without the
+// lock's file was made this moment.
+func clearOwnObjects(store, name string) {
+	dirs, _ := os.ReadDir(store)
+	for _, e := range dirs {
+		if !strings.HasPrefix(e.Name(), name) {
+			continue
+		}
+		d := filepath.Join(store, e.Name())
+		lock := filepath.Join(d, ownLock)
+		if _, err := os.Stat(lock); err != nil {
+			continue
+		}
+		if unlock, ok := filelock.TryLock(lock); ok {
+			(&ownObjects{dir: d, unlock: unlock}).drop()
+		}
 	}
-	return append(slices.Clone(env), "GIT_OBJECT_DIRECTORY="+tmp), func() error { return moveObjects(tmp, store) }, drop, nil
+}
+
+// forget deletes the files with blobs, which don't travel. A big one may be in
+// a pack with others, and stays.
+func (o *ownObjects) forget(blobs []string) {
+	for _, b := range blobs {
+		if o.dir != "" && len(b) > 2 {
+			_ = os.Remove(filepath.Join(o.dir, b[:2], b[2:]))
+		}
+	}
+}
+
+// keep moves what git wrote to where it belongs.
+func (o *ownObjects) keep() error {
+	if o.dir == "" {
+		return nil
+	}
+	return moveObjects(o.dir, o.store)
+}
+
+// drop removes the folder, the lock last: what is left of it, should this
+// process be killed too, is still known for what it is.
+func (o *ownObjects) drop() {
+	if o.dir == "" {
+		return
+	}
+	left := 0
+	entries, _ := os.ReadDir(o.dir)
+	for _, e := range entries {
+		if e.Name() != ownLock && os.RemoveAll(filepath.Join(o.dir, e.Name())) != nil {
+			left++
+		}
+	}
+	if left > 0 {
+		o.unlock()
+	} else {
+		filelock.Remove(filepath.Join(o.dir, ownLock), o.unlock)
+		_ = os.Remove(o.dir)
+	}
+	o.dir = ""
 }
 
 // moveObjects moves the objects in from, loose or in packs, to store.
@@ -173,7 +276,7 @@ func moveObjects(from, store string) error {
 	}
 	for _, d := range dirs {
 		in, to := filepath.Join(from, d.Name()), filepath.Join(store, d.Name())
-		if d.Name() == "info" || os.Rename(in, to) == nil {
+		if !d.IsDir() || d.Name() == "info" || os.Rename(in, to) == nil {
 			continue
 		}
 		files, err := os.ReadDir(in)

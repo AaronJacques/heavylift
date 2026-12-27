@@ -296,6 +296,25 @@ func (d *jobData) readFolders(ctx context.Context, which []*dataFolder) error {
 	return nil
 }
 
+// CheckDataFolders refuses what takt run would of the data folders of any job
+// in cfg, the takt.yml at the top of repoRoot, before it looks into them. A
+// snapshot beside a folder that git doesn't ignore would take in all of it.
+func CheckDataFolders(ctx context.Context, repoRoot string, cfg *config.Config) error {
+	var folders []string
+	for _, job := range append([]string{""}, cfg.JobNames()...) {
+		folders = append(folders, cfg.DataFor(job)...)
+	}
+	slices.Sort(folders)
+	d := &jobData{repoRoot: repoRoot}
+	for _, f := range slices.Compact(folders) {
+		d.folders = append(d.folders, &dataFolder{path: f})
+	}
+	if len(d.folders) == 0 {
+		return nil
+	}
+	return d.check(ctx, &model.Job{WorkDir: repoRoot})
+}
+
 // placeIn is where dir is in repoRoot, slash-separated. Either may name
 // folders on the way there by a link.
 func placeIn(repoRoot, dir string) string {

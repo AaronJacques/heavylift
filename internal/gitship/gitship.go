@@ -128,6 +128,16 @@ func SnapshotCommit(repoRoot string) (string, error) {
 // commit never has a parent, whether or not they match a file today. It
 // refuses a private key that the last commit doesn't have (newKeys).
 func TakeSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
+	return takeSnapshot(repoRoot, ex, false)
+}
+
+// PreviewSnapshot is TakeSnapshot for one that nobody sends: Drop removes all
+// that git wrote for it.
+func PreviewSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
+	return takeSnapshot(repoRoot, ex, true)
+}
+
+func takeSnapshot(repoRoot string, ex Excludes, preview bool) (Snapshot, error) {
 	// A repository with no commits yet (fresh git init) has an unborn HEAD:
 	// its snapshot is a commit of the working tree with no parent.
 	head := ""
@@ -160,24 +170,33 @@ func TakeSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
 			return Snapshot{}, err
 		}
 	}
-	own, keep, drop, err := ownObjects(repoRoot, env)
+	own, err := newOwnObjects(repoRoot, env)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	defer drop()
-	if err := runGitEnv(repoRoot, own, "add", "-A"); err != nil {
+	previewed := false
+	defer func() {
+		if !previewed {
+			own.drop()
+		}
+	}()
+	if err := runGitEnv(repoRoot, own.env, "add", "-A"); err != nil {
 		return Snapshot{}, fmt.Errorf("git add -A: %w", err)
 	}
 	var s Snapshot
 	if len(ex) > 0 {
-		if s, err = ex.drop(repoRoot, own, headFiles); err != nil {
+		if s, err = ex.drop(repoRoot, own.env, headFiles); err != nil {
 			return Snapshot{}, fmt.Errorf("exclude: %w", err)
 		}
+		own.forget(s.leftBlobs)
 	}
-	if err := newKeys(repoRoot, own, head, ex); err != nil {
+	if err := newKeys(repoRoot, own.env, head, ex); err != nil {
 		return Snapshot{}, err
 	}
-	if err := keep(); err != nil {
+	s.root, s.env = repoRoot, OwnEnv()
+	if preview {
+		env, s.env, s.own = own.env, own.env, own
+	} else if err := own.keep(); err != nil {
 		return Snapshot{}, fmt.Errorf("keep the snapshot's files: %w", err)
 	}
 	treeOut, err := outputGitEnv(repoRoot, env, "write-tree")
@@ -192,6 +211,7 @@ func TakeSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
 		headTreeOut, err := gitCmd("-C", repoRoot, "rev-parse", head+"^{tree}").Output()
 		if err == nil && strings.TrimSpace(string(headTreeOut)) == tree {
 			s.SHA = head
+			previewed = preview
 			return s, nil
 		}
 	}
@@ -221,6 +241,7 @@ func TakeSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("git commit-tree: %w", err)
 	}
 	s.SHA = strings.TrimSpace(commitOut)
+	previewed = preview
 	return s, nil
 }
 
