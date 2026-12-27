@@ -276,6 +276,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 	// sense in a shell (nohup, time, exec).
 	start, leading := -1, true
 	alone := true // nothing before it that changes how it runs (sudo, npx)
+	xargs := false
 	for i < len(w) {
 		prog := progName(w[i])
 		if start < 0 && !keywords[w[i]] && !(leading && assignment.MatchString(w[i])) && !detach[prog] {
@@ -321,6 +322,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 		case hasKey(wrappers, prog):
 			leading = false
 			alone = alone && detach[prog]
+			xargs = xargs || prog == "xargs"
 			i = skipOptions(w, i+1, wrappers[prog])
 			for prog == "env" && i < len(w) && assignment.MatchString(w[i]) {
 				inner = append(inner, w[i])
@@ -338,7 +340,14 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			}
 			script, ok := shellScript(w, i+1)
 			if ok {
-				return k.check(script, over, depth+1)
+				f := k.check(script, over, depth+1)
+				if f != nil && !f.Poll && xargs {
+					// xargs writes into the script and runs it for each line, so
+					// the script alone is another command.
+					f.Run, f.Env, f.envTyped, f.Lacks = k.run(c, start), env, typed, nil
+					f.Dir, f.DirFromCd, f.Exported, f.Input, f.script = "", false, nil, false, false
+				}
+				return f
 			}
 			if i+1 >= len(w) || strings.HasPrefix(w[i+1], "-") { // bash -s / bash <<EOF: reads the heredoc
 				for _, h := range c.heredocs {

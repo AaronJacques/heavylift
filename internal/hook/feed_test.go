@@ -164,6 +164,26 @@ func TestALineToRunInsteadSaysWhatTheJobLacks(t *testing.T) {
 	}
 }
 
+// xargs fell out of the line when a shell stood behind it, and {} was a test's
+// name then.
+func TestXargsBeforeAShellStaysInTheLine(t *testing.T) {
+	dir := gitRepo(t, "webapp", map[string]string{"in.txt": "", "takt.yml": "jobs:\n  e2e: { run: sh e2e.sh, move: npm run e2e }\n"})
+	for cmd, line := range map[string]string{
+		"cat in.txt | xargs -I{} sh -c 'npx jest {}'":                `sh -c 'cat in.txt | xargs -I{} sh -c '\''npx jest {}'\'''`,
+		"cat in.txt | xargs -n1 bash -c 'cd a; X=1 npx jest $0'":     `sh -c 'cat in.txt | xargs -n1 bash -c '\''cd a; X=1 npx jest $0'\'''`,
+		"git diff --name-only | xargs -I{} sh -c 'npx jest {} < {}'": `sh -c 'xargs -I{} sh -c '\''npx jest {} < {}'\'' < INPUT'`,
+		"xargs -a in.txt sh -c 'npx jest \"$@\"' x":                  `xargs -a in.txt sh -c 'npx jest "$@"' x`,
+		"cat in.txt | xargs -I{} sh -c 'npm run e2e'":                `sh -c 'cat in.txt | xargs -I{} sh -c '\''npm run e2e'\'''`,
+		"export A=1; cat in.txt | xargs -I{} sh -c 'npx jest {}'":    `sh -c 'cat in.txt | xargs -I{} sh -c '\''npx jest {}'\'''`,
+		"cat in.txt | sh -c 'npx jest'":                              `sh -c 'cat in.txt | npx jest'`,
+	} {
+		got := answerTo(t, cmd, dir)
+		if !strings.HasPrefix(got, "denied: ") || !strings.Contains(got, " -- "+line+"\n") || strings.Contains(got, "--cwd") || strings.Contains(got, "--env A") != strings.Contains(cmd, "A=1") {
+			t.Errorf("%s\n got %s\nwant %s", cmd, got, line)
+		}
+	}
+}
+
 // git check-ignore -q takes one path. Asked about two it failed, the hook read
 // that as "not ignored", and the job found no input and ended well. Now only a
 // clear no from git lets a line repeat its input.
