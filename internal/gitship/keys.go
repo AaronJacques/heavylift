@@ -210,6 +210,8 @@ type ownObjects struct {
 // ownLock is the file in the folder that is locked for as long as it is used.
 const ownLock = "takt.lock"
 
+var tryLock = filelock.TryLock // a test has another takt come first
+
 // newOwnObjects makes one for repoRoot, for git commands with env. It clears
 // away those of a takt that was killed.
 func newOwnObjects(repoRoot string, env []string) (*ownObjects, error) {
@@ -235,7 +237,7 @@ func newOwnObjects(repoRoot string, env []string) (*ownObjects, error) {
 		}
 		o.dir = dir
 		var ok bool
-		if o.unlock, ok = filelock.TryLock(filepath.Join(dir, ownLock)); ok || try == 3 {
+		if o.unlock, ok = tryLock(filepath.Join(dir, ownLock)); ok || try == 3 {
 			break
 		}
 		o.drop() // another takt took it for an old one
@@ -269,8 +271,8 @@ func lockScope() string {
 func clearOwnObjects(store, name string) {
 	dirs, _ := os.ReadDir(store)
 	for _, e := range dirs {
-		if !strings.HasPrefix(e.Name(), name) {
-			continue
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), name) {
+			continue // takt makes no links: what one leads to is someone else's
 		}
 		d := filepath.Join(store, e.Name())
 		lock := filepath.Join(d, ownLock)
@@ -302,23 +304,28 @@ func (o *ownObjects) keep() error {
 }
 
 // drop removes the folder, the lock last: what is left of it, should this
-// process be killed too, is still known for what it is.
+// process be killed too, is still known for what it is. The git of a takt that
+// was killed may go on writing into it: then the next takt finishes this.
 func (o *ownObjects) drop() {
 	if o.dir == "" {
 		return
 	}
-	left := 0
+	lock := filepath.Join(o.dir, ownLock)
 	entries, _ := os.ReadDir(o.dir)
 	for _, e := range entries {
-		if e.Name() != ownLock && os.RemoveAll(filepath.Join(o.dir, e.Name())) != nil {
-			left++
+		if e.Name() != ownLock {
+			_ = os.RemoveAll(filepath.Join(o.dir, e.Name()))
 		}
 	}
-	if left > 0 {
+	if left, err := os.ReadDir(o.dir); err != nil || len(left) > 1 {
 		o.unlock()
 	} else {
-		filelock.Remove(filepath.Join(o.dir, ownLock), o.unlock)
-		_ = os.Remove(o.dir)
+		filelock.Remove(lock, o.unlock)
+		if err := os.Remove(o.dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if f, err := os.OpenFile(lock, os.O_CREATE, 0o644); err == nil { // something came in just now
+				_ = f.Close()
+			}
+		}
 	}
 	o.dir = ""
 }

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"takt.now/takt/internal/filelock"
 )
 
 // below lists the files in dir, with their sizes.
@@ -186,6 +188,104 @@ func TestOnlyAKilledTaktsObjectsAreClearedAway(t *testing.T) {
 	take()
 	if left := own(); slices.Contains(left, running) {
 		t.Errorf("left are %v", left)
+	}
+}
+
+// ownFolder is a folder that a takt which is gone left in store, with files.
+func ownFolder(t *testing.T, store, name string, files ...string) string {
+	t.Helper()
+	dir := filepath.Join(store, "tmp_takt_"+lockScope()+"_"+name)
+	for _, f := range append(files, ownLock) {
+		p := filepath.Join(dir, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// A link that is called like a takt's folder isn't one: what it leads to stays.
+func TestClearingAwayFollowsNoLink(t *testing.T) {
+	store, elsewhere := t.TempDir(), t.TempDir()
+	theirs := ownFolder(t, elsewhere, "1", "ab/object")
+	before := below(t, theirs)
+	link := filepath.Join(store, "tmp_takt_"+lockScope()+"_1")
+	if err := os.Symlink(theirs, link); err != nil {
+		t.Skip(err)
+	}
+	old := ownFolder(t, store, "2", "ab/object")
+	clearOwnObjects(store, "tmp_takt_"+lockScope()+"_")
+	if after := below(t, theirs); !slices.Equal(after, before) {
+		t.Errorf("there was %v, and is %v", before, after)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(old); err == nil {
+		t.Error("the takt's own folder is left")
+	}
+}
+
+// The git of a takt that was killed goes on for a moment. What it writes while
+// the next takt clears up is for the one after that, so the folder keeps its
+// lock's file for as long as there is something in it.
+func TestWhatAKilledTaktsGitWritesLateIsClearedAwayToo(t *testing.T) {
+	store := t.TempDir()
+	dir := ownFolder(t, store, "1", "ab/object")
+	unlock, ok := filelock.TryLock(filepath.Join(dir, ownLock))
+	if !ok {
+		t.Fatal("no lock")
+	}
+	late := func() {
+		unlock()
+		if err := os.MkdirAll(filepath.Join(dir, "cd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cd", "object"), []byte("late"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	(&ownObjects{dir: dir, unlock: late}).drop() // as it lets go of the lock, the last moment there is
+	if _, err := os.Stat(filepath.Join(dir, "cd", "object")); err != nil {
+		t.Fatal(err)
+	}
+	clearOwnObjects(store, "tmp_takt_"+lockScope()+"_")
+	if left := below(t, store); len(left) != 1 {
+		t.Errorf("left are %v", left)
+	}
+}
+
+// Another takt may take a folder for an old one, and away, before it is locked.
+func TestAFolderThatAnotherTaktTookAwayIsMadeAgain(t *testing.T) {
+	dir, git, put := excludeRepo(t, map[string]string{"a.txt": "a"})
+	put("new.txt", "new")
+	var tried []string
+	tryLock = func(path string) (func(), bool) {
+		tried = append(tried, filepath.Dir(path))
+		if len(tried) > 1 {
+			return filelock.TryLock(path)
+		}
+		theirs, ok := filelock.TryLock(path)
+		if !ok {
+			t.Fatal("no lock")
+		}
+		unlock, ok := filelock.TryLock(path)
+		(&ownObjects{dir: filepath.Dir(path), unlock: theirs}).drop()
+		return unlock, ok
+	}
+	t.Cleanup(func() { tryLock = filelock.TryLock })
+	s, err := TakeSnapshot(dir, nil)
+	if err != nil || git("show", s.SHA+":new.txt") != "new" {
+		t.Errorf("%v", err)
+	}
+	if len(tried) != 2 || tried[0] == tried[1] {
+		t.Errorf("locked %v", tried)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".git", "objects", "tmp_*")); len(left) > 0 {
+		t.Errorf("left over: %v", left)
 	}
 }
 
