@@ -70,20 +70,24 @@ func (i *Info) WhyNot() string {
 	}
 	var why []string
 	if !i.Wakeable {
-		if i.Fix == "" {
-			why = append(why, "it can't be woken over the network: "+i.Reason)
-		} else {
-			why = append(why, fmt.Sprintf("it can't be woken over the network: %s. Fix: %s", i.Reason, i.Fix))
-		}
+		why = append(why, withFix("it can't be woken over the network: "+i.Reason, i.Fix))
 	}
 	if !i.CanSuspend {
 		if i.SuspendReason != "" {
-			why = append(why, fmt.Sprintf("its worker can't put it to sleep: %s. Fix: %s", i.SuspendReason, i.SuspendFix))
+			why = append(why, withFix("its worker can't put it to sleep: "+i.SuspendReason, i.SuspendFix))
 		} else {
-			why = append(why, "its worker can't put it to sleep without a password. Fix: "+i.SuspendFix)
+			why = append(why, withFix("its worker can't put it to sleep without a password", i.SuspendFix))
 		}
 	}
 	return strings.Join(why, "; and ")
+}
+
+// withFix is why with its fix, if one is known.
+func withFix(why, fix string) string {
+	if fix == "" {
+		return why
+	}
+	return why + ". Fix: " + fix
 }
 
 // MagicPacket is the Wake-on-LAN packet for mac: six 0xff bytes, then the

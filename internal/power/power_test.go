@@ -207,6 +207,12 @@ func TestACloudVMSaysWakeOnLANCantWakeIt(t *testing.T) {
 	if got := nic.WhyNot(); strings.Contains(got, "Fix:") {
 		t.Fatalf("%q", got)
 	}
+	for _, why := range []string{"", "it has no sleep state"} {
+		i := &Info{Wakeable: true, SuspendReason: why}
+		if got := i.WhyNot(); got == "" || strings.Contains(got, "Fix") {
+			t.Fatalf("%q", got)
+		}
+	}
 }
 
 // A Mac lists its own ports: one without built-in Ethernet (a MacBook Air
