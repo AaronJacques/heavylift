@@ -278,6 +278,8 @@ fallback machine may take over. **Run jobs here** then stays off until you turn
 it on. Ending the jobs can take up to 45 seconds. The machine shows what is on
 its way, and Takt's own words if it is refused. If Takt can't reach a machine
 when you turn its jobs off, the panel names the jobs that may still run there.
+An older coordinator doesn't wait for those: the question then says that they
+may run twice.
 
 **Fallback** makes a machine take jobs only while no other one can. Select a
 machine to see that role beside its name, and **containers: cuda** where

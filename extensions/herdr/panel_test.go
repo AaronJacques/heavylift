@@ -539,7 +539,7 @@ func TestQuestionsSayWhatHappensToJobs(t *testing.T) {
 	twin := job("c")
 	twin.AttachedTo = "a"
 	ask := func(m model.MachineStatus, jobs ...model.Job) (*machinePanel, []row) {
-		s := fleet(model.StatusSummary{Machines: []model.MachineStatus{m}, Running: jobs}, time.Now())
+		s := fleet(model.StatusSummary{JobActions: true, Machines: []model.MachineStatus{m}, Running: jobs}, time.Now())
 		return s.Rows[0].Host, s.Rows[1:]
 	}
 
@@ -572,6 +572,20 @@ func TestQuestionsSayWhatHappensToJobs(t *testing.T) {
 	}
 	if got := cancelAsk(model.Job{State: model.StateQueued}, nil); got != "It leaves the queue." {
 		t.Fatal(got)
+	}
+	pc.PausedSince = time.Time{}
+	h = fleet(model.StatusSummary{Machines: []model.MachineStatus{pc}, Running: []model.Job{job("a")}}, time.Now()).Rows[0].Host
+	if h.JobsOffAsk != "Takt can't reach it, and 1 job may still run there. It goes back to the queue and may run twice." {
+		t.Fatal("an older coordinator starts it again: " + h.JobsOffAsk)
+	}
+	h = fleet(model.StatusSummary{Machines: []model.MachineStatus{pc}, Running: []model.Job{job("a"), job("b")}}, time.Now()).Rows[0].Host
+	if h.JobsOffAsk != "Takt can't reach it, and 2 jobs may still run there. They go back to the queue and may run twice." {
+		t.Fatal(h.JobsOffAsk)
+	}
+	// With its jobs off already, only the stand-in is news.
+	pc.Online, pc.PausedSince = true, time.Now()
+	if h, _ = ask(pc); h.SleepAsk != model.StandInWords(pc.StandIns) || h.SleepAsk == "" {
+		t.Fatal(h.SleepAsk)
 	}
 }
 

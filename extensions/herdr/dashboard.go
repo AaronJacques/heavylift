@@ -214,14 +214,21 @@ func machinePanelFor(m model.MachineStatus) *machinePanel {
 
 // asks fills in what a person should know before m, running jobs of the
 // fleet's, sleeps or stops running them. The words about sleep are the web
-// dashboard's (sleepQuestion).
-func (p *machinePanel) asks(m model.MachineStatus, jobs int) {
+// dashboard's (sleepQuestion). holds is whether the coordinator leaves a job
+// where it may still run out of its reach: an older one starts it again.
+func (p *machinePanel) asks(m model.MachineStatus, jobs int, holds bool) {
 	p.Requeue = jobs > 0
 	back := fmt.Sprintf("%d running jobs go back to the queue and start over.", jobs)
 	may, once := fmt.Sprintf("%d jobs may still run there", jobs), ", so Takt doesn't start them twice."
 	if jobs == 1 {
 		back = "1 running job goes back to the queue and starts over."
 		may, once = "1 job may still run there", ", so Takt doesn't start it twice."
+	}
+	if !holds {
+		once = ". They go back to the queue and may run twice."
+		if jobs == 1 {
+			once = ". It goes back to the queue and may run twice."
+		}
 	}
 	standIn := clean(model.StandInWords(m.StandIns))
 	switch {
