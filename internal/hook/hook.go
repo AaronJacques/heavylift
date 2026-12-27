@@ -276,11 +276,23 @@ func runsBare(j config.Job) bool {
 	})
 }
 
-// asksMore says whether j has anything besides what it runs, which its command
-// moved by itself would go without.
+// asksMore says whether j has anything that its command, moved by itself, would
+// go without: a setting, or a run that is none of the commands under its move.
 func asksMore(j config.Job) bool {
+	runsMove := slices.ContainsFunc(j.Move, func(typed string) bool { return sameCommand(j.Run, typed) })
 	j.Name, j.Run, j.Move = "", "", nil
-	return !reflect.ValueOf(j).IsZero()
+	return !runsMove || !reflect.ValueOf(j).IsZero()
+}
+
+// sameCommand says whether a and b are one command each, with the same words
+// and no redirection.
+func sameCommand(a, b string) bool {
+	x, y := parse(a), parse(b)
+	if len(x) != 1 || len(y) != 1 || len(x[0].words) == 0 || len(x[0].redirs)+len(y[0].redirs) > 0 {
+		return false
+	}
+	v, w := x[0].texts(), y[0].texts()
+	return config.Program(v[0]) == config.Program(w[0]) && slices.Equal(v[1:], w[1:])
 }
 
 // commandText takes the command as a string, or as Codex's argv list.
@@ -455,7 +467,7 @@ func ownLine(f *Finding, project string) string {
 	}
 	typed := *f
 	typed.Job = ""
-	return "To run your own command as it is, as a job with none of those things:\n\n  " + Suggest(&typed, project) + "\n\n"
+	return "To run your own command as it is, as a job without what the project's one adds:\n\n  " + Suggest(&typed, project) + "\n\n"
 }
 
 // inputReason is what the agent reads when a heavy command reads input that a

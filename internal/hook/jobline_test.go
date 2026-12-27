@@ -382,8 +382,22 @@ func TestMoreWordsDontLoseWhatTheJobAsksFor(t *testing.T) {
 			}
 		}
 	}
-	// A job that only says what it runs loses nothing. local still wins.
-	answers(t, gitRepo(t, "webapp", yml("")), map[string]string{cmd: bare + cmd, "sudo " + cmd: bare + "sudo " + cmd})
+	// A job that only runs what is typed loses nothing. local still wins.
+	same := func(run, move string) string {
+		return gitRepo(t, "webapp", map[string]string{"takt.yml": "jobs:\n  unit:\n    run: " + run + "\n    move: " + move + "\n"})
+	}
+	const typed = "python3 -m unittest discover -s tests"
+	for _, dir := range []string{same(typed, typed), same("'python3 -m  unittest discover -s \"tests\"'", "[make unit, "+typed+"]")} {
+		answers(t, dir, map[string]string{cmd: bare + cmd, "sudo " + cmd: bare + "sudo " + cmd})
+	}
+	// One that runs something else would lose that: a database around the tests,
+	// an option, a report.
+	for _, run := range []string{"bash scripts/withdb.sh " + typed, typed + " -b", "CI=1 " + typed, "cd api && " + typed, typed + " > report.txt"} {
+		got := answerTo(t, cmd, same(run, typed))
+		if !strings.HasPrefix(got, "denied: ") || !strings.Contains(got, "\n  \""+run+"\"\n") || !strings.Contains(got, "\n  takt run unit\n") {
+			t.Errorf("run: %s: %s", run, got)
+		}
+	}
 	answers(t, gitRepo(t, "webapp", yml("    timeout: 45m\nlocal: python3 -m unittest\n")), map[string]string{cmd: ""})
 
 	dir := gitRepo(t, "webapp", map[string]string{"a/x": "", "takt.yml": `
