@@ -2,6 +2,7 @@ package hook
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -113,4 +114,118 @@ func TestTheNoticeSaysWhatTheJobRuns(t *testing.T) {
 			t.Errorf("not made safe: %q", s)
 		}
 	}
+}
+
+// The job is only for takt.yml's own folder. The hook followed cd and nothing
+// else, and took a folder below for it.
+func TestAJobOnlyInTheFolderTheLineIsIn(t *testing.T) {
+	dir := gitRepo(t, "webapp", map[string]string{
+		"a/b/x":    "",
+		"takt.yml": "jobs:\n  e2e: { run: sh e2e.sh, move: python3 e2e.py }\n",
+	})
+	const job = "takt run --from-hook job e2e"
+	want := map[string]string{
+		"pushd a && popd && python3 e2e.py":               "pushd a && popd && " + job,
+		"pushd a; pushd b; popd; popd; python3 e2e.py":    "pushd a; pushd b; popd; popd; " + job,
+		"cd a && (cd .. && python3 e2e.py)":               "cd a && (cd .. && " + job + ")",
+		"(cd a && ls); python3 e2e.py":                    "(cd a && ls); " + job,
+		"(cd a; (cd b; ls); ls); python3 e2e.py":          "(cd a; (cd b; ls); ls); " + job,
+		"cd a & python3 e2e.py":                           "cd a & " + job,
+		"bash -c 'cd a && ls'; python3 e2e.py":            "bash -c 'cd a && ls'; " + job,
+		"(export UPDATE_SNAPSHOTS=1; ls); python3 e2e.py": "(export UPDATE_SNAPSHOTS=1; ls); " + job,
+		"cd \"$(pwd)\"; cd " + dir + " && python3 e2e.py": "cd \"$(pwd)\"; cd " + dir + " && " + job,
+		"{ cd a; cd ..; python3 e2e.py; }":                "{ cd a; cd ..; " + job + "; }",
+	}
+	for _, cmd := range []string{
+		"pushd a && python3 e2e.py",
+		"pushd a > /dev/null && python3 e2e.py",
+		"cd a && (cd .. && ls) && python3 e2e.py",
+		"cd a; (cd ..); (cd ..; ls); python3 e2e.py",
+		"{ cd a; python3 e2e.py; }",
+		"if cd a; then python3 e2e.py; fi",
+		"for d in a b; do cd $d && python3 e2e.py; cd ..; done",
+		"command cd a && python3 e2e.py",
+		// Where these lead, the line doesn't say.
+		"popd && python3 e2e.py",
+		"pushd && python3 e2e.py",
+		"cd - && python3 e2e.py",
+		"cd \"$X\"; cd ..; python3 e2e.py",
+	} {
+		want[cmd] = ""
+	}
+	answers(t, dir, want)
+	answers(t, filepath.Join(dir, "a"), map[string]string{"pushd .. && python3 e2e.py": "pushd .. && " + job})
+}
+
+// takt run passes no input on. A command that reads a pipe or a file was
+// moved all the same, found nothing to read, and ended well.
+func TestACommandThatReadsInputIsntMovedWithoutIt(t *testing.T) {
+	dir := gitRepo(t, "webapp", map[string]string{
+		"a/x":      "",
+		"takt.yml": "move: [bin/top]\nlocal: bin/here\njobs:\n  imp: { run: python3 imp.py, move: [python3 imp.py, bin/here] }\n",
+	})
+	const top, imp, jest = `denied: takt run --name "webapp: top" -- `, `denied: takt run --here --name "webapp: imp" -- `, `denied: takt run --name "webapp: jest" -- `
+	answers(t, dir, map[string]string{
+		"python3 imp.py < in.txt":                      imp + "sh -c 'python3 imp.py < in.txt'",
+		"python3 < in.txt imp.py > log":                imp + "sh -c 'python3 imp.py < in.txt'",
+		"cat in.txt | python3 imp.py | tail -3":        imp + "sh -c 'cat in.txt | python3 imp.py'",
+		"cat in.txt |\n  python3 imp.py":               imp + "sh -c 'cat in.txt | python3 imp.py'",
+		"cat in.txt |& python3 imp.py":                 imp + "sh -c 'cat in.txt |& python3 imp.py'",
+		"python3 imp.py <<EOF\nx\nEOF":                 imp + "sh -c 'python3 imp.py < INPUT'",
+		"cat <<EOF | python3 imp.py\nx\nEOF":           imp + "sh -c 'python3 imp.py < INPUT'",
+		"python3 imp.py <<< text":                      imp + "bash -c 'python3 imp.py <<< text'",
+		"python3 imp.py <(ls)":                         imp + "bash -c 'python3 imp.py <(ls)'",
+		"cat in.txt | (cd a; cd ..; python3 imp.py)":   `denied: takt run --here --name "webapp: imp" --cwd ` + dir + ` -- sh -c 'python3 imp.py < INPUT'`,
+		"cat in.txt | { python3 imp.py; }":             imp + "sh -c 'cat in.txt | python3 imp.py'",
+		"cat in.txt | { echo; python3 imp.py; }":       imp + "sh -c 'python3 imp.py < INPUT'",
+		"{ python3 imp.py; } < in.txt":                 imp + "sh -c 'python3 imp.py < INPUT'",
+		"(python3 imp.py) < in.txt":                    imp + "sh -c 'python3 imp.py < INPUT'",
+		"for i in 1; do python3 imp.py; done < in.txt": imp + "sh -c 'python3 imp.py < INPUT'",
+		"exec < in.txt; python3 imp.py":                imp + "sh -c 'python3 imp.py < INPUT'",
+		"cat in.txt | bin/top":                         top + "sh -c 'cat in.txt | bin/top'",
+		"bin/top < in.txt":                             top + "sh -c 'bin/top < in.txt'",
+		"git diff --name-only | xargs npx jest":        jest + "sh -c 'git diff --name-only | xargs npx jest'",
+		"npx jest < in.txt 2>&1 | tail":                jest + "sh -c 'npx jest < in.txt'",
+		"cat in.txt | bash -c 'npx jest'":              jest + "sh -c 'cat in.txt | npx jest'",
+		// What it reads is empty in the session too, or belongs to another command.
+		"python3 imp.py < /dev/null":                     "takt run --from-hook command imp < /dev/null",
+		"python3 < /dev/null imp.py":                     "takt run --from-hook command imp < /dev/null",
+		"ls | python3 imp.py < /dev/null":                "ls | takt run --from-hook command imp < /dev/null",
+		"ls | wc -l; python3 imp.py":                     "ls | wc -l; takt run --from-hook command imp",
+		"ls | wc -l && python3 imp.py":                   "ls | wc -l && takt run --from-hook command imp",
+		"(ls | wc -l) && python3 imp.py":                 "(ls | wc -l) && takt run --from-hook command imp",
+		"wc -l < in.txt\npython3 imp.py":                 "wc -l < in.txt\ntakt run --from-hook command imp",
+		"cat > f <<EOF && python3 imp.py\nx\nEOF":        "cat > f <<EOF && takt run --from-hook command imp\nx\nEOF",
+		"python3 imp.py 2>&1 | tail":                     "takt run --from-hook command imp 2>&1 | tail",
+		"ls || python3 imp.py":                           "ls || takt run --from-hook command imp",
+		"cat l | while read f; do python3 imp.py; done":  "cat l | while read f; do takt run --from-hook command imp; done",
+		"while read f; do python3 imp.py; done < in.txt": "while read f; do takt run --from-hook command imp; done < in.txt",
+		"cat in.txt | bin/here":                          "",
+	})
+	// The denial says why, and the hook takes the line it gives.
+	got := answerTo(t, "cat in.txt | bin/top", dir)
+	if !strings.Contains(got, "gets no input from your line") || answerTo(t, `takt run --name "webapp: top" -- sh -c 'cat in.txt | bin/top'`, dir) != "" {
+		t.Error(got)
+	}
+	if got := answerTo(t, "python3 imp.py < in.txt", dir); !strings.Contains(got, "with input from a pipe or a redirection") || !strings.Contains(got, "\n  takt run imp\n") {
+		t.Error(got)
+	}
+	// bash <<EOF gives bash the script, and the test in it nothing.
+	if got := answerTo(t, "bash <<'EOF'\nnpx jest\nEOF", dir); !strings.Contains(got, `-- npx jest`+"\n") {
+		t.Error(got)
+	}
+}
+
+// A redirection typed among a job's words went away with them.
+func TestRedirectionsAmongAJobsWordsStay(t *testing.T) {
+	dir := gitRepo(t, "webapp", map[string]string{"takt.yml": "jobs:\n  imp: { run: python3 imp.py, move: [python3 imp.py, npm run test:e2e] }\n"})
+	answers(t, dir, map[string]string{
+		"python3 >imp.log imp.py":               "takt run --from-hook command imp >imp.log",
+		"python3 > imp.log 2>&1 imp.py | tail":  "takt run --from-hook command imp > imp.log 2>&1 | tail",
+		"npm 2>err.log run test:e2e >> out.log": "takt run --from-hook job imp 2>err.log >> out.log",
+		"npm &>all.log run 2>&1 test:e2e":       "takt run --from-hook job imp &>all.log 2>&1",
+		"nohup >n.log python3 imp.py &":         "nohup >n.log takt run --from-hook command imp &",
+		"python3 imp.py > \"a b.log\"":          "takt run --from-hook command imp > \"a b.log\"",
+		"npx 2>err.log jest":                    `takt run --name "webapp: jest" --from-hook command -- npx 2>err.log jest`,
+	})
 }

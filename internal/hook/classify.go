@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -15,16 +16,22 @@ type Finding struct {
 	Env  []string // NAME=VALUE assignments it was typed with
 	What string   // a short name for the job: a test file, "cargo test"
 	Job  string   // the takt.yml job that has this command under its move
-	// More says the command has words that Job's move doesn't: the job would
-	// run without them, so it is named and not started.
+	// More says the command has words that Job's move doesn't, or input: the
+	// job would run without them, so it is named and not started.
 	More bool
 	// JobRun is what that job runs, from takt.yml. Other says it isn't the
 	// command as typed, or that the job gives it variables; Bare that the job
 	// may run outside a container or VM.
 	JobRun      string
 	Other, Bare bool
-	codex       bool   // Codex sent it
-	Over        string // the host when it ran over ssh
+	// Input says the command reads a pipe or a redirection, which no job
+	// gets: Run is then the command together with where its input comes from.
+	Input  bool
+	script bool // it stands in a heredoc, which is no input of its own
+	codex  bool // Codex sent it
+	// Redirs are the redirections typed among the words a job replaces.
+	Redirs string
+	Over   string // the host when it ran over ssh
 	// Exported are the variables the line set before it (export A=x;
 	// A=x;), by name: the suggestion passes them with --env NAME, so their
 	// values (a token) never show in it.
@@ -66,7 +73,7 @@ func Check(src string, local []string) *Finding {
 // CheckIn is Check for a command run in dir: a cd on the line is followed
 // from there.
 func CheckIn(src string, local []string, dir string) *Finding {
-	k := &checker{local: local, dir: dir, vars: map[string]string{}}
+	k := &checker{local: local, place: place{dir: dir}, vars: map[string]string{}}
 	return k.check(src, "", 0)
 }
 
@@ -76,11 +83,48 @@ type checker struct {
 	local    []string
 	project  func(string) projectRules // what the project of a directory moves
 	more     bool                      // look for a job's command with more words too (Finding.More)
-	dir      string                    // where relative paths are, "" when unknown
 	vars     map[string]string         // NAME=value set earlier in the line
-	cdTyped  string                    // the last cd's directory as typed
-	cdAt     string                    // and resolved, "" when it couldn't be
 	exported []string                  // the names the line set, in order
+	place
+	stack []place    // where pushd came from
+	subs  []subshell // the ( ) the line is in
+}
+
+// place is where a command line is.
+type place struct {
+	dir     string // where relative paths are, "" when unknown
+	cdTyped string // the last cd's directory as typed
+	cdAt    string // and resolved, "" when it couldn't be
+	lost    bool   // the line went somewhere Takt can't tell
+}
+
+// subshell is a ( ), and what holds again after it.
+type subshell struct {
+	id   int
+	back checker
+}
+
+// saved is k with the maps and lists a subshell may change copied.
+func (k *checker) saved() checker {
+	c := *k
+	c.vars, c.exported, c.stack = maps.Clone(k.vars), slices.Clone(k.exported), slices.Clone(k.stack)
+	return c
+}
+
+// enter leaves the ( ) that ended before c, with all they changed, and
+// enters the ones c is in.
+func (k *checker) enter(c command) {
+	n := 0
+	for n < len(k.subs) && n < len(c.subs) && k.subs[n].id == c.subs[n] {
+		n++
+	}
+	if n < len(k.subs) {
+		*k = k.subs[n].back
+	}
+	for _, id := range c.subs[n:] {
+		back := k.saved()
+		k.subs = append(slices.Clone(k.subs), subshell{id, back})
+	}
 }
 
 // projectRules are what a project's takt.yml moves, seen from one directory.
@@ -98,10 +142,10 @@ type jobRule struct {
 }
 
 // job is the takt.yml job that words, a command from its program on, start,
-// nil for none.
-func (k *checker) job(words, env []string) *jobRule {
+// nil for none; fed says the command is given input.
+func (k *checker) job(words, env []string, fed bool) *jobRule {
 	// A cd that couldn't be followed may have led to another project.
-	if k.project == nil || k.cdTyped != "" && k.cdAt == "" {
+	if k.project == nil || k.lost || k.cdTyped != "" && k.cdAt == "" {
 		return nil
 	}
 	for _, r := range k.project(k.dir).jobs {
@@ -112,7 +156,7 @@ func (k *checker) job(words, env []string) *jobRule {
 		switch {
 		case !k.more:
 			// What it writes would stay behind in the job's own checkout.
-			if len(words) == n && !writesBack("", nil, env) {
+			if len(words) == n && !fed && !writesBack("", nil, env) {
 				return &r
 			}
 		case len(words) > n && n == 1 && !strings.Contains(words[0], "/"):
@@ -128,15 +172,24 @@ func (k *checker) check(src string, over string, depth int) *Finding {
 	if depth > 4 {
 		return nil
 	}
+	if depth > 0 { // a shell of its own: its cd and variables end with it
+		back := k.saved()
+		k.subs = nil
+		defer func() { *k = back }()
+	}
 	cmds := parse(src)
 	if f := pollLoop(cmds); f != nil {
 		return f
 	}
 	for _, c := range cmds {
 		if over == "" {
+			k.enter(c)
 			k.note(c)
 		}
 		if f := k.checkCommand(c, over, depth); f != nil {
+			if c.fed() && !f.Input && !f.script {
+				f.Input, f.Run = true, c.feed(f.Run)
+			}
 			if f.Over == "" && f.Dir == "" && f.Exported == nil {
 				f.Dir = k.cdTyped
 				if f.At == "" {
@@ -199,12 +252,12 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			start = i
 		}
 		if start >= 0 && over == "" && (alone || k.more) {
-			if job := k.job(w[i:], env); job != nil {
+			if job := k.job(w[i:], env, c.fed()); job != nil {
 				if allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local) {
 					return nil
 				}
 				f := &Finding{Kind: "a project command", Run: c.raw(start), Env: env, What: job.job, Job: job.job, More: k.more,
-					JobRun: job.run, Other: job.other, Bare: job.bare}
+					JobRun: job.run, Other: job.other, Bare: job.bare, Redirs: c.between(start)}
 				if !k.more {
 					k.placed(f, c, start, depth)
 				}
@@ -257,6 +310,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			if i+1 >= len(w) || strings.HasPrefix(w[i+1], "-") { // bash -s / bash <<EOF: reads the heredoc
 				for _, h := range c.heredocs {
 					if f := k.check(h, over, depth+1); f != nil {
+						f.script = true
 						return f
 					}
 				}
@@ -284,6 +338,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			}
 			for _, h := range c.heredocs {
 				if f := k.check(h, hostOf(host), depth+1); f != nil {
+					f.script = true
 					return f
 				}
 			}

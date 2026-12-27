@@ -44,7 +44,7 @@ This steers agents, and it is no sandbox: a script that makes folders itself sti
 
 ## What the command hook does
 
-When an agent starts heavy work in its own session, such as a test suite or a build, the hook moves that command into a Takt job. Pipes and redirections still act on this machine, and the line exits with the job's exit code. It runs for every session, subagents and headless `claude -p` runs included.
+When an agent starts heavy work in its own session, such as a test suite or a build, the hook moves that command into a Takt job. The command's output still goes through your pipes and redirections on this machine, and the line exits with the job's exit code. It runs for every session, subagents and headless `claude -p` runs included.
 
 ```text
 bundle exec rspec spec/upload_spec.rb | tail -20 > out.txt
@@ -75,7 +75,7 @@ What carries over into the job:
 
 | On the line | In the job |
 | :--- | :--- |
-| A `cd` earlier on the line | The same folder |
+| A `cd` or `pushd` earlier on the line | The same folder |
 | Variables set before the command | Passed with `--env NAME`, so their values never show |
 | `xcodebuild` | `--feature darwin` |
 | A run that writes back into the checkout: `jest -u`, `npm test -- -u`, `--update-snapshots`, `-update`, `cargo insta`, `UPDATE_SNAPSHOTS=1` | Runs `--here`, in the checkout itself |
@@ -123,6 +123,7 @@ Where a line can't be rewritten in place, the hook denies it and gives the exact
 | :--- | :--- |
 | Heavy work inside `bash -c '...'` or a heredoc, or over `ssh` | The `takt run` line to use |
 | A sleep loop that waits on a Takt job | `takt wait <id>` |
+| A command that reads a pipe or a redirection: `cat list \| npx jest`, `bin/import < data.csv` | The same command with its input inside the job, `takt run -- sh -c '...'`, since a job gets no input from the line. `< /dev/null` is no input |
 | A job's own command with something added, such as one test file | `takt run <job>`, and how to run the command with those arguments |
 | The command of a job that may run outside a container or VM (`here: true`, `isolation: native`) | `takt run <job>` and what it starts, for the agent to decide |
 | In Codex, the command of a job that runs another command | The same |

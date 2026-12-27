@@ -13,27 +13,41 @@ import (
 // the line itself changes for the commands after it.
 
 // note keeps what c changes for the commands after it on the line: the
-// directory (cd) and the variables it sets.
+// directory (cd, pushd, popd) and the variables it sets.
 func (k *checker) note(c command) {
-	w := c.texts()
-	if len(w) == 0 {
+	words := c.words
+	for len(words) > 0 && (keywords[words[0].text] || words[0].text == "command" || words[0].text == "builtin") {
+		words = words[1:]
+	}
+	if len(words) == 0 || c.aside { // cd x &: in a shell of its own
 		return
 	}
+	w := command{words: words}.texts()
 	switch {
-	case w[0] == "cd":
-		target := "~"
-		if len(w) > 1 {
-			target = w[1]
+	case w[0] == "cd" || w[0] == "pushd":
+		if w[0] == "pushd" {
+			k.stack = append(k.stack, k.place)
 		}
-		k.cdAt = ""
-		if d := k.resolve(target); filepath.IsAbs(d) {
+		plain := len(w) == 2 && !strings.HasPrefix(w[1], "-") && !strings.HasPrefix(w[1], "+") || len(w) == 1 && w[0] == "cd"
+		target, typed := "~", "~"
+		if len(w) > 1 {
+			target, typed = w[1], c.src[words[1].start:words[1].end]
+		}
+		d := k.resolve(target)
+		known := plain && c.stdin != stdinPipe && filepath.IsAbs(d) && (!k.lost || filepath.IsAbs(k.absolute(target)))
+		if known && k.cdTyped != "" && k.absolute(target) == "" {
+			typed = shellWord(d) // cd a; cd ..: the last alone says too little
+		}
+		k.place = place{dir: k.dir, cdTyped: typed, lost: !known}
+		if known {
 			k.dir, k.cdAt = d, d
 		}
-		if len(c.words) > 1 {
-			k.cdTyped = c.src[c.words[1].start:c.words[1].end]
-		} else {
-			k.cdTyped = "~"
+	case w[0] == "popd":
+		if len(k.stack) == 0 || len(w) > 1 {
+			k.place = place{dir: k.dir, lost: true}
+			break
 		}
+		k.place, k.stack = k.stack[len(k.stack)-1], k.stack[:len(k.stack)-1]
 	case w[0] == "export" || assignment.MatchString(w[0]):
 		args := w
 		if w[0] == "export" {
@@ -82,6 +96,14 @@ func (k *checker) expand(s string) (string, bool) {
 		return ""
 	})
 	return s, ok && !strings.Contains(s, "$")
+}
+
+// absolute is p when it says where it is by itself, else "".
+func (k *checker) absolute(p string) string {
+	if p, ok := k.expand(p); ok && filepath.IsAbs(p) {
+		return p
+	}
+	return ""
 }
 
 // resolve is the file p names, from the line's directory; "" when it

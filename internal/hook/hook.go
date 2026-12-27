@@ -357,6 +357,9 @@ func Reason(f *Finding, project string) string {
 	if f.Job != "" {
 		return jobReason(f, project)
 	}
+	if f.Input {
+		return inputReason(f, project)
+	}
 	var b strings.Builder
 	if f.Over != "" {
 		b.WriteString("Takt: this starts " + f.Kind + " on " + f.Over + " over ssh, where the scheduler can't see it. ")
@@ -414,14 +417,42 @@ func hereLine(f *Finding, project string) string {
 }
 
 // moreReason is what the agent reads when it typed a job's command with more
-// words: the job, and both ways to run the command with those words.
+// words, or gave it input: the job, and both ways to run the command with them.
 func moreReason(f *Finding, project string) string {
 	whole := *f
 	whole.Env, whole.Exported = nil, nil
-	return "Takt: this is the command of the project's job " + f.Job + " with something added, and the job runs without that. " + startsLine(f) + "The whole job is:\n\n" +
+	added := "something added"
+	if f.Input {
+		added = "input from a pipe or a redirection"
+	}
+	return "Takt: this is the command of the project's job " + f.Job + " with " + added + ", and the job runs without that. " + startsLine(f) + "The whole job is:\n\n" +
 		"  " + Suggest(&whole, project) + "\n\n" +
 		"To run it with what you added, leave takt.yml as it is: take the command under run: of jobs." + f.Job + " there, add it, and start it with takt run --, before the -- a flag for each thing the job asks for (--feature for runs-on, --gpu-mem, --env, --artifact). " +
-		hereLine(f, project) + keepsLocal
+		inputHint(f) + hereLine(f, project) + keepsLocal
+}
+
+// inputReason is what the agent reads when a heavy command reads input that a
+// job wouldn't get: it would find it empty, and may well call that a success.
+func inputReason(f *Finding, project string) string {
+	where := "in your session"
+	if f.Over != "" {
+		where = "on " + f.Over + " over ssh"
+	}
+	return "Takt: this starts " + f.Kind + " " + where + ", and it reads a pipe or a redirection. A Takt job gets no input from your line, so give it the input together with the command:\n\n" +
+		"  " + Suggest(f, project) + "\n\n" +
+		keepSetting(f) + inputHint(f) + keepsLocal
+}
+
+// inputHint says what the input of a job can come from.
+func inputHint(f *Finding) string {
+	if !f.Input {
+		return ""
+	}
+	hint := "A job has a copy of the checkout, without the files git ignores. If the input comes from anything else (git diff, a file elsewhere), write it to a file in the checkout first, and have the command read that. "
+	if strings.Contains(f.Run, "< "+inputFile) {
+		hint = inputFile + " stands for a file with that input: write it into the checkout first, where git doesn't ignore it. "
+	}
+	return hint
 }
 
 // shown is text from a takt.yml, which may be anybody's, made safe to print: one
@@ -448,11 +479,11 @@ func shown(s string) string {
 // Takt job in place, the rest of the line as it was: its pipes and
 // redirections still act here, and its exit code is the job's. A git
 // command runs in the checkout so Git can invoke all its own hooks. A job
-// that may run without walls isn't started for
+// that may run without walls, or whose input would get lost, isn't started for
 // the agent; nor, in Codex, one that runs another command, since Codex takes a
 // new line only together with an allow.
 func Rewrite(command string, f *Finding, project string) (string, bool) {
-	if f.Poll || f.Over != "" || f.Bare || f.Other && f.codex || f.End <= f.Start || f.End > len(command) || f.RunAt < f.Start || f.RunAt > f.End {
+	if f.Poll || f.Over != "" || f.Input || f.Bare || f.Other && f.codex || f.End <= f.Start || f.End > len(command) || f.RunAt < f.Start || f.RunAt > f.End {
 		return "", false
 	}
 	// takt run --from-hook job never falls back to this checkout: what it
@@ -461,7 +492,11 @@ func Rewrite(command string, f *Finding, project string) (string, bool) {
 	if f.Other {
 		fromHook = "job"
 	}
-	return command[:f.RunAt] + takeLine(f, project, true, fromHook) + command[f.End:], true
+	line := takeLine(f, project, true, fromHook)
+	if f.Job != "" && f.Redirs != "" {
+		line += " " + f.Redirs
+	}
+	return command[:f.RunAt] + line + command[f.End:], true
 }
 
 // MovedNotice opens a rewritten line: it tells the agent, on stderr and
