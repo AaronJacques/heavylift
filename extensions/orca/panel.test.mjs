@@ -334,4 +334,31 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     assert.deepEqual(page.ran(), ["sleep win-pc --requeue", "accounts use claude home"]);
   });
 
+  // What the log of a running job answers next.
+  const part = (offset, text, more = {}) => ({ stdout: JSON.stringify({ offset, next: offset + text.length, size: offset + text.length, state: "running", text, open: "", ...more }) });
+
+  test("text marked in a log and the keyboard's place in it outlive the refreshes", async t => {
+    let size = 0;
+    const page = await open(t, { answers: { logs: () => { const text = "expected 200, got 500 " + size + "\n", at = size; size += text.length; return part(at, text); } } });
+    await openJob(page, A);
+    await page.click(`log-${A}`);
+    await page.until("!!document.querySelector('.joblog')?.textContent");
+    const tick = async ms => { for (const end = Date.now() + ms; Date.now() < end; await wait(200)) page.fleet.rows[1].host.busy = Math.random() * 100, page.fleet.wait = "wait " + Date.now(); };
+    await page.js("document.querySelector('.joblog').focus()");
+    await tick(4500);
+    assert.equal(await page.js("document.activeElement.className"), "joblog");
+    const { x, y } = await page.js(`(() => { const r = document.querySelector(".joblog").getBoundingClientRect(); return { x: r.x + 12, y: r.y + 15 }; })()`);
+    const mouse = { button: "left", clickCount: 1 };
+    await page.call("Input.dispatchMouseEvent", { ...mouse, type: "mousePressed", x, y });
+    await page.call("Input.dispatchMouseEvent", { ...mouse, type: "mouseMoved", x: x + 80, y, buttons: 1 });
+    await page.call("Input.dispatchMouseEvent", { ...mouse, type: "mouseReleased", x: x + 80, y });
+    const marked = await page.js("String(getSelection())");
+    assert.match(marked, /^expected/);
+    await tick(4500);
+    assert.equal(await page.js("String(getSelection())"), marked);
+    // Their own click still shows what it does.
+    await page.click(`cancel-${A}`);
+    await page.until(`!!document.querySelector('[data-id="confirm"]')`, "the question beside marked text");
+  });
+
 });

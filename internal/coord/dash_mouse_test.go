@@ -317,3 +317,23 @@ func TestTheDashboardAnswersAClickAtOnce(t *testing.T) {
 		t.Errorf("the Log button is pressed: %v", got)
 	}
 }
+
+// Who uses the keyboard keeps their place when an update redraws the rows.
+func TestTheDashboardKeepsTheKeyboardsPlace(t *testing.T) {
+	open, url := realBrowser(t), busyDashboard(t)
+	p := open(t, url, 900)
+	p.js(busyPC)
+	p.js(`answers['/log'] = { offset: 0, next: 4, size: 4, state: 'done', text: 'one\n' }`)
+	p.click(`[data-job-id="r1"] .jrow-name`)
+	for i, sel := range []string{`[data-job-act="cancel"][data-job="r1"]`, `.jlog-text`} {
+		if i == 1 {
+			p.click(`[data-job-act="log"][data-job="r1"]`)
+			p.until(`!!document.querySelector('.jlog-text').textContent`)
+		}
+		p.js(`(window.row = document.querySelector('[data-job-id="r1"]'), document.querySelector('` + sel + `').focus())`)
+		p.js(fmt.Sprintf(`show(st => { st.running[1].kind = 'app: renamed %d'; })`, i))
+		if got := p.js(`row.isConnected + ' ' + document.activeElement.matches('` + sel + `')`); got != "false true" {
+			t.Errorf("%s: the old row is there and the focus stayed: %v", sel, got)
+		}
+	}
+}

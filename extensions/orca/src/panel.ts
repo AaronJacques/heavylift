@@ -255,7 +255,8 @@ function toggleJobLog(j: any) {
 async function readLog(view: any) {
   if (p.log !== view) return
   const again = (ms: number) => setTimeout(() => readLog(view), ms)
-  if (view.log && document.hidden) return again(2000)
+  // New lines can push the marked ones out.
+  if (view.log && (document.hidden || marking())) return again(2000)
   const result = await exec(['logs', view.id, '--json', ...(view.log ? ['--offset', String(view.log.next)] : [])]).catch(() => null)
   if (p.log !== view) return
   let part: any = null
@@ -278,6 +279,12 @@ async function readLog(view: any) {
   showHint(view, logHint(view.id, view.log))
   if (view.end) view.box.scrollTop = view.box.scrollHeight
   if (!view.log.over) again(view.log.more ? 1 : 2000)
+}
+
+// Text marked in the open log, null for none.
+function marking(): Selection | null {
+  const marked = getSelection()
+  return p.log && marked && !marked.isCollapsed && p.log.box.contains(marked.anchorNode) && p.log.box.contains(marked.focusNode) ? marked : null
 }
 
 function showHint(view: any, text: string) {
@@ -1017,10 +1024,11 @@ function permissions(content: HTMLElement) {
 const root = h('div', { class: 'takt' })
 let drawn = ''
 // A click counts only on the button it began on, so nothing is redrawn while
-// one is pressed. On a busy page the next press can begin before the last
-// one's click is drawn, so a release ends only the press it belongs to.
+// one is pressed, nor while text is being marked in a log. On a busy page the
+// next press can begin before the last one's click is drawn, so a release ends
+// only the press it belongs to.
 let pressed: object | null = null
-document.addEventListener('pointerdown', e => { pressed = (e.target as Element).closest?.('button') ? {} : null }, true)
+document.addEventListener('pointerdown', e => { pressed = (e.target as Element).closest?.('button, .joblog') ? {} : null }, true)
 for (const kind of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(kind, e => {
   const press = pressed
   // A press takes the focus from another button, which is a blur too.
@@ -1087,6 +1095,7 @@ function render() {
   drawn = html
   const active = document.activeElement as HTMLInputElement | null
   const id = active?.getAttribute?.('data-id')
+  const marked = marking(), marks = marked && [marked.anchorNode!, marked.anchorOffset, marked.focusNode!, marked.focusOffset] as const
   const key = active?.getAttribute?.('data-key'), start = active?.selectionStart, end = active?.selectionEnd
   const scroll = root.querySelector('.content')?.scrollTop || 0
   drawing = true
@@ -1095,8 +1104,10 @@ function render() {
   const list = root.querySelector('.content')
   if (list) list.scrollTop = scroll
   mountLog()
-  // A button is a new one now.
-  if (id) (root.querySelector('[data-id="' + CSS.escape(id) + '"]') as HTMLElement | null)?.focus({ preventScroll: true })
+  // The open log is the same element as before, a button a new one.
+  if (active && active === p.log?.box) active.focus({ preventScroll: true })
+  else if (id) (root.querySelector('[data-id="' + CSS.escape(id) + '"]') as HTMLElement | null)?.focus({ preventScroll: true })
+  if (marks) getSelection()!.setBaseAndExtent(...marks)
   if (key) {
     const again = root.querySelector('[data-key="' + key + '"]') as HTMLInputElement | null
     if (again) {

@@ -2953,8 +2953,10 @@ function closeLog() {
 }
 async function readLog(v) {
   let wait = 2000;
-  // Nobody sees it: its row is closed, or the page is in the background.
-  if (!v.log || (v.el.isConnected && !document.hidden)) {
+  // Nobody sees it: its row is closed, or the page is in the background. And
+  // new lines can push out those someone has marked.
+  const marked = window.getSelection();
+  if (!v.log || (v.el.isConnected && !document.hidden && (marked.isCollapsed || !v.box.contains(marked.anchorNode)))) {
     try {
       const res = await fetch(`/api/jobs/${encodeURIComponent(v.id)}/log${v.log ? '?offset=' + v.log.next : ''}`, { headers: { 'X-Takt': '1' } });
       const out = await res.json();
@@ -2989,6 +2991,8 @@ function mountLog() {
   const { box, end, top } = logView;
   slot.append(logView.el);
   box.scrollTop = end ? box.scrollHeight : top;
+  if (logView.focus) box.focus({ preventScroll: true });
+  logView.focus = false;
 }
 
 function renderJobRow(f) {
@@ -3382,9 +3386,10 @@ function setHTML(el, html) {
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed && sel.rangeCount && el.contains(sel.getRangeAt(0).commonAncestorContainer)) return;
   if (pickingValue && el.contains(document.activeElement)) return; // a value's list is open in it
-  // Who uses the keyboard stays on the button they are on.
+  // Who uses the keyboard stays on the button they are on, or in the log.
   const at = el.contains(document.activeElement) ? document.activeElement : null;
   const button = at && at.matches('button') && [...at.attributes].filter(a => a.name.startsWith('data-')).map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join('');
+  if (logView && at === logView.box) logView.focus = true;
   el.innerHTML = html;
   el.dataset.html = html;
   const again = button && el.querySelector('button' + button);
