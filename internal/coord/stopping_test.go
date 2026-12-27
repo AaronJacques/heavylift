@@ -57,3 +57,45 @@ func TestWhatOutlivedACancelIsInTheLog(t *testing.T) {
 		return strings.Contains(string(log), "takt: not all of this job is stopped on win-pc: still running: postgres (process 812)\n")
 	})
 }
+
+// What a machine can't tell to be the job's is on a line of its own, which
+// calls nothing a failure, be the rest of the job stopped or not.
+func TestWhatMayNotBeTheJobsIsNamedApart(t *testing.T) {
+	const apart = "takt: left running on laptop, as Takt can't tell whether this job started them: " +
+		"perl (process 7), node (process 9), node (process 10) and 2 more\n"
+	for _, tc := range []struct {
+		name  string
+		err   error
+		fails string
+	}{
+		{"all else stopped", nil, ""},
+		{"some of it still runs", errors.New("still running: postgres (process 812)"), "takt: not all of this job is stopped on laptop: still running: postgres (process 812)\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeWorker()
+			f.stopNames = []string{"perl (process 7)", "node (process 9)", "node (process 10)", "node (process 11)", "node (process 12)"}
+			f.onStop = func(context.Context) error { return tc.err }
+			c, _ := fakeFleet(t, t.TempDir(), "laptop", f)
+			j, err := c.Submit(shippedJob())
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the job to start", 20*time.Second, func() bool { return len(f.starts()) == 1 })
+			if err := c.Cancel(j.ID, "cancelled by user"); err != nil {
+				t.Fatal(err)
+			}
+			var log string
+			waitFor(t, "the log to say it", 20*time.Second, func() bool {
+				raw, _ := os.ReadFile(j.LogPath)
+				log = string(raw)
+				return strings.Contains(log, apart)
+			})
+			if !strings.Contains(log, tc.fails) || strings.Contains(log, "not all of this job is stopped") != (tc.err != nil) {
+				t.Errorf("log %q", log)
+			}
+			if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateCancelled {
+				t.Errorf("the job is %s", got.State)
+			}
+		})
+	}
+}

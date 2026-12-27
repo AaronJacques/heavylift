@@ -379,8 +379,12 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 			stopped = make(chan struct{})
 			go func() {
 				defer close(stopped)
-				if err := job.stopWith(kin.now(), key).err(); err != nil && out != nil {
+				left := job.stopWith(kin.now(), key)
+				if err := left.err(); err != nil && out != nil {
 					fmt.Fprintln(out, "\ntakt:", err)
+				}
+				if len(left.unsure) > 0 && out != nil {
+					fmt.Fprintln(out, "\ntakt:", LeftRunning("", left.unsure))
 				}
 			}()
 			return nil

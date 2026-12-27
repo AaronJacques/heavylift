@@ -28,6 +28,10 @@ func jobObjectName(jobID string, attempt int) string {
 // there, for people.
 func Stop(jobID string) error { return StopAttempt(jobID, -1) }
 
+// StopNaming is Stop. A Job Object holds all that a job started, so there is
+// nothing Stop can't tell.
+func StopNaming(jobID string) (unsure []string, err error) { return nil, Stop(jobID) }
+
 // StopAttempt is Stop for one attempt of a job.
 func StopAttempt(jobID string, attempt int) error {
 	clean := sanitizeUnit(jobID)

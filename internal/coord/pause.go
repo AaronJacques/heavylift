@@ -368,11 +368,12 @@ func (c *Coordinator) stopAttemptOn(ctx context.Context, m model.Machine, j mode
 		c.stopFn(m, j.ID)
 		return true
 	}
-	if err := c.remoteFor(m).StopJob(ctx, j.ID); err != nil {
+	unsure, err := c.remoteFor(m).StopJob(ctx, j.ID)
+	c.noteLeftovers(m, j.ID, unsure, err)
+	if err != nil {
 		// The reaper stops it once the worker answers: the job no longer
 		// runs on m, so nothing keeps its attempt there.
 		fmt.Fprintf(os.Stderr, "takt: stopping job %s on %s: %v\n", j.ID, m.Name, err)
-		c.noteLeftovers(m, j.ID, err)
 		return !link.LinkFailed(err)
 	}
 	return true

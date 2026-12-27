@@ -1,7 +1,7 @@
 package worker
 
 import (
-	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,16 +127,15 @@ func TestStopLeavesAnAppTheJobOpened(t *testing.T) {
 			t.Errorf("%+v: nobody can tell whose %s is", k, slipped)
 		}
 	}
-	says := stopSays(ownJob("stop-opened"))
+	named := stopNames(t, ownJob("stop-opened"), slices.Collect(maps.Values(pids))...)
 	ended(t, runner)
 	gone(t, dir, "before", "seen")
 	for _, name := range []string{"app", "app-seen", "app-slipped", "slipped"} {
 		if !processRunning(pids[name]) {
 			t.Errorf("stopped %s", name)
 		}
-		named := strings.Contains(says, fmt.Sprintf("(process %d)", pids[name]))
-		if named != strings.HasSuffix(name, "slipped") {
-			t.Errorf("%s named: %v, by %q", name, named, says)
+		if named[pids[name]] != strings.HasSuffix(name, "slipped") {
+			t.Errorf("%s named: %v", name, named[pids[name]])
 		}
 	}
 }
@@ -170,8 +169,8 @@ func TestStopFindsADaemonThatAShellStarted(t *testing.T) {
 	if server := jobPID(t, dir, "server"); server != shell {
 		t.Fatalf("the server is %d, not the shell %d", server, shell)
 	}
-	if says := stopSays(ownJob("stop-shell")); strings.Contains(says, fmt.Sprintf("(process %d)", shell)) {
-		t.Errorf("the stop says %v", says)
+	if stopNames(t, ownJob("stop-shell"), shell)[shell] {
+		t.Error("the stop only names the server")
 	}
 	ended(t, runner)
 	gone(t, dir, "server")
@@ -205,8 +204,8 @@ func TestStopFindsADaemonThatRanItsProgramLate(t *testing.T) {
 		t.Errorf("the runner wrote down %+v", k)
 	}
 	unlooked(t, run, runner)
-	if err := StopAttempt(ownJob("stop-late"), 0); err != nil {
-		t.Errorf("the stop says %v", err)
+	if stopNames(t, ownJob("stop-late"), server)[server] {
+		t.Error("the stop only names the server")
 	}
 	_ = syscall.Kill(runner, syscall.SIGCONT)
 	ended(t, runner)

@@ -63,8 +63,14 @@ func (r remote) RunState(ctx context.Context, jobID string, attempt int) (worker
 	return state, err
 }
 
-func (r remote) StopJob(ctx context.Context, jobID string) error {
-	return r.hub.Call(ctx, r.name, []string{"stop", jobID}, nil, nil, nil)
+// StopJob has the worker end a job, and names what it left alone, as it can't
+// tell whether the job started it (worker.StopNaming). A worker from before
+// that says nothing of it, or has it in its error.
+func (r remote) StopJob(ctx context.Context, jobID string) (unsure []string, err error) {
+	var out bytes.Buffer
+	err = r.hub.Call(ctx, r.name, []string{"stop", jobID}, nil, &out, nil)
+	_ = json.Unmarshal(out.Bytes(), &unsure)
+	return unsure, err
 }
 
 // ReapJobs stops the job attempts that aren't in keep, and names the data

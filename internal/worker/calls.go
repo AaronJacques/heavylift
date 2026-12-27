@@ -71,11 +71,18 @@ func Calls(name string) map[string]link.Command {
 			attempt, _ := strconv.Atoi(args[1])
 			return StateOfRun(args[0], attempt), nil
 		},
-		"stop": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+		// stop <job>: end all of it. Its output is a list of what it left
+		// alone (StopNaming), if anything: a result would be lost where the
+		// stop also failed.
+		"stop": func(_ context.Context, args []string, _ io.Reader, out io.Writer) (any, error) {
 			if len(args) != 1 {
 				return nil, errArgs
 			}
-			return nil, Stop(args[0])
+			unsure, err := StopNaming(args[0])
+			if len(unsure) > 0 {
+				_ = json.NewEncoder(out).Encode(unsure)
+			}
+			return nil, err
 		},
 		// reap: stop job processes the coordinator no longer runs.
 		"reap": func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {

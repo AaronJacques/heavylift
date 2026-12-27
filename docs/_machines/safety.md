@@ -100,7 +100,9 @@ On Linux and on a Mac, a job Takt stops (`takt cancel`, a timeout, a machine sto
 
 Without a scope, as on a Mac, Takt finds a job's processes by their parents, process groups and session, also when the job's runner died before them. A daemon leaves all three: it opens a session of its own, and its parent ends. Takt knows such a one by its parents, which it looks up ten times a second while the job runs, and by `TAKT_RUN`, which it sets in the environment of everything the job starts. That holds too when the daemon is a shell first and runs its server later (`sh -c '...; exec server'`).
 
-Takt never stops a process it can't tell to be the job's. It names it in the job's log instead, as it does one it had no right to stop: *not all of this job is stopped on laptop: left alone, as Takt can't tell whether this job started it: perl (process 812)*. That is a daemon that slipped away within a tenth of a second, before Takt saw its parent, and one of these:
+Takt never stops a process it can't tell to be the job's. It names it in the job's log instead: *left running on laptop, as Takt can't tell whether this job started it: perl (process 812)*. The job counts as stopped all the same. On a Mac in use there may be several, most of them not the job's, such as a browser's helpers, so the log names three and says how many more there are. Those with the job's `TAKT_RUN` come first. What is the job's for certain and still runs, as Takt had no right to stop it, is on another line: *not all of this job is stopped on laptop: still running: postgres (process 812)*.
+
+What Takt can't tell is a daemon that slipped away within a tenth of a second, before Takt saw its parent, and one of these:
 
 - It shows no `TAKT_RUN`: it is one of macOS's own programs, whose environment macOS hides, or the job started it with an environment of its own (`env -i PATH=... server`). It may as well be a program of yours that began in the same way while the job ran.
 - It shows `TAKT_RUN`, but may have that from an app that the job had the system open, as below: such an app came before it, or the job's runner had died, so that nobody saw whether one did.

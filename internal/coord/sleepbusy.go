@@ -117,7 +117,7 @@ func (c *Coordinator) stopEnded(m model.Machine, ids []string) (left func() []st
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), RequeueStopWait)
 			defer cancel()
-			if err := c.remoteFor(m).StopJob(ctx, id); ctx.Err() == nil && !link.LinkFailed(err) {
+			if _, err := c.remoteFor(m).StopJob(ctx, id); ctx.Err() == nil && !link.LinkFailed(err) {
 				answered.Store(id, true)
 			}
 		}()

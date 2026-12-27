@@ -170,6 +170,16 @@ func TestWhoseAProcessIs(t *testing.T) {
 	}
 }
 
+// Only a few of the unsure are named: first those that may well be the job's.
+func TestTheLikeliestAreNamedFirst(t *testing.T) {
+	kinTestWatch(t)
+	kinTestShows([]kinTestProc{{id: tProc, env: tHidden}, {id: tProc + 1, env: tPlain}, {id: tProc + 2, env: tHidden}, {id: tProc + 3, env: tMark}})
+	job := &stopTargets{mark: "j-r0", unsure: map[int]bool{tProc: true, tProc + 1: true, tProc + 2: true, tProc + 3: true}}
+	if got, want := job.likelyFirst(), []int{tProc + 3, tProc + 1, tProc, tProc + 2}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
 var kinTestProcs []kinTestProc
 
 // kinTestShows makes ps the machine's processes, besides launchd, the runner

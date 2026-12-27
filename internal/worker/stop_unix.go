@@ -4,6 +4,7 @@ package worker
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -38,10 +39,19 @@ import (
 // error says what may still run, for people.
 func Stop(jobID string) error { return StopAttempt(jobID, -1) }
 
+// StopNaming is Stop, and names what it left alone, as it can't tell whether
+// the job started it. That is no failure: most often it is someone else's.
+func StopNaming(jobID string) (unsure []string, err error) {
+	left := stopAttempt(jobID, -1)
+	return left.unsure, left.err()
+}
+
 // StopAttempt is Stop for one attempt of a job.
-func StopAttempt(jobID string, attempt int) error {
+func StopAttempt(jobID string, attempt int) error { return stopAttempt(jobID, attempt).err() }
+
+func stopAttempt(jobID string, attempt int) leftovers {
 	defer StopContainers(jobID, attempt)
-	return stopJob(sanitizeUnit(jobID), attempt).err()
+	return stopJob(sanitizeUnit(jobID), attempt)
 }
 
 // leftovers are what a stop couldn't end: processes of the job, and some
@@ -51,13 +61,11 @@ type leftovers struct {
 	vm              []string // what the Linux VM says of it (vmstop.go)
 }
 
+// err is what the stop failed at: what is left of the job for certain.
 func (l leftovers) err() error {
 	var parts []string
 	if len(l.running) > 0 {
 		parts = append(parts, "still running: "+strings.Join(l.running, ", "))
-	}
-	if len(l.unsure) > 0 {
-		parts = append(parts, "left alone, as Takt can't tell whether this job started it: "+strings.Join(l.unsure, ", "))
 	}
 	parts = append(parts, l.vm...)
 	if len(parts) == 0 {
@@ -196,7 +204,19 @@ func (t *stopTargets) stopWith(note kinNote, key string) leftovers {
 	for pid := range t.known {
 		delete(t.unsure, pid) // told after all
 	}
-	return leftovers{running: namedProcs(t.pids), unsure: namedProcs(slices.Sorted(maps.Keys(t.unsure)))}
+	return leftovers{running: namedProcs(t.pids), unsure: namedProcs(t.likelyFirst())}
+}
+
+// likelyFirst are the unsure ones, those that are the job's most likely
+// first: what carries its mark, then what shows that it has none.
+func (t *stopTargets) likelyFirst() []int {
+	rank := map[int]int{}
+	for pid := range t.unsure {
+		rank[pid] = slices.Index([]kinship{ofJob, unmarked, maybeKin, notKin}, markSays(pid, t.mark))
+	}
+	return slices.SortedFunc(maps.Keys(t.unsure), func(a, b int) int {
+		return cmp.Or(cmp.Compare(rank[a], rank[b]), cmp.Compare(a, b))
+	})
 }
 
 // join adds what of note is the job's.

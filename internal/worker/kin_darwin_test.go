@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,12 +53,20 @@ func noted(t *testing.T, run string, pid int) kinProc {
 	return kinProc{}
 }
 
-// stopSays stops the first attempt of job and returns what that says.
-func stopSays(job string) string {
-	if err := StopAttempt(job, 0); err != nil {
-		return err.Error()
+// stopNames stops job and says which of pids that names as what may not be
+// the job's. Others on a Mac in use may be named too, such as a browser's
+// helpers, but none of that is a failure to stop the job.
+func stopNames(t *testing.T, job string, pids ...int) map[int]bool {
+	t.Helper()
+	unsure, err := StopNaming(job)
+	if err != nil {
+		t.Errorf("the stop says %v", err)
 	}
-	return ""
+	named := map[int]bool{}
+	for _, pid := range pids {
+		named[pid] = slices.ContainsFunc(unsure, func(s string) bool { return strings.HasSuffix(s, fmt.Sprintf("(process %d)", pid)) })
+	}
+	return named
 }
 
 // unlooked makes the runner stand still, as if it hadn't looked since its job
@@ -103,8 +112,8 @@ func TestStopEndsADetachedGrandchild(t *testing.T) {
 	t.Cleanup(func() { _ = syscall.Kill(stranger, syscall.SIGKILL) })
 	time.Sleep(3 * kinEvery) // the runner has seen it
 
-	if err := StopAttempt(ownJob("stop-detached"), 0); err != nil {
-		t.Errorf("the stop says %v", err)
+	if named := stopNames(t, ownJob("stop-detached"), server, stranger); named[server] || named[stranger] {
+		t.Errorf("the stop names %v, with the server %d and someone else's %d", named, server, stranger)
 	}
 	ended(t, runner)
 	gone(t, dir, "server")
@@ -139,8 +148,8 @@ func TestStopFindsADaemonByItsEnvironment(t *testing.T) {
 	apart(t, server, runner)
 	noted(t, run, server) // so it isn't writing that down now
 	unlooked(t, run, runner)
-	if err := StopAttempt(ownJob("stop-marked"), 0); err != nil {
-		t.Errorf("the stop says %v", err)
+	if named := stopNames(t, ownJob("stop-marked"), server); named[server] {
+		t.Error("the stop only names the server")
 	}
 	_ = syscall.Kill(runner, syscall.SIGCONT)
 	ended(t, runner)
@@ -150,7 +159,8 @@ func TestStopFindsADaemonByItsEnvironment(t *testing.T) {
 	}
 }
 
-// What nobody can tell is left alone, and the stop names it.
+// What nobody can tell is left alone, and the stop names it to the
+// coordinator. That is no failure of the stop.
 func TestStopNamesWhatItCantTell(t *testing.T) {
 	dir, run, runner := startJob(t, ownJob("stop-unsure"), "echo $$ > $D/up; sleep 60", 0)
 	jobPID(t, dir, "up")
@@ -169,10 +179,12 @@ func TestStopNamesWhatItCantTell(t *testing.T) {
 	}
 	i := slices.IndexFunc(procs, func(b darwinproc.Birth) bool { return b.PID == pid })
 	writeNote(t, run, kinNote{Procs: []kinProc{{PID: pid, Start: procs[i].Start, ID: procs[i].ID, Unsure: true}}})
-	err = StopAttempt(ownJob("stop-unsure"), 0)
+	var out bytes.Buffer
+	_, err = Calls("laptop")["stop"](t.Context(), []string{ownJob("stop-unsure")}, nil, &out)
 	_ = syscall.Kill(runner, syscall.SIGCONT)
-	if want := fmt.Sprintf("(process %d)", pid); err == nil || !strings.Contains(err.Error(), "can't tell") || !strings.Contains(err.Error(), want) {
-		t.Errorf("the stop says %v, want it to name %s", err, want)
+	var unsure []string
+	if json.Unmarshal(out.Bytes(), &unsure) != nil || err != nil || !slices.Contains(unsure, fmt.Sprintf("perl (process %d)", pid)) {
+		t.Errorf("the stop answers %q (%v), want it to name %d", out.String(), err, pid)
 	}
 	if !processRunning(pid) {
 		t.Fatal("stopped what may be someone else's")
@@ -296,9 +308,25 @@ func TestLeftoversAreWords(t *testing.T) {
 	if err := (leftovers{}).err(); err != nil {
 		t.Fatal(err)
 	}
+	if err := (leftovers{unsure: []string{"c (process 3)"}}).err(); err != nil {
+		t.Fatalf("a stop fails over what may be someone else's: %v", err)
+	}
 	err := leftovers{running: []string{"a (process 1)", "b (process 2)"}, unsure: []string{"c (process 3)"}}.err()
-	if want := errors.New("still running: a (process 1), b (process 2); left alone, as Takt can't tell whether this job started it: c (process 3)"); err.Error() != want.Error() {
+	if want := errors.New("still running: a (process 1), b (process 2)"); err.Error() != want.Error() {
 		t.Fatalf("%v", err)
+	}
+	for _, c := range []struct {
+		on     string
+		unsure []string
+		want   string
+	}{
+		{"", []string{"a (process 1)"}, "left running, as Takt can't tell whether this job started it: a (process 1)"},
+		{"laptop", []string{"a (process 1)", "b (process 2)", "c (process 3)"}, "left running on laptop, as Takt can't tell whether this job started them: a (process 1), b (process 2), c (process 3)"},
+		{"laptop", []string{"a (process 1)", "b (process 2)", "c (process 3)", "d (process 4)", "e (process 5)"}, "left running on laptop, as Takt can't tell whether this job started them: a (process 1), b (process 2), c (process 3) and 2 more"},
+	} {
+		if got := LeftRunning(c.on, c.unsure); got != c.want {
+			t.Errorf("got %q, want %q", got, c.want)
+		}
 	}
 }
 

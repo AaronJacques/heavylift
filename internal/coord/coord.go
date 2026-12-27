@@ -1871,7 +1871,8 @@ func (c *Coordinator) stopOnWorker(m model.Machine, jobID string) {
 		defer close(answered)
 		ctx, cancel := context.WithTimeout(context.Background(), RequeueStopWait)
 		defer cancel()
-		c.noteLeftovers(m, jobID, c.remoteFor(m).StopJob(ctx, jobID))
+		unsure, err := c.remoteFor(m).StopJob(ctx, jobID)
+		c.noteLeftovers(m, jobID, unsure, err)
 	}()
 	select {
 	case <-answered:

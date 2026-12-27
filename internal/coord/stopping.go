@@ -21,13 +21,21 @@ func stoppingLine(reason string) string {
 }
 
 // noteLeftovers says in a job's log what machine m couldn't stop of it, which
-// is what its answer err to the stop is. A stop that never arrived says
-// nothing: m gets another once it is back.
-func (c *Coordinator) noteLeftovers(m model.Machine, jobID string, err error) {
-	if err == nil || link.LinkFailed(err) || errors.Is(err, context.DeadlineExceeded) {
+// is what its answer err to the stop is, and on a line of its own what m left
+// alone, unsure whether it is the job's: the job is stopped all the same. A
+// stop that never arrived says nothing: m gets another once it is back.
+func (c *Coordinator) noteLeftovers(m model.Machine, jobID string, unsure []string, err error) {
+	if link.LinkFailed(err) || errors.Is(err, context.DeadlineExceeded) || err == nil && len(unsure) == 0 {
 		return
 	}
-	if j, ok, _ := c.store.GetJob(jobID); ok {
+	j, ok, _ := c.store.GetJob(jobID)
+	if !ok {
+		return
+	}
+	if err != nil {
 		appendJobLog(j.LogPath, "not all of this job is stopped on "+m.Name+": "+strings.TrimPrefix(err.Error(), m.Name+" stop: "))
+	}
+	if len(unsure) > 0 {
+		appendJobLog(j.LogPath, worker.LeftRunning(m.Name, unsure))
 	}
 }
