@@ -229,3 +229,43 @@ func TestRedirectionsAmongAJobsWordsStay(t *testing.T) {
 		"npx 2>err.log jest":                    `takt run --name "webapp: jest" --from-hook command -- npx 2>err.log jest`,
 	})
 }
+
+// Every spelling of a snapshot update runs in the checkout: elsewhere the job
+// ends well and leaves the new snapshots behind.
+func TestEverySnapshotUpdateRunsHere(t *testing.T) {
+	dir := gitRepo(t, "webapp", map[string]string{"takt.yml": "move: tools/top\njobs:\n  e2e: { run: tools/e2e, move: tools/e2e }\n"})
+	for _, cmd := range []string{
+		"npx playwright test -u", "npx playwright test a.spec.js -u", "playwright test -u all", "npx playwright test --update-snapshots=all",
+		"npx jest -iu", "npx jest -ui", "npx vitest run --update=true", "npx jest --updateSnapshot=true", "npm test -- -iu", "npm test -- --updateSnapshot=true",
+		"go test ./... -update=true",
+		"export UPDATE_SNAPSHOTS=1; npx jest", "UPDATE_SNAPSHOTS=1; npx jest", "declare -x UPDATE_SNAPSHOTS=1; npx jest", "env UPDATE_SNAPSHOTS=1 npx jest",
+		"export UPDATE_SNAPSHOTS=1; tools/top",
+	} {
+		if got := answerTo(t, cmd, dir); !strings.Contains(got, " --here ") || strings.HasPrefix(got, "denied") {
+			t.Errorf("%s: %s", cmd, got)
+		}
+	}
+	for _, cmd := range []string{
+		"npx playwright test --update-snapshots=none", "npx playwright test -u none", "npx jest --updateSnapshot=false", "npx vitest run --update=false",
+		"npx jest --bail", "npx playwright test --ui", "pytest -u", "export CI=1; npx jest",
+	} {
+		if got := answerTo(t, cmd, dir); got == "" || strings.Contains(got, "--here") {
+			t.Errorf("%s: %s", cmd, got)
+		}
+	}
+	// A job would leave them in its own copy, so the command stays here.
+	answers(t, dir, map[string]string{
+		"export UPDATE_SNAPSHOTS=1; tools/e2e": "",
+		"env UPDATE_SNAPSHOTS=1 tools/e2e":     "",
+		"tools/e2e -- -iu":                     "denied: takt run e2e",
+	})
+	// The line a denial gives is run as it is, so it says --here too.
+	want := `takt run --name "webapp: jest" --here -- npx jest -u`
+	if got := answerTo(t, "bash -c 'npx jest -u'", dir); !strings.Contains(got, "\n  "+want+"\n") {
+		t.Errorf("bash -c: %s", got)
+	}
+	writeFiles(t, dir, map[string]string{"takt.yml": "hook: deny\n"})
+	if got := answerTo(t, "npx jest -u", dir); !strings.HasPrefix(got, "denied: ") || !strings.Contains(got, "\n  "+want+"\n") {
+		t.Errorf("hook: deny: %s", got)
+	}
+}

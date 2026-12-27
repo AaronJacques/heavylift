@@ -48,10 +48,12 @@ func (k *checker) note(c command) {
 			break
 		}
 		k.place, k.stack = k.stack[len(k.stack)-1], k.stack[:len(k.stack)-1]
-	case w[0] == "export" || assignment.MatchString(w[0]):
+	case w[0] == "export" || w[0] == "declare" || w[0] == "typeset" || assignment.MatchString(w[0]):
 		args := w
-		if w[0] == "export" {
-			args = w[1:]
+		if !assignment.MatchString(w[0]) {
+			for args = w[1:]; len(args) > 0 && strings.HasPrefix(args[0], "-"); {
+				args = args[1:]
+			}
 		}
 		for _, a := range args {
 			if !assignment.MatchString(a) {

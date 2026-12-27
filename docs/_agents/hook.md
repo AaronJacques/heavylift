@@ -78,7 +78,7 @@ What carries over into the job:
 | A `cd` or `pushd` earlier on the line | The same folder |
 | Variables set before the command | Passed with `--env NAME`, so their values never show |
 | `xcodebuild` | `--feature darwin` |
-| A run that writes back into the checkout: `jest -u`, `npm test -- -u`, `--update-snapshots`, `-update`, `cargo insta`, `UPDATE_SNAPSHOTS=1` | Runs `--here`, in the checkout itself |
+| A run that writes back into the checkout: `jest -u`, `playwright test -u`, `npm test -- -u`, `--update-snapshots`, `-update`, `cargo insta`, `UPDATE_SNAPSHOTS=1` | Runs `--here`, in the checkout itself, also in a line the hook only suggests |
 
 The hook looks through `&&`, pipes, `bash -c '...'`, heredocs, `bundle exec`, `npx`, `uv run`, `timeout`, `nohup`, `setsid` and the like.
 

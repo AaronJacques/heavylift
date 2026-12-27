@@ -240,7 +240,8 @@ var assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 	w := c.texts()
 	i := 0
-	var env []string
+	var env, inner []string // NAME=VALUE in front of the command, and behind env
+	set := func() []string { return slices.Concat(env, inner, k.exported) }
 	// The suggestion runs the command as typed, from its first word that
 	// isn't an assignment (those become --env) or a word that only makes
 	// sense in a shell (nohup, time, exec).
@@ -252,7 +253,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			start = i
 		}
 		if start >= 0 && over == "" && (alone || k.more) {
-			if job := k.job(w[i:], env, c.fed()); job != nil {
+			if job := k.job(w[i:], set(), c.fed()); job != nil {
 				if allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local) {
 					return nil
 				}
@@ -281,7 +282,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			if over == "" && (allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local)) {
 				return nil
 			}
-			f := &Finding{Kind: "a project command", Run: c.raw(start), Env: env, What: prog, Over: over, Writes: writesBack(prog, w[i+1:], env)}
+			f := &Finding{Kind: "a project command", Run: c.raw(start), Env: env, What: prog, Over: over, Writes: writesBack(prog, w[i+1:], set())}
 			if over == "" {
 				k.placed(f, c, start, depth)
 			}
@@ -291,6 +292,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			alone = alone && detach[prog]
 			i = skipOptions(w, i+1, wrappers[prog])
 			for prog == "env" && i < len(w) && assignment.MatchString(w[i]) {
+				inner = append(inner, w[i])
 				i++
 			}
 		case prog == "timeout":
@@ -351,7 +353,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			if over == "" && (allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local)) {
 				return nil
 			}
-			f := &Finding{Kind: kind, Run: c.raw(start), Env: env, What: what, Over: over, Writes: writesBack(prog, w[i+1:], env)}
+			f := &Finding{Kind: kind, Run: c.raw(start), Env: env, What: what, Over: over, Writes: writesBack(prog, w[i+1:], set())}
 			if over == "" {
 				k.placed(f, c, start, depth)
 			}
@@ -382,15 +384,21 @@ func (k *checker) placed(f *Finding, c command, start, depth int) *Finding {
 // the working tree for the agent to keep: a test run that updates its
 // snapshots, golden files or recorded fixtures. Such a run goes --here.
 func writesBack(prog string, args, env []string) bool {
-	for _, a := range args {
-		switch a {
+	for i, a := range args {
+		flag, value, given := strings.Cut(a, "=")
+		if !given && i+1 < len(args) && args[i+1] == "none" {
+			value = "none" // playwright test -u none
+		}
+		if value == "none" || value == "false" {
+			continue
+		}
+		switch flag {
 		case "--updateSnapshot", "--update-snapshots", "--update-snapshot", "--snapshot-update", "--update-golden", "-update", "--update", "-update-golden", "--record":
 			return true
-		case "-u":
-			switch prog {
-			case "jest", "vitest", "bun":
-				return true
-			case "npm", "pnpm", "yarn", "npx", "bunx", "pnpx": // they pass it on
+		}
+		switch prog {
+		case "jest", "vitest", "bun", "playwright", "npm", "pnpm", "yarn", "npx", "bunx", "pnpx": // the last ones pass it on
+			if updateFlag.MatchString(flag) {
 				return true
 			}
 		}
@@ -407,6 +415,9 @@ func writesBack(prog string, args, env []string) bool {
 	}
 	return false
 }
+
+// updateFlag is -u, alone or among the test runners' other short options (-iu).
+var updateFlag = regexp.MustCompile(`^-[befiorvw]*u[befiorvwtc]*$`)
 
 func hasKey(m map[string]string, k string) bool { _, ok := m[k]; return ok }
 
