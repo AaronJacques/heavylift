@@ -284,7 +284,7 @@ func (c *Coordinator) WebHandler() http.Handler {
 			conflict(w, err)
 			return
 		}
-		writeJSON(w, map[string]any{"machine": req.Machine, "asleep": true, "requeued": res.Requeued, "jobs_off": res.JobsOff}, nil)
+		writeJSON(w, map[string]any{"machine": req.Machine, "asleep": true, "requeued": res.Requeued, "ended": res.Ended, "jobs_off": res.JobsOff}, nil)
 	})
 	// A job's buttons: its log, its place in the queue, and cancelling it. A
 	// log can hold anything a command printed, so reading one answers only

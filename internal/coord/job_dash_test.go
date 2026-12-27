@@ -140,6 +140,26 @@ func TestTheDashboardPutsABusyMachineToSleep(t *testing.T) {
 	}
 }
 
+// The page can name the --here jobs that ended only when the coordinator
+// answers with them, whichever button stopped them.
+func TestTheDashboardIsToldWhichHereJobsEnded(t *testing.T) {
+	for path, body := range map[string]string{"/api/sleep": `{"machine":"win-pc","requeue":true}`, "/api/pause": `{"machine":"win-pc"}`} {
+		t.Run(path, func(t *testing.T) {
+			p := newSleepyPC(t, nil)
+			here, err := p.c.Submit(hereDeploy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			startedTimes(t, p.f, 2)
+			jobIn(t, p.c, here.ID, model.StateRunning, 20*time.Second)
+			code, out := dashCall(p.c, "POST", path, body, nil)
+			if code != 200 || out["requeued"] != 1.0 || fmt.Sprint(out["ended"]) != "["+here.ID+"]" {
+				t.Errorf("%d %v, want the --here job %s ended and the other one requeued", code, out, here.ID)
+			}
+		})
+	}
+}
+
 func TestTheDashboardSaysWhyASleepFailed(t *testing.T) {
 	p := newSleepyPC(t, errors.New("access denied"))
 	code, out := dashCall(p.c, "POST", "/api/sleep", `{"machine":"win-pc","requeue":true}`, nil)
