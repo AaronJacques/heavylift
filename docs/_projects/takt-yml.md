@@ -184,6 +184,27 @@ Another clone, a colleague's for example, knows the list once it has fetched a b
 
 If the project was sent before, see [Files you already sent](/secrets/#files-you-already-sent).
 
+## Private keys in new files
+
+A key can have any name, so no list of names keeps every one here. Before it sends anything, Takt therefore looks for a private key in each file that the last commit doesn't have as it is now: new and edited ones, staged or not, in the project, its submodules and its `with` repositories. When it finds one, it sends nothing, starts no job and names the file, never what is in it. `takt doctor` says the same. There is nothing to switch on.
+
+| The key | Do |
+| :--- | :--- |
+| Is real | Never commit it. Move it out of the checkout, or add the file to `.gitignore` if git doesn't track it. Take it out again if it was put into a versioned file. |
+| Is real, and the job needs it | Keep it here all the same, and pass it as a [secret](#secrets) with `from_file`. |
+| Was made for tests, and opens nothing | Commit it. Takt sends what is committed. |
+
+Files that git ignores or [`exclude`](#files-that-stay-on-your-machine) names aren't looked at, as they stay here. A key that the last commit has, in whichever file, stops nothing: it goes along with every job already. With `--here` nothing is sent, so nothing is looked at.
+
+Takt finds private keys that are text: those OpenSSL, OpenSSH and PGP write (`-----BEGIN ... PRIVATE KEY-----`), also inside a program or in JSON, as in the key file of a Google service account. It doesn't find:
+
+- passwords, tokens and cloud logins without such a key in them
+- keys in binary files, such as `.p12` and `.jks`, in PuTTY's `.ppk`, in archives, or in text saved as UTF-16
+- keys in files over 8 MB
+- keys that are committed, today or in the history
+
+Those files travel as they always did, without a word about them. Keep the names in [`.gitignore`](/first-job/#keep-secrets-and-production-here) too, and keys outside the checkout.
+
 ## Data folders
 
 A job gets the files git tracks, and none that git ignores. A training set or a set of sample images usually belongs to the second kind. Name its folder under `data`, and Takt brings it to the machine that runs the job:

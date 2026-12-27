@@ -156,7 +156,7 @@ A job gets every file git tracks **with the whole history** of your branch and o
    *.keystore
    ```
 
-   `.gitignore` does nothing for a file git already tracks. If one of these names is a harmless file, take it out of the list again with `!`: git says nothing about a new file that it ignores. The pattern with the twelve characters is for downloaded Google keys, `<project>-<key id>.json`, and hides `<uuid>.json` as well. The list leaves out what the search below finds too, but what may belong in git: code such as `secrets.ts`, everything in a folder named `secrets`, and production settings. Add such a folder yourself if it holds values. An `.npmrc` belongs in git only without a token: `${NPM_TOKEN}` in its place is fine. Otherwise it goes under `exclude`, or in this list. A key can have any name, so no list of names is complete: keep keys outside the checkout.
+   `.gitignore` does nothing for a file git already tracks. If one of these names is a harmless file, take it out of the list again with `!`: git says nothing about a new file that it ignores. The pattern with the twelve characters is for downloaded Google keys, `<project>-<key id>.json`, and hides `<uuid>.json` as well. The list leaves out what the search below finds too, but what may belong in git: code such as `secrets.ts`, everything in a folder named `secrets`, and production settings. Add such a folder yourself if it holds values. An `.npmrc` belongs in git only without a token: `${NPM_TOKEN}` in its place is fine. Otherwise it goes under `exclude`, or in this list. A key can have any name, so no list of names is complete: keep keys outside the checkout. Takt sends nothing when it finds a private key in a new or edited file, but [it doesn't find every kind](/takt-yml/#private-keys-in-new-files).
 
 2. Look at what would go. The first command lists files by name, the second those that your branch and the default branch have or ever had, the third files with a key inside, the fourth files that have or had one in that history. They print names only: never print the content. Read the whole first list once without the filter. The history of a big project takes a while:
 
@@ -354,6 +354,7 @@ An agent whose shell gives up on a command after some minutes starts a long job 
 | :--- | :--- |
 | `no Linux MXC sandbox advertised` | Takt found no image. Look at `image` and `.devcontainer/`. |
 | `must stay on this machine by exclude`, or `this branch's takt.yml has no exclude` | Another branch or worktree has a list, or an entry, that this one lacks. [Bring it here](/takt-yml/#other-branches). |
+| `a private key is in ..., and not in the last commit` | Nothing was sent. Move the key out of the checkout, or ignore its file. [Commit only one that was made for tests](/takt-yml/#private-keys-in-new-files). |
 | A program isn't found | It belongs in the image. |
 | A package or module isn't found | It belongs in `prepare`. A folder git ignores, such as `node_modules` or a virtual environment, is never sent: a path into one works only once `prepare` has made it. |
 | A test looks for `origin/main`, a tag or an older commit | With `exclude` there is no history. Pass the value with `--env`. |

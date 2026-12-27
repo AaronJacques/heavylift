@@ -331,7 +331,7 @@ func TestHashFindsKeysInText(t *testing.T) {
 		"d/corpus.txt": "MY PRIVATE KEY IS " + strings.Repeat("aB3dE5gH7jK9", 10),
 		"d/cert.txt":   keyText("CERTIFICATE") + keyText("PUBLIC KEY"),
 		"d/tool.bin":   "\x7fELF\x00" + pkcs8, // programs carry some to test with
-		"d/huge.txt":   strings.Repeat("x", maxSearched) + pkcs8,
+		"d/huge.txt":   strings.Repeat("x", MaxSearched) + pkcs8,
 	}); err != nil {
 		t.Errorf("what holds no key was refused: %v", err)
 	}

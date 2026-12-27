@@ -1,0 +1,195 @@
+package gitship
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"takt.now/takt/internal/dataset"
+)
+
+// newKey is a fresh private key as openssl genpkey writes one. The start of
+// each is the same: it says what kind of key follows.
+func newKey(t *testing.T) string {
+	t.Helper()
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pemOf(t, k)
+}
+
+func pemOf(t *testing.T, key any) string {
+	t.Helper()
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+}
+
+// googleKey is key in the file Google gives out for a service account.
+func googleKey(t *testing.T, key string) string {
+	t.Helper()
+	b, err := json.MarshalIndent(map[string]string{"type": "service_account", "project_id": "webapp", "private_key": key}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestASnapshotWithANewPrivateKeyIsRefused(t *testing.T) {
+	one, two := newKey(t), newKey(t)
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	small := pemOf(t, k)
+	type files = map[string]string
+	for name, c := range map[string]struct {
+		head, now files
+		git       []string // run after now is written
+		ex        []string
+		refused   []string // the files named, none: it is taken
+	}{
+		"PEM":                        {now: files{"notes.txt": "the key:\n" + one}, refused: []string{"notes.txt"}},
+		"a short key":                {now: files{"notes.txt": small}, refused: []string{"notes.txt"}},
+		"Google's JSON":              {now: files{"prod.json": googleKey(t, one)}, refused: []string{"prod.json"}},
+		"in a folder, several":       {now: files{"b/x": one, "a/y.json": googleKey(t, two), "c": "c"}, refused: []string{"a/y.json, b/x"}},
+		"staged":                     {now: files{"notes.txt": one}, git: []string{"add", "notes.txt"}, refused: []string{"notes.txt"}},
+		"a versioned file, edited":   {head: files{"conf.py": "KEY = ''\n"}, now: files{"conf.py": "KEY = '''" + one + "'''\n"}, refused: []string{"conf.py"}},
+		"another key than committed": {head: files{"dev.pem": one}, now: files{"dev.pem": two}, refused: []string{"dev.pem"}},
+		"a second key beside one":    {head: files{"dev.pem": one}, now: files{"dev.pem": one + two}, refused: []string{"dev.pem"}},
+		"committed, but excluded":    {head: files{"prod.pem": one}, now: files{"copy.txt": "a copy:\n" + one}, ex: []string{"prod.pem"}, refused: []string{"copy.txt"}},
+
+		"committed":                       {head: files{"dev.pem": one, "dev.json": googleKey(t, two)}, now: files{"a.txt": "new"}},
+		"committed, and edited around it": {head: files{"dev.pem": "old\n" + one}, now: files{"dev.pem": "new\n" + strings.ReplaceAll(one, "\n", "\r\n")}},
+		"committed, and moved":            {head: files{"dev.pem": one}, now: files{"test/dev.txt": "moved\n" + one}, git: []string{"rm", "-qf", "dev.pem"}},
+		"committed, now in JSON":          {head: files{"dev.pem": one}, now: files{"dev.json": googleKey(t, one)}},
+		"ignored":                         {head: files{".gitignore": "*.pem\n"}, now: files{"prod.pem": one}},
+		"excluded":                        {now: files{"prod.pem": one}, ex: []string{"prod.pem"}},
+		"words about a key":               {now: files{"README.md": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg...\n-----END PRIVATE KEY-----\n"}},
+		"no text":                         {now: files{"tool.bin": "\x7fELF\x00" + one}},
+		"too big":                         {now: files{"dump.sql": strings.Repeat("x\n", dataset.MaxSearched/2) + one}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if c.head == nil {
+				c.head = files{}
+			}
+			c.head["kept.txt"] = "kept\n"
+			dir, git, put := excludeRepo(t, c.head)
+			for n, b := range c.now {
+				put(n, b)
+			}
+			if c.git != nil {
+				git(c.git...)
+			}
+			var ex Excludes
+			if c.ex != nil {
+				ex = Excludes{{File: "takt.yml", Patterns: c.ex}}
+			}
+			_, err := TakeSnapshot(dir, ex)
+			refusedFor(t, err, c.refused, one, two, small)
+		})
+	}
+
+	t.Run("before the first commit", func(t *testing.T) {
+		dir, git, put := excludeRepo(t, map[string]string{"a.txt": "a"})
+		git("update-ref", "-d", "HEAD")
+		if _, err := TakeSnapshot(dir, nil); err != nil {
+			t.Fatal(err)
+		}
+		put("prod.json", googleKey(t, one))
+		_, err := TakeSnapshot(dir, nil)
+		refusedFor(t, err, []string{"prod.json"}, one)
+	})
+}
+
+// refusedFor checks that err names files, says what an agent needs to know,
+// and holds nothing of keys. With no files, there must be none.
+func refusedFor(t *testing.T, err error, files []string, keys ...string) {
+	t.Helper()
+	if len(files) == 0 {
+		if err != nil {
+			t.Errorf("refused: %v", err)
+		}
+		return
+	}
+	if err == nil {
+		t.Fatal("the snapshot was taken")
+	}
+	for _, want := range append(files, "nothing was sent and no job starts", "Never commit a real key", ".gitignore", "Only a key that was made for tests") {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q isn't in: %v", want, err)
+		}
+	}
+	for _, k := range keys {
+		for _, line := range strings.Split(k, "\n") {
+			if line != "" && strings.Contains(err.Error(), line) {
+				t.Errorf("the message holds a line of the key: %v", err)
+			}
+		}
+	}
+}
+
+// What a refused snapshot had git store is gone again, and what a taken one
+// did is where git looks for it: loose, in a pack (a big file) and from a
+// linked worktree.
+func TestARefusedSnapshotLeavesNoKeyBehind(t *testing.T) {
+	dir, git, put := excludeRepo(t, map[string]string{"a.txt": "a"})
+	git("config", "core.bigFileThreshold", "100k")
+	linked := filepath.Join(t.TempDir(), "linked")
+	git("worktree", "add", "-q", "--detach", linked)
+	objects := func() string { return git("cat-file", "--batch-all-objects", "--batch", "--unordered") }
+	leftovers := func() {
+		t.Helper()
+		if left, _ := filepath.Glob(filepath.Join(dir, ".git", "objects", "tmp_*")); len(left) > 0 {
+			t.Errorf("left over: %v", left)
+		}
+	}
+	key := newKey(t)
+	for _, root := range []string{dir, linked} {
+		if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte(key), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := TakeSnapshot(root, nil)
+		refusedFor(t, err, []string{"notes.txt"}, key)
+		if strings.Contains(objects(), "PRIVATE KEY") {
+			t.Errorf("%s: git still has the key", root)
+		}
+		leftovers()
+		if err := os.Remove(filepath.Join(root, "notes.txt")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	big := strings.Repeat("0123456789abcdef\n", 20_000)
+	put("big.txt", big)
+	put("small.txt", "small\n")
+	s, err := TakeSnapshot(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leftovers()
+	if packs, _ := filepath.Glob(filepath.Join(dir, ".git", "objects", "pack", "*.pack")); len(packs) == 0 {
+		t.Error("the big file isn't in a pack: this test doesn't test what it says")
+	}
+	bare := filepath.Join(t.TempDir(), "bare.git")
+	if err := PushSnapshot(dir, bare, "refs/takt/snap-1", s.SHA); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"big.txt": strings.TrimSpace(big), "small.txt": "small"} {
+		if got := git("--git-dir", bare, "show", "refs/takt/snap-1:"+name); got != want {
+			t.Errorf("%s arrived with %d bytes, want %d", name, len(got), len(want))
+		}
+	}
+	git("fsck", "--strict")
+}

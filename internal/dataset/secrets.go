@@ -2,6 +2,7 @@ package dataset
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -68,15 +69,18 @@ func holdsPrivateKey(root *os.Root, name string) (bool, error) {
 	}
 	defer f.Close()
 	k := new(keyFinder)
-	_, err = io.Copy(k, io.LimitReader(f, maxSearched))
+	_, err = io.Copy(k, io.LimitReader(f, MaxSearched))
 	return k.found, err
 }
 
 var privateKey = []byte("PRIVATE KEY")
 
-// maxSearched is the largest file searched for a key whatever its name: a
+// MaxSearched is the largest file searched for a key whatever its name: a
 // notebook with its pictures is smaller.
-const maxSearched = 8 << 20
+const MaxSearched = 8 << 20
+
+// isText says whether a file that starts with head holds text, as git tells.
+func isText(head []byte) bool { return bytes.IndexByte(head[:min(len(head), 8000)], 0) < 0 }
 
 // searchFor is what looks for a key in a file called name of size bytes that
 // starts with head: nil for images and whatever else isn't text. Google's
@@ -86,7 +90,7 @@ func searchFor(name string, size int64, head []byte) *keyFinder {
 	switch {
 	case mayHoldKey(name):
 		return new(keyFinder)
-	case size > maxSearched || bytes.IndexByte(head[:min(len(head), 8000)], 0) >= 0: // git tells text so too
+	case size > MaxSearched || !isText(head):
 		return nil
 	}
 	return &keyFinder{whole: true}
@@ -131,10 +135,18 @@ const (
 // holdsKey says whether b holds a private key as text, as ssh, OpenSSL and
 // PGP write it: the line that announces one, and then the key.
 func holdsKey(b []byte) bool {
+	key, _ := nextKey(b)
+	return key != nil
+}
+
+// nextKey is the first private key in b, from after the line that announces
+// it to the one that ends it, and what follows that first line. It is nil when
+// there is none.
+func nextKey(b []byte) (key, after []byte) {
 	for {
 		at := bytes.Index(b, privateKey)
 		if at < 0 {
-			return false
+			return nil, nil
 		}
 		before := b[max(0, at-32):at]
 		b = b[at+len(privateKey):]
@@ -142,19 +154,63 @@ func holdsKey(b []byte) bool {
 		if !ok || !bytes.Contains(before, []byte("-----BEGIN ")) {
 			continue
 		}
-		rest, _, _ = bytes.Cut(rest[:min(len(rest), keyStart)], []byte("-----"))
-		run := 0
-		for i, c := range rest {
-			if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '+' || c == '/' {
-				if run++; run >= keyRun && !monotonous(rest[i+1-keyRun:i+1]) {
-					return true
-				}
-			} else {
-				run = 0
-			}
+		start, _, _ := bytes.Cut(rest[:min(len(rest), keyStart)], []byte("-----"))
+		if len(keyRuns(start)) > 0 {
+			key, _, _ = bytes.Cut(rest, []byte("-----"))
+			return key, b
 		}
 	}
 }
+
+// keyRuns are the parts of b that only a key has: keyRun of its letters in a
+// row, or more.
+func keyRuns(b []byte) (runs [][]byte) {
+	for len(b) > 0 {
+		n := bytes.IndexFunc(b, func(c rune) bool {
+			return !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '+' || c == '/')
+		})
+		if n < 0 {
+			n = len(b)
+		}
+		for i := keyRun; i <= n; i++ {
+			if !monotonous(b[i-keyRun : i]) {
+				runs = append(runs, b[:n])
+				break
+			}
+		}
+		b = b[min(n+1, len(b)):]
+	}
+	return runs
+}
+
+// KeySum tells one private key from another. It says nothing of what is in it.
+type KeySum [sha256.Size]byte
+
+// PrivateKeys are the private keys in a file that holds b, each the same
+// however it is written: as PEM, with other line ends or in the quotes of a
+// JSON file. There are none in what isn't text, nor in more than MaxSearched
+// bytes: nobody looks there.
+func PrivateKeys(b []byte) []KeySum {
+	if len(b) > MaxSearched || !isText(b) {
+		return nil
+	}
+	var sums []KeySum
+	for {
+		var key []byte
+		if key, b = nextKey(b); key == nil {
+			return sums
+		}
+		h := sha256.New()
+		for _, run := range keyRuns([]byte(lineEnds.Replace(string(key)))) {
+			h.Write(run)
+		}
+		sums = append(sums, KeySum(h.Sum(nil)))
+	}
+}
+
+// lineEnds makes a line's end of what stands for one in quotes, whose letter
+// would count as the key's.
+var lineEnds = strings.NewReplacer(`\r`, "\n", `\n`, "\n")
 
 // monotonous says that b, which could be a key, has too few letters for one:
 // XXXX... stands for a key in manuals.

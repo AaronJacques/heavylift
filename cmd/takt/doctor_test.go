@@ -1,10 +1,13 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -246,6 +249,29 @@ func TestProjectChecksPreviewExclude(t *testing.T) {
 	put(app, "copy.json", "b\n")
 	if got := doctor("exclude: prod.json\n"); len(got) != 1 || got[0].Status != checkProblem || !strings.Contains(got[0].Message, "copy.json") {
 		t.Errorf("a copy: %+v", got)
+	}
+}
+
+// A new file with a private key would stop every job, also in a project
+// without a takt.yml: takt doctor says so first, and never what is in it.
+func TestProjectChecksNameAPrivateKey(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	body := make([]byte, 96)
+	_, _ = rand.Read(body)
+	key := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: body}))
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, all := projectChecks(dir)
+	i := slices.IndexFunc(all, func(c check) bool { return c.Status == checkProblem })
+	if i < 0 || !strings.Contains(all[i].Message, "No job can be sent") || !strings.Contains(all[i].Message, "a private key is in notes.txt") {
+		t.Fatalf("%+v", all)
+	}
+	if strings.Contains(all[i].Message, strings.Split(key, "\n")[1]) {
+		t.Errorf("the message holds the key: %s", all[i].Message)
 	}
 }
 

@@ -247,22 +247,41 @@ func PastSums(repoRoot string, past []File, alike func(size int64) bool) (map[st
 	}
 	// A clone made with --filter asks its server for none it lacks.
 	env := append(OwnEnv(), "GIT_NO_LAZY_FETCH=1")
-	sizes, err := pipeGitEnv(repoRoot, env, strings.NewReader(strings.Join(slices.Collect(maps.Keys(was)), "\n")+"\n"), "cat-file", "--batch-check=%(objectname) %(objectsize)")
+	sums := map[string]string{}
+	err := eachBlob(repoRoot, env, slices.Collect(maps.Keys(was)), alike, func(blob string, r io.Reader) error {
+		sum, err := ContentSum(r)
+		if sum != "" {
+			sums[sum] = was[blob]
+		}
+		return err
+	})
 	if err != nil {
 		return nil, err
+	}
+	return sums, nil
+}
+
+// eachBlob calls fn with the content of each of blobs whose size want takes,
+// and leaves out those the repository lacks. fn reads all of it.
+func eachBlob(repoRoot string, env, blobs []string, want func(size int64) bool, fn func(blob string, r io.Reader) error) error {
+	if len(blobs) == 0 {
+		return nil
+	}
+	sizes, err := pipeGitEnv(repoRoot, env, strings.NewReader(strings.Join(blobs, "\n")+"\n"), "cat-file", "--batch-check=%(objectname) %(objectsize)")
+	if err != nil {
+		return err
 	}
 	var read []string
 	for l := range strings.Lines(sizes) {
 		blob, size, _ := strings.Cut(strings.TrimSpace(l), " ")
-		if n, err := strconv.ParseInt(size, 10, 64); err == nil && alike(n) { // else it is missing
+		if n, err := strconv.ParseInt(size, 10, 64); err == nil && want(n) { // else it is missing
 			read = append(read, blob)
 		}
 	}
 	if len(read) == 0 {
-		return nil, nil
+		return nil
 	}
-	sums := map[string]string{}
-	err = streamGitEnv(repoRoot, env, strings.NewReader(strings.Join(read, "\n")+"\n"), func(r *bufio.Reader) error {
+	return streamGitEnv(repoRoot, env, strings.NewReader(strings.Join(read, "\n")+"\n"), func(r *bufio.Reader) error {
 		for _, blob := range read {
 			l, err := r.ReadString('\n')
 			if err != nil {
@@ -273,12 +292,8 @@ func PastSums(repoRoot string, past []File, alike func(size int64) bool) (map[st
 			if !ok || err != nil {
 				return fmt.Errorf("git cat-file --batch: %q", l)
 			}
-			sum, err := ContentSum(io.LimitReader(r, n))
-			if err != nil {
+			if err := fn(blob, io.LimitReader(r, n)); err != nil {
 				return err
-			}
-			if sum != "" {
-				sums[sum] = was[blob]
 			}
 			if _, err := r.Discard(1); err != nil { // the line's end
 				return err
@@ -286,10 +301,6 @@ func PastSums(repoRoot string, past []File, alike func(size int64) bool) (map[st
 		}
 		return nil
 	}, "cat-file", "--batch")
-	if err != nil {
-		return nil, err
-	}
-	return sums, nil
 }
 
 // ContentSum is the SHA-256 sum of what r holds, "" for {} and the like.

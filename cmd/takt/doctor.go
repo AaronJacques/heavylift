@@ -507,7 +507,7 @@ func projectChecks(dir string) (project string, out []check) {
 	// What a job would leave here, while nothing has been sent yet.
 	pre, err := coord.PreviewExclude(root, cfg, spec)
 	if err != nil {
-		return project, append(out, mk("exclude", checkProblem, "No job can be sent: "+err.Error(), ""))
+		return project, append(out, mk("snapshot", checkProblem, "No job can be sent: "+err.Error(), ""))
 	}
 	if pre.Applies {
 		msg := "exclude: " + coord.FilesStay(len(pre.Kept)) + " on this machine"

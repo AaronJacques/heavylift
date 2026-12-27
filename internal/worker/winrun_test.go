@@ -2,6 +2,8 @@ package worker
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/pem"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,5 +139,25 @@ func TestWindowsRunSendsTheDefaultBranchThatWasChecked(t *testing.T) {
 	all, err := exec.Command(real, "--git-dir", req.RemoteGitURL, "cat-file", "--batch-all-objects", "--batch").Output()
 	if err != nil || bytes.Contains(all, []byte("MARK")) || req.BaseBranch != "main" {
 		t.Errorf("%v, base %q, the VM is given:\n%s", err, req.BaseBranch, all)
+	}
+}
+
+// Nor does a private key in a new file go to the VM.
+func TestWindowsRunRefusesAPrivateKey(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	body := make([]byte, 96)
+	_, _ = rand.Read(body)
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: body}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req := ExecRequest{RemoteGitURL: filepath.Join(t.TempDir(), "repo.git")}
+	if err := shipWindowsRun(dir, &req); err == nil || !strings.Contains(err.Error(), "a private key is in notes.txt") {
+		t.Errorf("sent: %v", err)
+	}
+	if _, err := os.Stat(req.RemoteGitURL); !os.IsNotExist(err) {
+		t.Errorf("the VM's repository is there: %v", err)
 	}
 }

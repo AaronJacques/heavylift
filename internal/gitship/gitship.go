@@ -125,7 +125,8 @@ func SnapshotCommit(repoRoot string) (string, error) {
 }
 
 // TakeSnapshot is SnapshotCommit without the files ex names. With rules the
-// commit never has a parent, whether or not they match a file today.
+// commit never has a parent, whether or not they match a file today. It
+// refuses a private key that the last commit doesn't have (newKeys).
 func TakeSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
 	// A repository with no commits yet (fresh git init) has an unborn HEAD:
 	// its snapshot is a commit of the working tree with no parent.
@@ -159,14 +160,25 @@ func TakeSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
 			return Snapshot{}, err
 		}
 	}
-	if err := runGitEnv(repoRoot, env, "add", "-A"); err != nil {
+	own, keep, drop, err := ownObjects(repoRoot, env)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	defer drop()
+	if err := runGitEnv(repoRoot, own, "add", "-A"); err != nil {
 		return Snapshot{}, fmt.Errorf("git add -A: %w", err)
 	}
 	var s Snapshot
 	if len(ex) > 0 {
-		if s, err = ex.drop(repoRoot, env, head, headFiles); err != nil {
+		if s, err = ex.drop(repoRoot, own, head, headFiles); err != nil {
 			return Snapshot{}, fmt.Errorf("exclude: %w", err)
 		}
+	}
+	if err := newKeys(repoRoot, own, head, ex); err != nil {
+		return Snapshot{}, err
+	}
+	if err := keep(); err != nil {
+		return Snapshot{}, fmt.Errorf("keep the snapshot's files: %w", err)
 	}
 	treeOut, err := outputGitEnv(repoRoot, env, "write-tree")
 	if err != nil {

@@ -359,18 +359,9 @@ type Preview struct {
 
 // PreviewExclude is what a job from repoRoot would do about takt.yml's
 // exclude, its submodules' and its with: repositories' included, with
-// nothing sent, or the error that stops it.
+// nothing sent, or the error that stops it: a private key in a new file does
+// so in a project without a list too, so it takes the snapshots of any.
 func PreviewExclude(repoRoot string, cfg *config.Config, spec *model.Container) (Preview, error) {
-	// Most projects have no list: don't read all their files to say so.
-	var lists config.Lists
-	any, err := lists.Any(repoRoot)
-	if err != nil {
-		return Preview{}, err
-	}
-	subs, err := gitship.Submodules(repoRoot)
-	if err == nil && !any && len(subs) == 0 && (cfg == nil || len(cfg.With) == 0) {
-		return Preview{Unread: lists.Warnings}, nil
-	}
 	ships, err := takeSnapshots(repoRoot, cfg, &model.Job{WorkDir: repoRoot})
 	if err == nil {
 		err = ships.hasImage(spec)
