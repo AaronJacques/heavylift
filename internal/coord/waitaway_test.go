@@ -26,8 +26,8 @@ func TestAWaitNamesTheMachineThatIsAway(t *testing.T) {
 
 	lostLink.LinkWait, lostLink.Reason = "win-pc", "waits for win-pc to reconnect (its link failed as the job was starting: gone)"
 
-	secret := box
-	secret.SealedFor = []string{"win-pc"}
+	secret, secretCuda := box, cuda
+	secret.SealedFor, secretCuda.SealedFor = []string{"win-pc"}, []string{"win-pc"}
 	offline := func(m *model.Machine) { m.Online, m.OfflineSince = false, since }
 	off := func(m *model.Machine) { m.Online, m.OfflineSince, m.ShutDownAt = false, since, since }
 	asleep := func(m *model.Machine) { m.Online, m.AsleepSince = false, since }
@@ -75,6 +75,8 @@ func TestAWaitNamesTheMachineThatIsAway(t *testing.T) {
 			"No machine can run it as things are", true},
 		"another joined after its secrets were sealed": {secret, offline, func(*model.Machine) {},
 			"mini: its secrets were sealed before mini joined; resubmit to use it · gpubox: its secrets were sealed before gpubox joined; resubmit to use it", "No machine can run it as things are", true},
+		// mini joined later too, but has no GPU: sealing them anew is no help.
+		"a machine without the GPU joined after its secrets were sealed": {secretCuda, offline, nil, "needs cuda: win-pc has it, offline since 13:40", "Waits for win-pc to come back online", true},
 		"its link failed as the job started": {lostLink, offline, nil,
 			"waits for win-pc to reconnect, offline since 13:40 (its link failed as the job was starting: gone)", "Waits for win-pc to reconnect", false},
 		// The one that Takt still wakes ends the wait.

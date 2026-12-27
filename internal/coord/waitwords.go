@@ -458,7 +458,9 @@ func awayWords(j model.Job, n model.Needs, machines []model.Machine, needs strin
 			wontWake = append(wontWake, m)
 		}
 	}
-	for _, m := range machines {
+	open := j // sealed to every machine
+	open.SealedFor = nil
+	for _, m := range sched.Able(machines, open, n, now) {
 		if m.Online && sched.IsUnsealed(sched.Refuse(m, sched.Usage{}, j, n, now).State) {
 			return w, false
 		}
