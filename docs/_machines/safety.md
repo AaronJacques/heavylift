@@ -53,7 +53,13 @@ With [the hook](/hook/), a command under a job's `move` becomes that job, and an
 - The line says what the hook read in `takt.yml`, and `takt run` starts the job only while that still holds. When the line itself changes `takt.yml` first (`git checkout other && ls`, `git pull`, a script, a `cd` through a link), nothing starts, and `takt run` ends with exit code 4. A line without this mark, from an older Takt, doesn't start either. A command that the hook moves as typed needs no mark: it stands in the line, and `takt.yml` can't replace it.
 - When no coordinator answers, a job that runs another command than the one typed doesn't run in the checkout instead.
 
-**What remains:** `secrets` are read on this computer, as you, before the job is sent. A value with `$(command)` runs that command here, outside any container, and `NAME:` or `from_env` takes a variable from your environment and gives it to the job, which has network access. This happens on every `takt run` in the project, also on one the hook put in place of a test or of a command under `move`, and the notice doesn't mention it. So look at `secrets` first. To keep the hook out of a session in such a repository, start the agent there with `TAKT_HOOK=deny`: it then refuses the command, and starts nothing.
+**What remains:** three things in a repository reach further than its own files. They hold for every `takt run` in the project, also for one the hook put in place of a test or of a command under `move`, and the notice doesn't mention them. So look at them first.
+
+- **`secrets`** are read on this computer, as you, before the job is sent. A value with `$(command)` runs that command here, outside any container, and `NAME:` or `from_env` takes a variable from your environment and gives it to the job, which has network access. They are read when `takt run` starts: after `git checkout other && npm test`, those of `other` count, not the ones you looked at.
+- **`with`**, for all jobs or in one, sends another repository of this computer along, such as `../private`: its `HEAD`, and its uncommitted and new files that git doesn't ignore. The job can read all of it, and has network access.
+- **A devcontainer's compose file** can ask for `privileged: true`, `cap_add` and `security_opt` for the job's container, and Takt passes them on. The services beside it start as their file says, with any folder of the machine as a volume. Where Docker runs on a Linux machine itself, that is access to the machine, although the job counts as one in a container. On a Mac and on Windows it is access to the VM that Docker runs in, and to the folders of the computer that are shared with it.
+
+To keep the hook out of a session in such a repository, start the agent there with `TAKT_HOOK=deny`: it then refuses the command, and starts nothing.
 
 ## Execution choices
 
