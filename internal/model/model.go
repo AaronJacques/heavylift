@@ -286,8 +286,11 @@ type Machine struct {
 	// may have dialed in and not have answered a probe yet, which makes it
 	// Online. Filled in where jobs are placed and their waits worded, never
 	// stored.
-	Linked      bool          `json:"-"`
-	LinkedSince time.Time     `json:"-"` // since when, for the wait reasons (zero: just now)
+	Linked      bool      `json:"-"`
+	LinkedSince time.Time `json:"-"` // since when, for the wait reasons (zero: just now)
+	// NoWake is why Takt can't wake it now although the machine itself could
+	// be woken: nobody is there to send its packet. Filled in as Linked is.
+	NoWake      string        `json:"-"`
 	LastProbeAt time.Time     `json:"last_probe_at"`
 	Docker      *DockerEngine `json:"docker,omitempty"`      // Reachable Docker daemon, if any
 	WithDocker  *WithDocker   `json:"with_docker,omitempty"` // what it could do when it last had Docker, while it has none

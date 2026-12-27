@@ -305,7 +305,31 @@ func (c *Coordinator) noteWoken(name, goos string, wasAsleep bool) {
 	}
 }
 
-// Wake sends a machine the magic packet and waits for its worker to dial back in.
+// coordBroadcast is the network that the coordinator's own machine is on.
+func coordBroadcast(machines []model.Machine) (broadcast string) {
+	for _, m := range machines {
+		if m.Coordinator && m.Power != nil {
+			broadcast = m.Power.Broadcast
+		}
+	}
+	return broadcast
+}
+
+// noWakeWhy says why Wake can't even send m's packet, or "": such a try ends at
+// once and counts as no failure, so a job would wait for m without a word.
+func noWakeWhy(m model.Machine, machines []model.Machine, connected func(string) bool) string {
+	if m.CommandPower {
+		return ""
+	}
+	if m.Power == nil || m.Power.MAC == "" {
+		return "it never reported a network address to wake it at"
+	}
+	if _, err := wakeSender(m, coordBroadcast(machines), machines, connected); err != nil {
+		return "no awake machine on its network can send the wake packet"
+	}
+	return ""
+}
+
 // wakeSender picks who sends a machine's wake packet: the coordinator when
 // the sleeper is on its network ("" means the coordinator), else an awake
 // joined machine on the sleeper's network, since a magic packet is a LAN
@@ -325,6 +349,7 @@ func wakeSender(target model.Machine, coordBroadcast string, machines []model.Ma
 	return "", fmt.Errorf("%s is on another network (%s) and no awake machine there can send its wake packet; wake it by hand or keep one machine on that network awake", target.Name, target.Power.Broadcast)
 }
 
+// Wake sends a machine the magic packet and waits for its worker to dial back in.
 func (c *Coordinator) Wake(ctx context.Context, name string) (time.Duration, error) {
 	m, ok, err := c.store.GetMachine(name)
 	if err != nil {
@@ -374,13 +399,7 @@ func (c *Coordinator) Wake(ctx context.Context, name string) (time.Duration, err
 		return c.waitForWorker(ctx, m, start, nil)
 	}
 	all, _ := c.store.ListMachines()
-	coordBroadcast := ""
-	for _, x := range all {
-		if x.Coordinator && x.Power != nil {
-			coordBroadcast = x.Power.Broadcast
-		}
-	}
-	relay, err := wakeSender(m, coordBroadcast, all, c.hub.Connected)
+	relay, err := wakeSender(m, coordBroadcast(all), all, c.hub.Connected)
 	if err != nil {
 		return 0, err
 	}

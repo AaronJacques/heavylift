@@ -397,6 +397,8 @@ func AwayGPUWait(machines []model.Machine, j model.Job, n model.Needs, now time.
 		}
 		away := OfflineState(m, now)
 		switch {
+		case m.Asleep() && m.NoWake != "":
+			away = CantWakeState(m, now)
 		case m.Asleep():
 			away = "asleep since " + SinceClock(m.AsleepSince, now)
 		case m.Off():
@@ -404,7 +406,7 @@ func AwayGPUWait(machines []model.Machine, j model.Job, n model.Needs, now time.
 		}
 		// Without when it checks again, or updates: not while it is away.
 		state, _, _ := strings.Cut(refusal.State, "; ")
-		on, why, open = m.Name, away+", and "+state, worth
+		on, why, open = m.Name, away+", and "+state, worth && CanWakeForWork(m)
 	}
 	return on, why, open
 }

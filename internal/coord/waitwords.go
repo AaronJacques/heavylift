@@ -478,7 +478,7 @@ func awayWords(j model.Job, n model.Needs, machines []model.Machine, needs strin
 	for i, m := range able {
 		label, state := machineLabelFor(m), awayState(m, now)
 		has[i], waits[i], away[i] = label+" has "+it+", "+state, label+", "+state, label+": "+state
-		w.person = w.person && !sched.WakesForWork(m)
+		w.person = w.person && !sched.CanWakeForWork(m)
 	}
 	w.why, w.short, w.away = "waits for "+strings.Join(waits, ", or "), "Waits for "+joinOr(labelsOf(able)), strings.Join(away, " · ")
 	if needs != "" {
@@ -511,7 +511,7 @@ func awayState(m model.Machine, now time.Time) string {
 	switch {
 	case m.Draining():
 		return "draining since " + sched.SinceClock(m.DrainingSince, now)
-	case m.Asleep() && (m.WontWake() || sched.WakesForWork(m)):
+	case m.Asleep() && (m.WontWake() || sched.CanWakeForWork(m)):
 		return "asleep since " + sched.SinceClock(m.AsleepSince, now)
 	case m.Off():
 		return sched.OffState(m, now)

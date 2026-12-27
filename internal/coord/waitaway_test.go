@@ -6,6 +6,7 @@ import (
 
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/power"
+	"takt.now/takt/internal/sched"
 )
 
 // A job for the PC that was switched off said "needs cuda (no online machine)",
@@ -136,6 +137,67 @@ func TestAMachineThatNeedsOneStepComesBeforeTheOnesAway(t *testing.T) {
 		w := waitWordsFor(job, statuses(c.fleet...), nil, "", nil, false, now)
 		if w.why != c.why || w.short != c.short || w.person != c.person {
 			t.Errorf("%s:\n got %q, %q, person %v\nwant %q, %q, person %v", name, w.why, w.short, w.person, c.why, c.short, c.person)
+		}
+	}
+}
+
+// A sleeping machine on a network where nobody awake can send its packet: each
+// try to wake it ended at once and counted as no failure, so the job waited
+// without a word, and takt run never gave up on it.
+func TestAWaitForAMachineNobodyCanWakeNeedsAPerson(t *testing.T) {
+	const home, office = "192.168.50.255", "10.0.0.255"
+	wol := func(mac, broadcast string) *power.Info {
+		return &power.Info{Wakeable: true, CanSuspend: true, MAC: mac, Broadcast: broadcast}
+	}
+	const mac = "30:c5:99:a8:ed:44"
+	slept := time.Now().Add(-time.Hour)
+	at := sched.SinceClock(slept, time.Now())
+	job := model.Job{ID: "j", SnapshotRef: "s", Container: &model.Container{Source: "Dockerfile"}, Needs: model.Needs{Cores: 2, MemMB: 2048, Features: []string{"cuda"}}}
+	sent := job
+	sent.PinMachine, sent.Needs.Features = "win-pc", []string{"on:win-pc"}
+	pc, _ := pcAndLaptop()
+	pc.OS, pc.LinuxVM, pc.Features = "linux", nil, []string{"linux", "amd64", "git", "docker", "cuda", "on:win-pc"}
+	unchecked := sleepyWindowsGPU("")
+	const noSender, noMAC = " and Takt can't wake it: no awake machine on its network can send the wake packet", " and Takt can't wake it: it never reported a network address to wake it at"
+	for name, c := range map[string]struct {
+		m      model.Machine
+		job    model.Job
+		power  *power.Info
+		why    string
+		person bool
+	}{
+		"on the coordinator's network": {pc, job, wol(mac, home), "needs cuda: win-pc has it, asleep since " + at, false},
+		"on another network":           {pc, job, wol(mac, office), "needs cuda: win-pc has it, asleep since " + at + noSender, true},
+		"without an address":           {pc, job, wol("", home), "needs cuda: win-pc has it, asleep since " + at + noMAC, true},
+		"sent there":                   {pc, sent, wol(mac, office), "waits for win-pc: asleep since " + at + noSender, true},
+		"its GPU is still unchecked": {unchecked, cudaContainerJob(), wol(mac, office), "needs cuda; waits for win-pc: asleep since " + at + noSender +
+			", and its Linux VM (WSL 2) gives containers no GPU: its worker is older than the coordinator and can't check it", true},
+	} {
+		co := submitCoordinator(t)
+		c.m.Online, c.m.AsleepSince, c.m.Power = false, slept, c.power
+		for _, m := range []model.Machine{{Name: "mini", OS: "linux", Coordinator: true, Online: true, Power: wol(mac, home), Features: []string{"linux", "git"}}, c.m} {
+			if err := co.store.UpsertMachine(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := co.setAsleepSince("win-pc", slept); err != nil {
+			t.Fatal(err)
+		}
+		ms, err := co.fleet()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := waitWordsFor(c.job, statuses(ms...), nil, "", nil, false, time.Now()); w.why != c.why || w.person != c.person {
+			t.Errorf("%s:\n got %q, person %v\nwant %q, person %v", name, w.why, w.person, c.why, c.person)
+		}
+	}
+	// A machine there that is awake sends it.
+	buddy := model.Machine{Name: "office-mac", Online: true, Power: wol(mac, office)}
+	pc.AsleepSince, pc.Online, pc.Power = slept, false, wol(mac, office)
+	all := []model.Machine{{Name: "mini", Coordinator: true, Power: wol(mac, home)}, pc, buddy}
+	for _, up := range []bool{true, false} {
+		if why := noWakeWhy(pc, all, func(string) bool { return up }); (why == "") != up {
+			t.Errorf("office-mac connected %v: %q", up, why)
 		}
 	}
 }

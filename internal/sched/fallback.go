@@ -191,7 +191,7 @@ func awayAt(m model.Machine, gaveUp bool, now time.Time) (away bool, at time.Tim
 	switch {
 	case (m.Online || m.Linked) && !m.Asleep():
 		return false, time.Time{}
-	case WakesForWork(m):
+	case CanWakeForWork(m):
 		return gaveUp || m.WakeFailures > 0, time.Time{}
 	case m.Asleep(), m.WontWake(), m.LidClosed, m.WaitingForLogin(), m.Off():
 		return true, time.Time{}
@@ -210,12 +210,22 @@ func AwayWords(m model.Machine, now time.Time) string {
 		return m.WontWakeWhy()
 	case m.Off(), m.WaitingForLogin():
 		return "is " + OffState(m, now)
-	case WakesForWork(m):
+	case CanWakeForWork(m):
 		return "didn't wake"
 	case m.Asleep():
-		return "is asleep since " + SinceClock(m.AsleepSince, now) + " and Takt can't wake it"
+		return "is " + CantWakeState(m, now)
 	}
 	return "is " + OfflineState(m, now)
+}
+
+// CantWakeState words an asleep machine that Takt can't wake, with the reason
+// when the machine itself could be woken.
+func CantWakeState(m model.Machine, now time.Time) string {
+	s := "asleep since " + SinceClock(m.AsleepSince, now) + " and Takt can't wake it"
+	if m.NoWake != "" {
+		s += ": " + m.NoWake
+	}
+	return s
 }
 
 // OfflineState is "offline since 14:02", or "offline" for a machine that
@@ -260,6 +270,10 @@ func PlaceableOn(machines []model.Machine, j model.Job, n model.Needs, now time.
 func WithoutFallback(machines []model.Machine) []model.Machine {
 	return slices.DeleteFunc(slices.Clone(machines), func(m model.Machine) bool { return m.Fallback })
 }
+
+// CanWakeForWork is WakesForWork with somebody there to send the packet: a
+// wait for m ends without a person.
+func CanWakeForWork(m model.Machine) bool { return WakesForWork(m) && m.NoWake == "" }
 
 // WakesForWork says whether Takt sends m a wake packet, or runs its wake
 // command, for a queued job that fits it: it is asleep, or an auto-sleep

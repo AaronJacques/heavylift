@@ -69,7 +69,7 @@ The coordinator's machine is off, asleep or out of reach. A blocking `takt run` 
 `takt status`, the dashboard and the panels name the machine that could run the job, how it is away and since when:
 
 - *needs cuda: win-pc has it, offline since 13:40*, or *off since 13:40*: turn that machine on, or check its network.
-- *waits for win-pc, asleep since 13:40 and Takt can't wake it*: wake it by hand. [Sleep and wake](/sleep-and-wake/) says what Wake-on-LAN needs.
+- *waits for win-pc, asleep since 13:40 and Takt can't wake it*: wake it by hand. [Sleep and wake](/sleep-and-wake/) says what Wake-on-LAN needs. With *no awake machine on its network can send the wake packet* behind it, turn on any of your Takt machines in that network, and Takt wakes this one through it.
 - *needs cuda: win-pc needs setup: Docker isn't usable yet (sudo systemctl start docker) · oldbox: offline since 13:40*: win-pc is on and lacks one step. Run the command beside it, and the job doesn't need the machines behind it. Of those, the one seen last comes first.
 - *waits for win-pc to run jobs again (its Run jobs here is off since 13:40; ...)*: someone turned its jobs off. The command that turns them on stands beside it.
 - *needs cuda (no online machine)* or *needs rocm: no machine has it*: no machine Takt knows could run it. `takt capabilities` lists what each one has.

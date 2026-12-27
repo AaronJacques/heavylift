@@ -303,6 +303,8 @@ func refuseStatic(m model.Machine, j model.Job, n model.Needs, now time.Time) Re
 		return Refusal{State: m.WontWakeWhy() + "; it takes jobs once it connects again"}
 	case m.Asleep() && m.Fallback:
 		return Refusal{State: "asleep since " + SinceClock(m.AsleepSince, now) + "; Takt doesn't wake a fallback machine"}
+	case m.Asleep() && m.NoWake != "":
+		return Refusal{State: CantWakeState(m, now)}
 	case m.Asleep():
 		return Refusal{State: "asleep since " + m.AsleepSince.Local().Format("15:04") + "; Takt wakes it when work needs it", Busy: true}
 	case WaitsForVMs(m) && !j.Here:

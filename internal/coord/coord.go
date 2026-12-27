@@ -735,6 +735,11 @@ func (c *Coordinator) fleet() ([]model.Machine, error) {
 		}
 		ms[i].Linked = c.hub.Connected(ms[i].Name)
 	}
+	for i := range ms {
+		if sched.WakesForWork(ms[i]) {
+			ms[i].NoWake = noWakeWhy(ms[i], ms, c.hub.Connected)
+		}
+	}
 	return ms, err
 }
 

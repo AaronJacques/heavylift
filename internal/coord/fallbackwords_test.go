@@ -114,6 +114,11 @@ func TestFallbackWaitReasons(t *testing.T) {
 	if w := waitWordsFor(container, statuses(pc, laptop), full, "", nil, false, now); !strings.HasPrefix(w.why, "waits for laptop: ") || w.person {
 		t.Errorf("a full laptop: %+v", w)
 	}
+	// So too for a machine that nobody can wake.
+	pc.OfflineSince, pc.AsleepSince, pc.Power, pc.NoWake = time.Time{}, left, ready(), "nobody is there"
+	if w := waitWordsFor(container, statuses(pc, laptop), full, "", nil, false, now); !strings.HasPrefix(w.why, "waits for laptop: ") || w.person {
+		t.Errorf("a full laptop, and nobody to wake win-pc: %+v", w)
+	}
 }
 
 // A job only a fallback machine could ever run is refused when it is sent,
