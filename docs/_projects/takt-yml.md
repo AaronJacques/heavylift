@@ -302,7 +302,7 @@ An agent that types `npm run test:e2e` now gets `takt run e2e`. A `cd` into the 
 | Typed | What the hook does |
 | :--- | :--- |
 | Exactly the command, in `takt.yml`'s own folder | Starts the job. `nohup` and `time` in front stay, and `timeout` goes: the job has its own. |
-| The command with more words (`npm run test:e2e -- login.spec.js`), or behind `sudo` or `env` | Refuses it, unless the hook moves it anyway (`npm test -- a.test.js`). The agent reads the job's name and how to run the command with its own arguments, as a job or here. |
+| The command with more words (`npm run test:e2e -- login.spec.js`), or behind `sudo` or `env` | Refuses it. The agent reads the job's name and a line that runs the command with its own arguments. A test runner or build that the hook knows (`npm test -- a.test.js`, `pytest -v`) is moved by itself instead, but only when the job says no more than `run` and `move`: anything else, such as `runs-on`, `timeout` or `artifacts`, would be lost. |
 | The command reading a pipe or a file (`cat list \| ...`, `... < data.csv`) | Refuses it: a job gets no input from the line. The agent reads how to give it to the job. |
 | The command of a job that may run outside a container or VM: `here: true`, `isolation: native`, or a `-native` feature in `runs-on` | Refuses it, and names the job and what it runs. The agent can start it with `takt run <job>`. In Codex so too when `run` is [another command](/safety/#what-takt-yml-can-start) than the one typed. |
 | The command with `--help`, or with something that updates snapshots | As without the job's `move`. |

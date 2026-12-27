@@ -361,3 +361,53 @@ func TestMoveAtTheTopCountsInFoldersBelow(t *testing.T) {
 	})
 	answers(t, filepath.Join(dir, "api"), map[string]string{"make check": `takt run --name "webapp: make" --from-hook command -- make check`})
 }
+
+// npm test -v is moved by itself, for the hook knows npm test. Its job then
+// lost what takt.yml says of it: the GPU, the time limit, the reports.
+func TestMoreWordsDontLoseWhatTheJobAsksFor(t *testing.T) {
+	const cmd, bare = "python3 -m unittest discover -s tests -v", `takt run --name "webapp: python3 discover" --from-hook command -- `
+	yml := func(keys string) map[string]string {
+		return map[string]string{"data/x": "", ".gitignore": "data/\n", "takt.yml": "jobs:\n  unit:\n    run: sh unit.sh\n    move: python3 -m unittest discover -s tests\n" + keys}
+	}
+	for _, key := range []string{
+		"runs-on: cuda", "cores: 2", "mem: 4G", "gpu-mem: 8G", "timeout: 45m", "priority: P2", "isolation: isolated", "here: true",
+		"env: { A: b }", "secrets: { TOKEN: $TOKEN }", "artifacts: out/", "with: ../webapp", "data: data",
+	} {
+		dir := gitRepo(t, "webapp", yml("    "+key+"\n"))
+		got := answerTo(t, cmd, dir)
+		for _, want := range []string{"denied: ", "the project's job unit with something added", "\n  \"sh unit.sh\"\n", "\n  takt run unit\n",
+			"\n  takt run --name \"webapp: python3 discover\" -- " + cmd + "\n"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: no %q in %s", key, want, got)
+			}
+		}
+	}
+	// A job that only says what it runs loses nothing. local still wins.
+	answers(t, gitRepo(t, "webapp", yml("")), map[string]string{cmd: bare + cmd, "sudo " + cmd: bare + "sudo " + cmd})
+	answers(t, gitRepo(t, "webapp", yml("    timeout: 45m\nlocal: python3 -m unittest\n")), map[string]string{cmd: ""})
+
+	dir := gitRepo(t, "webapp", map[string]string{"a/x": "", "takt.yml": `
+move: [make, sh top.sh]
+jobs:
+  all: { run: pytest, move: [pytest, gradle, make], mem: 8G }
+  fast: { run: pytest tests/fast, move: pytest tests/fast }
+  top: { run: sh top.sh, move: sh top.sh, timeout: 2h }
+`})
+	answers(t, dir, map[string]string{
+		"pytest -x":         "denied: takt run all",
+		"uv run pytest -x":  "denied: takt run all",
+		"sh top.sh a":       "denied: takt run top",
+		"cat x | pytest -x": "denied: takt run all",
+		// The job with the most of these words is the one meant.
+		"pytest tests/fast -x": `takt run --name "webapp: fast" --from-hook command -- pytest tests/fast -x`,
+		// Another command than the job's.
+		"gradle test":       `takt run --name "webapp: gradle test" --from-hook command -- gradle test`,
+		"make lint":         `takt run --name "webapp: make" --from-hook command -- make lint`,
+		"cd a && pytest -x": `cd a && takt run --name "webapp: pytest" --from-hook command -- pytest -x`,
+		// As without the job.
+		"pytest --help":                    "",
+		"pytest --snapshot-update":         `takt run --name "webapp: pytest" --here --from-hook command -- pytest --snapshot-update`,
+		"export UPDATE_GOLDEN=1; pytest":   `export UPDATE_GOLDEN=1; takt run --name "webapp: pytest" --here --env UPDATE_GOLDEN --from-hook command -- pytest`,
+		"python3 train.py; pytest -x --ff": "denied: takt run all",
+	})
+}

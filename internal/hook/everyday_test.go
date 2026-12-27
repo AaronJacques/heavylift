@@ -141,3 +141,128 @@ python3 train.py --epochs 1 < in.txt`,
 		t.Errorf("%d lines", n)
 	}
 }
+
+// The same where the jobs ask for something of their own. Whatever is refused
+// gives lines that the hook lets through, so that an agent never goes round.
+func TestEverydayLinesOfJobsThatAskForMore(t *testing.T) {
+	const moved, denied, local = "moved", "denied", "local"
+	dir := gitRepo(t, "webapp", map[string]string{
+		"src/a.test.js": "", "tests/test_a.py": "", "Dockerfile": "FROM alpine\n",
+		"takt.yml": `
+local: [npm test src/**, pytest tests/unit/**]
+jobs:
+  unit: { run: python3 -m unittest discover -s tests, runs-on: cuda, artifacts: out/, move: python3 -m unittest discover -s tests }
+  js: { run: npm test, timeout: 45m, move: [npm test, npx vitest run, npx playwright test] }
+  py: { run: pytest, mem: 8G, move: [pytest, python -m pytest] }
+  go: { run: go test ./..., move: go test ./... }
+  rust: { run: cargo test, move: cargo test }
+`,
+	})
+	n := 0
+	for want, lines := range map[string]string{
+		moved: `python3 -m unittest discover -s tests
+python3 -m unittest discover -s tests 2>&1 | tail -20
+python3 -m unittest tests.test_a
+python3 -m unittest tests/test_a.py -v
+npm test
+npm test 2>&1 | tail -20
+CI=1 npm test
+time npm test
+timeout 600 npm test
+nohup npm test > out.log 2>&1 &
+npm test -- -u
+cd src && npm test -- a.test.js
+npx vitest
+npx vitest --watch
+npx vitest run
+npx jest src/a.test.js
+npx playwright test
+npx playwright test -u
+pytest
+pytest 2>&1 | tail -5
+python -m pytest
+python3 -m pytest tests/test_a.py
+go test ./...
+go test ./... -v
+go test ./... -run TestA
+go test ./internal/a
+cargo test
+cargo test adds
+cargo test -- --nocapture`,
+		denied: `python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -v 2>&1 | tail -20
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v; echo "exit=$?"
+python3 -m unittest discover -s tests -k add
+python3 -m unittest discover -s tests -f
+npm test -- --reporter=dot
+npm test -- --reporter dot | tail -5
+npm test -- a.test.js
+npm test -- -t "adds two"
+npm test -- --watch
+npm test -- --coverage
+timeout 600 npm test -- a.test.js
+time npm test -- a.test.js
+nohup npm test -- --bail > out.log 2>&1 &
+npm run lint && npm test -- --bail
+bash -c 'npm test -- a.test.js'
+cat list | npm test
+env CI=1 npm test
+sudo npm test
+npx vitest run src/a.test.js
+npx vitest run --reporter=verbose
+npx vitest run -t adds
+npx playwright test login.spec.js
+npx playwright test --project=chromium
+npx playwright test --headed
+npx playwright test --ui
+pytest -v
+pytest -x
+pytest -k add
+pytest -q 2>&1 | tail -5
+pytest tests/test_a.py
+pytest tests/test_a.py::test_add -vv
+pytest -n auto
+pytest --lf
+python -m pytest -x tests/test_a.py
+uv run pytest
+uv run pytest -k add
+poetry run pytest -x`,
+		local: `npm test src/a.test.js
+npm test -- --help
+pytest tests/unit/test_b.py -v
+pytest --collect-only
+pytest --version
+npm run lint
+git commit -m "npm test -- a"`,
+	} {
+		for _, cmd := range strings.Split(lines, "\n") {
+			n++
+			got, is := answerTo(t, cmd, dir), moved
+			if reason, ok := strings.CutPrefix(got, "denied: "); ok {
+				is = denied
+				var give []string
+				for _, l := range strings.Split(reason, "\n") {
+					if l, ok := strings.CutPrefix(l, "  takt run "); ok {
+						give = append(give, "takt run "+l)
+					}
+				}
+				if len(give) != 2 {
+					t.Errorf("%s: %d lines to run in %s", cmd, len(give), reason)
+				}
+				for _, l := range give {
+					if again := answerTo(t, l, dir); again != "" {
+						t.Errorf("%s: the line it gives, %s, becomes %s", cmd, l, again)
+					}
+				}
+			} else if got == "" {
+				is = local
+			}
+			if is != want {
+				t.Errorf("%s: want %s, got %q", cmd, want, got)
+			}
+		}
+	}
+	if n < 60 {
+		t.Errorf("%d lines", n)
+	}
+}

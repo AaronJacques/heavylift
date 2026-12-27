@@ -22,6 +22,9 @@ type Finding struct {
 	// More says the command has words that Job's move doesn't, or input: the
 	// job would run without them, so it is named and not started.
 	More bool
+	// heavy says that the hook knows its program, so that it goes through Takt
+	// without the job too.
+	heavy bool
 	// JobRun is what that job runs, from takt.yml. Other says it may be another
 	// command than the one typed (runsTyped); Bare that the job may run outside
 	// a container or VM.
@@ -159,33 +162,38 @@ type jobRule struct {
 	run, mark string
 	starts    []string // run's words, nil when they can't be what was typed (runsTyped)
 	bare      bool     // Finding.Bare
+	own       bool     // the job says more than what it runs (asksMore)
 }
 
 // job is the takt.yml job that words, a command from its program on, start,
-// nil for none; fed says the command is given input.
-func (k *checker) job(words, env []string, fed bool) *jobRule {
+// nil for none; fed says the command is given input. With more it is the job
+// whose command they begin with, the longest such one; oneWord says that a
+// job's command of one word counts then too.
+func (k *checker) job(words, env []string, fed, more, oneWord bool) *jobRule {
 	// A cd that couldn't be followed may have led to another project.
 	if k.project == nil || k.lost || k.cdTyped != "" && k.cdAt == "" {
 		return nil
 	}
+	var found *jobRule
 	for _, r := range k.project(k.dir).jobs {
 		n := len(r.words)
 		if n == 0 || len(words) < n || config.Program(words[0]) != config.Program(r.words[0]) || !slices.Equal(words[1:n], r.words[1:]) {
 			continue
 		}
 		switch {
-		case !k.more:
+		case !more:
 			// What it writes would stay behind in the job's own checkout.
 			if len(words) == n && !fed && !writesBack("", nil, env) {
 				return &r
 			}
-		case len(words) > n && n == 1 && !strings.Contains(words[0], "/"):
+		case len(words) > n && n == 1 && !oneWord && !strings.Contains(words[0], "/"):
 			// make is a job, and make lint another command.
-		case !asksForHelp(words[n:]) && !writesBack(progName(words[0]), words[1:], env):
-			return &r
+		case asksForHelp(words[n:]) || writesBack(progName(words[0]), words[1:], env):
+		case found == nil || n > len(found.words):
+			found = &r
 		}
 	}
-	return nil
+	return found
 }
 
 func (k *checker) check(src string, over string, depth int) *Finding {
@@ -277,18 +285,38 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 	start, leading := -1, true
 	alone := true // nothing before it that changes how it runs (sudo, npx)
 	xargs := false
+	asJob := func(i int, job *jobRule, more bool) *Finding {
+		return &Finding{Kind: "a project command", Run: k.run(c, start), Env: env, envTyped: typed, What: job.job, Job: job.job, More: more,
+			JobRun: job.run, Other: !job.runsTyped(c, i), Bare: job.bare, mark: job.mark, Redirs: c.between(start)}
+	}
+	// losing is the job whose own settings the command, moved by itself, would
+	// run without: it has more words than the job's move, or input.
+	var seen []int // where a job's command could have begun
+	losing := func(known bool) *Finding {
+		for _, i := range seen {
+			if job := k.job(w[i:], set(), c.fed(), true, known); job != nil {
+				if !job.own {
+					return nil
+				}
+				return asJob(i, job, true)
+			}
+		}
+		return nil
+	}
 	for i < len(w) {
 		prog := progName(w[i])
 		if start < 0 && !keywords[w[i]] && !(leading && assignment.MatchString(w[i])) && !detach[prog] {
 			start = i
 		}
+		if start >= 0 && over == "" {
+			seen = append(seen, i)
+		}
 		if start >= 0 && over == "" && (alone || k.more) {
-			if job := k.job(w[i:], set(), c.fed()); job != nil {
+			if job := k.job(w[i:], set(), c.fed(), k.more, false); job != nil {
 				if allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local) {
 					return nil
 				}
-				f := &Finding{Kind: "a project command", Run: k.run(c, start), Env: env, envTyped: typed, What: job.job, Job: job.job, More: k.more,
-					JobRun: job.run, Other: !job.runsTyped(c, i), Bare: job.bare, mark: job.mark, Redirs: c.between(start)}
+				f := asJob(i, job, k.more)
 				if !k.more {
 					k.placed(f, c, start, depth)
 				}
@@ -311,6 +339,9 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 		case k.project != nil && start >= 0 && prog != "ssh" && prog != "autossh" && allowedLocally(w[i:], k.project(k.dir).move):
 			if over == "" && (allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local)) {
 				return nil
+			}
+			if f := losing(false); f != nil {
+				return f
 			}
 			f := &Finding{Kind: "a project command", Run: k.run(c, start), Env: env, envTyped: typed, What: prog, Over: over, Writes: writesBack(prog, w[i+1:], set())}
 			if over == "" {
@@ -392,6 +423,12 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			}
 			if over == "" && (allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local)) {
 				return nil
+			}
+			// pytest -q is still pytest. gradle test isn't gradle.
+			alike, _ := classify(prog, nil)
+			if f := losing(alike == kind); f != nil {
+				f.Kind, f.What, f.heavy = kind, what, true
+				return f
 			}
 			f := &Finding{Kind: kind, Run: k.run(c, start), Env: env, envTyped: typed, What: what, Over: over, Writes: writesBack(prog, w[i+1:], set())}
 			if over == "" {

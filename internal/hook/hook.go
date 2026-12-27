@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -258,7 +259,7 @@ func rulesAt(dir string) (r projectRules) {
 		}
 		for _, typed := range j.Move {
 			if cmds := parse(typed); len(cmds) == 1 {
-				r.jobs = append(r.jobs, jobRule{name, cmds[0].texts(), j.Run, mark, startsPlainly(cfg, name), runsBare(j)})
+				r.jobs = append(r.jobs, jobRule{name, cmds[0].texts(), j.Run, mark, startsPlainly(cfg, name), runsBare(j), asksMore(j)})
 			}
 		}
 	}
@@ -273,6 +274,13 @@ func runsBare(j config.Job) bool {
 	return j.Here || j.Isolation == "native" || slices.ContainsFunc(feats, func(f string) bool {
 		return f == "linux-native" || f == "macos-native" || f == model.WindowsNative
 	})
+}
+
+// asksMore says whether j has anything besides what it runs, which its command
+// moved by itself would go without.
+func asksMore(j config.Job) bool {
+	j.Name, j.Run, j.Move = "", "", nil
+	return !reflect.ValueOf(j).IsZero()
 }
 
 // commandText takes the command as a string, or as Codex's argv list.
@@ -436,7 +444,18 @@ func moreReason(f *Finding, project string) string {
 	return "Takt: this is the command of the project's job " + brief(f.Job) + " with " + added + ", and the job runs without that. " + startsLine(f) + "The whole job is:\n\n" +
 		"  " + Suggest(&whole, project) + "\n\n" +
 		"To run it with what you added, leave takt.yml as it is: take the command under run: of jobs." + brief(f.Job) + " there, add it, and start it with takt run --, before the -- a flag for each thing the job asks for (--feature for runs-on, --gpu-mem, --env, --artifact). " +
-		keepSetting(f) + inputHint(f) + lackHint(f) + hereLine(f, project) + keepsLocal
+		keepSetting(f) + inputHint(f) + lackHint(f) + ownLine(f, project) + keepsLocal
+}
+
+// ownLine is how to run f's command with what was added to it, as typed: here,
+// or, for a program the hook knows, as the job it is without a takt.yml.
+func ownLine(f *Finding, project string) string {
+	if !f.heavy {
+		return hereLine(f, project)
+	}
+	typed := *f
+	typed.Job = ""
+	return "To run your own command as it is, as a job with none of those things:\n\n  " + Suggest(&typed, project) + "\n\n"
 }
 
 // inputReason is what the agent reads when a heavy command reads input that a
