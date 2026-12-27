@@ -382,6 +382,15 @@ func TestTheDashboardsLogAndRows(t *testing.T) {
 	if got := p.js(`cancelQuestion(shown.queued[0])`); got != "Cancel app: q1? It leaves the queue. 2 other jobs share its place and stay: q2, q3." {
 		t.Error(got)
 	}
+	// A job that waits has no exit code yet.
+	p.js(`(logFilterState = 'all', show())`)
+	row := func(id string) string {
+		s, _ := p.js(`document.querySelector('#log-list [data-job-id="` + id + `"]').textContent`).(string)
+		return s
+	}
+	if strings.Contains(row("q1"), "exit") || !strings.Contains(row("f1"), "exit 3") {
+		t.Errorf("%q, %q", row("q1"), row("f1"))
+	}
 	// A log far behind is read from its end, with a pause between reads, and
 	// not while lines of it are marked.
 	p.js(`(() => {

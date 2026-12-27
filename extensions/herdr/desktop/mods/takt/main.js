@@ -151,7 +151,7 @@ function jobFields(j) {
   }
   const at = (name,ms) => ms && name+" "+new Date(ms).toTimeString().slice(0,8);
   add("Times",[at("queued",d.created),at("started",d.started),at("ended",d.ended)].filter(Boolean).join(" · "));
-  if (j.kind === "recent") add("Exit",j.badge+" · exit "+(j.exit_code || 0));
+  if (j.kind === "recent" && !["queued", "running"].includes(j.badge)) add("Exit",j.badge+" · exit "+(j.exit_code || 0));
   add("Artifacts",d.artifacts);
   add("Sizing",d.sizing);
   add("Memory",d.clamp);

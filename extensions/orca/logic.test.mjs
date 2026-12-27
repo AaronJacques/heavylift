@@ -37,6 +37,7 @@ const jobs = [
     job: { cores: 2, memory: 2048, shares: "a", ended: 1e12 } },
   { kind: "job", id: "g", title: "Lint", priority: "P1", cpu: 1, memory: 512, machine: "laptop", job: { cores: 1, memory: 512, placed: "on the fallback machine laptop: win-pc is offline" } },
   { kind: "recent", id: "h", title: "Bundle", priority: "P1", badge: "done", machine: "win-pc", at: 1e12, warning: "its artifacts didn't come back", job: { cores: 1, memory: 512, artifacts: "didn't come back: no file matches dist" } },
+  { kind: "recent", id: "i", title: "Live", priority: "P1", badge: "queued", at: 1e12, job: { cores: 1, memory: 512 } },
   { kind: "recent", id: "f", title: "Old", priority: "P1", badge: "lost", machine: "atlas", at: 1e12 + 1 },
 ];
 
@@ -44,6 +45,7 @@ test("job rows read the same as in the Herdr panel", () => {
   for (const j of jobs) {
     same(orca.jobInfo(j), herdr.jobInfo(j));
     same(orca.jobFields(j), herdr.jobFields(j));
+    assert.equal(orca.jobFields(j).some(([name]) => name === "Exit"), j.kind === "recent" && !!j.job && j.badge !== "queued", j.title);
     assert.equal(orca.queueLabel(j), herdr.queueLabel(j));
     assert.equal(orca.priorityColor(j.priority) ?? "muted", herdr.priorityColor(j.priority, { muted: "muted" }));
     for (const width of [200, 280, 322, 354, 560, 640, 900, 1016]) same(orca.jobColumns(j, width), herdr.jobColumns(j, width));

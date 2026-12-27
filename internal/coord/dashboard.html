@@ -3108,7 +3108,7 @@ function logJobRow(j, m) {
   const needs = j.needs || {};
   const cores = j.reserved_cores || needs.cores || 1;
   const mem = j.reserved_mem_mb || j.mem_clamp_mb || needs.mem_mb || 512;
-  const reason = j.reason || (j.state === 'done' ? '' : `exit ${j.exit_code}`);
+  const reason = j.reason || (j.state === 'done' || liveJob(j) ? '' : `exit ${j.exit_code}`);
   const meta = `<span class="st-badge ${esc(j.state)}">${esc(j.state)}</span>`
     + (j.artifacts_missing ? `<span class="log-warn" title="its artifacts didn't come back">its artifacts didn't come back</span>` : '')
     + sizeHTML(cores, mem)

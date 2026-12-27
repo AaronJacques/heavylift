@@ -372,11 +372,13 @@ test("expanded jobs follow the web field order and values", async () => {
     [{state:"queued",place_note:"from its last run"}, {}, {kind:"queue",job:{...job,placed:"from its last run"}}],
     [{state:"done",exit_code:0,artifacts_missing:"no file matches dist"}, {},
       {kind:"recent",badge:"done",job:{...job,artifacts:"didn't come back: no file matches dist"}}],
+    [{state:"running"}, {cores:1,mem:512}, {kind:"recent",badge:"running",cpu:1,memory:512,measured_cpu:true,measured_mem:true,job}],
   ]) {
     const fields = [...web({...base,...j},use).matchAll(/<dt>(.*?)<\/dt><dd[^>]*>(.*?)<\/dd>/g)];
     assert.deepEqual(Array.from(helpers.jobFields({id:base.id,...row}), pair=>Array.from(pair)),
       fields.map(([,key,value])=>[key,value.replaceAll("<br>","\n")]));
   }
+  for (const badge of ["queued","running"]) assert.ok(!helpers.jobFields({id:base.id,kind:"recent",badge,job}).some(([key]) => key === "Exit"), "a live job has no exit code");
 });
 
 test("visible panel refreshes Fleet and Accounts every 2 seconds", async () => {

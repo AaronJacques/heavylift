@@ -145,7 +145,7 @@ export function jobFields(j: any): [string, string][] {
   }
   const at = (name: string, ms: number) => ms && name + ' ' + clock(ms)
   add('Times', [at('queued', d.created), at('started', d.started), at('ended', d.ended)].filter(Boolean).join(' · '))
-  if (j.kind === 'recent') add('Exit', j.badge + ' · exit ' + (j.exit_code || 0))
+  if (j.kind === 'recent' && !['queued', 'running'].includes(j.badge)) add('Exit', j.badge + ' · exit ' + (j.exit_code || 0))
   add('Artifacts', d.artifacts)
   add('Sizing', d.sizing)
   add('Memory', d.clamp)
