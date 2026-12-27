@@ -7,6 +7,24 @@ import { createContext, runInNewContext, SourceTextModule, SyntheticModule } fro
 
 const source = await readFile(new URL("mods/takt/main.js", import.meta.url), "utf8");
 
+// An element of Herdr's that keeps what it was given: its calls by name, and
+// its children. all lists every element below it.
+function element() {
+  const calls = {}, inside = [];
+  const self = new Proxy({calls}, { get(own, name) {
+    if (name in own) return own[name];
+    if (name === "all") return inside.flatMap(c => c?.calls ? [c, ...c.all] : []);
+    if (name === "text") return inside.map(c => c?.calls ? c.text : c ?? "").join(" ");
+    if (name === "when") return (on, then) => (on && then(self), self);
+    return (...args) => {
+      calls[name] = args;
+      if (name === "child" || name === "children") inside.push(...args.flat());
+      return self;
+    };
+  } });
+  return self;
+}
+
 async function setup(props = {}, checking = false) {
   const commands = [], tasks = [], timers = [];
   const host = { name: "remote", result: null, panes: [], visible: true, scroll: {
@@ -18,13 +36,13 @@ async function setup(props = {}, checking = false) {
     timer: { every() {}, after(ms, callback) { timers.push(() => callback(cx)); } },
   };
   const imports = {
-    "gpui-kit": { View: class {}, div: null, svg: null, image: null, PathBuilder: null },
-    "gpui-base": { Switch: null, h_flex: null, v_flex: null, ScrollHandle: { new: () => host.scroll }, InputState: { new: () => {
+    "gpui-kit": { View: class {}, div: element, svg: null, image: null, PathBuilder: null },
+    "gpui-base": { Switch: null, h_flex: element, v_flex: element, ScrollHandle: { new: () => host.scroll }, InputState: { new: () => {
       const handlers = {};
       let text = "";
       return { on(event, fn) { handlers[event] = fn; }, value: () => text, set_value(next) { text = next; }, focus() {},
         fire(event) { handlers[event]?.({}, cx); } };
-    } }, Input: null },
+    } }, Input: { new: element } },
     "herdr": {
       layout:null, layouts:null, shared:null, appHome:null, readTextFile:null, closeOverlay:null,
       checking: () => checking,
@@ -650,6 +668,45 @@ test("a question takes a yes only once it could be read", async () => {
     assert.equal(view.pending, null, what);
     assert.deepEqual(commands[0], ["takt", ...action.args, "remote"], what);
   }
+});
+
+test("while one command runs, the others are grey and say what they wait for", async () => {
+  const {view, cx, row, host, tasks, fleet} = await managed({log:[{kind:"event",id:"7",title:"win-pc · image",detail:"The download failed",badge:"failed",retryable:true,at:1e12}]});
+  const pc = row("win-pc"), mini = {kind:"machine", title:"mini", badge:"ready", host:{online:true, can_wake:true}};
+  fleet.rows.push(mini);
+  view.data.rows.push(mini);
+  view.toggleLog();
+  const t = {muted:"muted", green:"green"}, waits = "Waits for: Putting win-pc to sleep…";
+  view.hovered = "mini";
+  // Every button that runs a command: a menu's, a job's, an event's and Wake.
+  const drawn = m => {
+    view.menu = null;
+    view.openMenu(m);
+    const box = {menu:view.settings(m, t)};
+    view.expanded.add("job-"+B);
+    const content = element();
+    view.fleet(content, t);
+    const buttons = [box.menu, content].flatMap(e => e.all).filter(e => e.calls.on_click && /^(jobs|auto-sleep|interactive|fallback|trusted|check|sleep|up|down|.*-(apply|reset)|(cancel|down)-[0-9].*|(retry|dismiss)-7|wake-mini)$/.test(e.calls.id?.[0]));
+    return {text: box.menu.text, buttons, ids: buttons.map(b => b.calls.id[0])};
+  };
+  let done;
+  host.answers.sleep = () => new Promise(resolve => { done = resolve; });
+  view.sleep(pc, cx);
+  const action = view.pending;
+  view.pending = null;
+  view.fetchData(cx, action);
+  assert.doesNotMatch(drawn(pc).text, /Waits for/, "its own row says so already");
+  const busy = drawn(mini);
+  assert.ok(busy.text.includes(waits));
+  for (const id of ["jobs","interactive-cores-apply","interactive-cores-reset","check","sleep","up","cancel-"+B,"down-"+B,"retry-7","dismiss-7","wake-mini"])
+    assert.ok(busy.ids.includes(id), id + " is one of them: " + busy.ids);
+  for (const b of busy.buttons) assert.deepEqual([...b.calls.text_color, ...b.calls.tooltip], ["muted", waits], b.calls.id[0]);
+  done({code:0, stdout:""});
+  await Promise.all(tasks);
+  const free = drawn(mini);
+  assert.doesNotMatch(free.text, /Waits for/);
+  for (const b of free.buttons) assert.notEqual(b.calls.tooltip?.[0], waits, b.calls.id[0]);
+  assert.deepEqual([...free.buttons.find(b => b.calls.id[0] === "jobs").calls.text_color], ["green"]);
 });
 
 test("a Fleet command that ends leaves the Accounts tab's question alone", async () => {

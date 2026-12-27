@@ -102,7 +102,8 @@ that isn't trusted) the buttons stay away, as do sleep under running jobs and
 - Turning **Run jobs here** off asks first and says how many jobs go back to
   the queue. The web says so beside the switch.
 - One command runs at a time. Refreshes go on beside it, and the row it is
-  about shows what is on its way, how long it takes, and what came of it.
+  about shows what is on its way, how long it takes, and what came of it. The
+  other buttons are grey meanwhile, and say what they wait for.
 - The panel can't read an artifact error's folder: it says "its folder".
 The Hardware details drawer reports the worker's hourly Takt storage
 estimate in both views. Herdr renders the fields as native text under a

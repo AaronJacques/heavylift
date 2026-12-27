@@ -413,6 +413,35 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     }));
   });
 
+  test("while one command runs, the others are grey and say what they wait for", async t => {
+    let done;
+    const page = await open(t, { answers: { sleep: () => new Promise(resolve => { done = resolve; }) } });
+    const waits = "Waits for: Putting win-pc to sleep…";
+    // Every button of the open menu, the jobs and the events that runs a command.
+    const commands = () => page.js(`[...document.querySelectorAll('.menu .b, .job .b, .event .b, [data-id="wake-laptop"]')].filter(b => !b.dataset.id.startsWith("log-"))
+      .map(b => [b.dataset.id, b.classList.contains("muted") && !b.classList.contains("green") && b.getAttribute("aria-disabled") === "true" && b.title === ${JSON.stringify(waits)}])`);
+    await openJob(page, B);
+    await page.click("settings-win-pc");
+    await page.click("sleep");
+    await wait(700);
+    await page.click("confirm");
+    await page.until(`document.body.innerText.includes("Putting win-pc to sleep")`);
+    assert.doesNotMatch(await page.text(".menu"), /Waits for/, "its own row says so already");
+    await page.click("settings-coordinator");
+    assert.match(await page.text(".menu"), new RegExp(waits));
+    const grey = await commands();
+    for (const id of ["jobs", "interactive-cores-apply", "interactive-cores-reset", "check", "down", `cancel-${B}`, `down-${B}`, "retry-7", "dismiss-7", "wake-laptop"])
+      assert.ok(grey.some(([found]) => found === id), id + " is one of them");
+    assert.deepEqual(grey.filter(([, ok]) => !ok), []);
+    await page.click("check");
+    assert.equal(await page.has("confirm"), false);
+    done({ code: 0, stdout: "" });
+    await page.until(`!document.querySelector(".menu").innerText.includes("Waits for")`);
+    assert.deepEqual((await commands()).filter(([, ok]) => ok), []);
+    await page.click("check");
+    assert.ok(await page.has("confirm"), "it asks again");
+  });
+
   test("a Fleet command that ends leaves the Accounts tab's question alone", async t => {
     let done;
     const page = await open(t, { answers: { sleep: () => new Promise(resolve => { done = resolve; }) } });

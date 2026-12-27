@@ -490,7 +490,7 @@ function lane(panel, machine, jobs, width, t) {
   }
   header.child(title);
   if (h?.can_wake && !panel.demo && !panel.waking.has(machine.title) && (open || panel.hovered === machine.title))
-    header.child(button("wake-"+machine.title, "Wake", cx => panel.wake(machine, cx), t));
+    header.child(panel.command("wake-"+machine.title, "Wake", cx => panel.wake(machine, cx), t));
   if (h) header.child(button("settings-"+machine.title, "•••", cx => {
     panel.openMenu(machine); cx.notify();
   }, t).text_color(t.muted).tooltip("Machine settings"));
@@ -882,10 +882,10 @@ export default class Takt extends View {
     const words = {log: "Log", up: "↑", down: "↓", cancel: "Cancel job"};
     const open = this.log?.id === j.id;
     const out = [h_flex().flex_none().flex_wrap().gap(6).children(names.map(name =>
-      button(name+"-"+j.id, words[name], cx => this.jobAction(j,name,cx), t).border_1().border_color(t.border)
+      (name === "log" ? button(name+"-"+j.id, words[name], cx => this.jobAction(j,name,cx), t) : this.command(name+"-"+j.id, words[name], cx => this.jobAction(j,name,cx), t)).border_1().border_color(t.border)
         .when(name === "log" && open, el => el.bg(t.hover).border_color(t.muted))
-        .when(name === "up" || name === "down", el => el.tooltip("Move " + name + " in the queue").accessibility_label("Move " + name + " in the queue"))
-        .when(name !== "log" && !!this.acting, el => el.text_color(t.muted)))),
+        .when(name === "up" || name === "down", el => el.accessibility_label("Move " + name + " in the queue"))
+        .when((name === "up" || name === "down") && !this.acting, el => el.tooltip("Move " + name + " in the queue")))),
       ...this.note("j:"+j.id, t)];
     if (!open) return out;
     const {log, hint, scroll} = this.log;
@@ -1097,6 +1097,13 @@ export default class Takt extends View {
     cx.notify();
   }
 
+  // A button that runs a Fleet command. One runs at a time, so meanwhile the
+  // others are grey and say what they wait for.
+  command(id, text, click, t, tip) {
+    return button(id, text, click, t).when(!!this.acting, el => el.text_color(t.muted))
+      .when(!!this.acting || !!tip, el => el.tooltip(this.acting ? "Waits for: " + this.acting.text : tip));
+  }
+
   openMenu(m) {
     this.menu = this.menu === m.title ? null : m.title;
     this.adjustments.clear();
@@ -1116,8 +1123,8 @@ export default class Takt extends View {
       box.child(h_flex().items_center().gap(6)
         .child(label(name).flex_1())
         .child(reason ? label("Unavailable").text_color(t.muted) :
-          button(key, on ? "On" : "Off", cx => this.machineAction(m, title,
-            ["machine", "set", m.title, "--" + key, mode], cx, more), t).bg(t.background).text_color(on ? t.green : t.muted)));
+          this.command(key, on ? "On" : "Off", cx => this.machineAction(m, title,
+            ["machine", "set", m.title, "--" + key, mode], cx, more), t).bg(t.background).text_color(on && !this.acting ? t.green : t.muted)));
       if (reason) box.child(div().text_color(t.muted).child(reason));
     };
     const adjust = (key, name, suffix) => {
@@ -1125,13 +1132,13 @@ export default class Takt extends View {
       box.child(h_flex().items_center().gap(4)
         .child(label(name).flex_1())
         .child(Input.new(input).w(58).h(25).px(4).rounded(4).bg(t.background))
-        .child(button(key+"-apply", "Set", cx => {
+        .child(this.command(key+"-apply", "Set", cx => {
           const raw = input.value().trim();
           if (!/^[0-9]{1,7}$/.test(raw)) return;
           const amount = raw + suffix;
           this.machineAction(m, "Set " + name + " to " + raw, ["machine","set",m.title,"--"+key,amount],cx);
         }, t))
-        .child(button(key+"-reset", "Reset", cx => this.machineAction(m, "Reset " + name,
+        .child(this.command(key+"-reset", "Reset", cx => this.machineAction(m, "Reset " + name,
           ["machine","set",m.title,"--"+key,"default"],cx),t)));
     };
     toggle("Run jobs here", "jobs", !h.paused, "", h.paused ? {title: "Turn on Run jobs here on " + m.title + "?", doing: "Turning jobs on for " + m.title + "…"}
@@ -1152,17 +1159,19 @@ export default class Takt extends View {
     // Trust comes last: it is set once, if ever.
     if (!h.coordinator) toggle("Trusted", "trusted", h.submit);
     const actions = h_flex().gap(6);
-    if (h.online) actions.child(button("check", "Check again", cx =>
+    if (h.online) actions.child(this.command("check", "Check again", cx =>
       this.machineAction(m, "Check readiness", ["machine", "check", m.title], cx), t).bg(t.background));
-    if (h.online && !h.coordinator && !h.sleep_block) actions.child(button("sleep", "Sleep now", cx =>
+    if (h.online && !h.coordinator && !h.sleep_block) actions.child(this.command("sleep", "Sleep now", cx =>
       this.sleep(m, cx), t).bg(t.background));
     if (this.data.panel_actions) {
       const group = this.data.rows.filter(r => r.kind === "machine" && r.group === m.group);
       const idx = group.indexOf(m);
-      if (idx > 0) actions.child(button("up", "↑", cx => this.machineAction(m, "Move up", ["panel","up",m.title],cx), t).tooltip("Move up"));
-      if (idx >= 0 && idx < group.length - 1) actions.child(button("down", "↓", cx => this.machineAction(m, "Move down", ["panel","down",m.title],cx), t).tooltip("Move down"));
+      if (idx > 0) actions.child(this.command("up", "↑", cx => this.machineAction(m, "Move up", ["panel","up",m.title],cx), t, "Move up"));
+      if (idx >= 0 && idx < group.length - 1) actions.child(this.command("down", "↓", cx => this.machineAction(m, "Move down", ["panel","down",m.title],cx), t, "Move down"));
     }
-    return box.child(actions.flex_wrap());
+    // On the machine it is about, its row says so already.
+    return box.child(actions.flex_wrap())
+      .when(!!this.acting && this.acting.key !== "m:"+m.title, el => el.child(div().text_color(t.muted).child("Waits for: " + this.acting.text)));
   }
 
   job(j, t, width = this.width) {
@@ -1222,8 +1231,8 @@ export default class Takt extends View {
       if (j.kind === "event") {
         const card = v_flex().gap(3).py(6).child(label(j.title + " · " + time).text_color(t.amber)).child(div().child(j.detail));
         if (this.data.panel_actions && !this.demo) card.child(h_flex().gap(6)
-          .when(!!j.retryable, el => el.child(button("retry-"+j.id,"Retry now",cx => this.eventAction(j,"retry",cx),t)))
-          .child(button("dismiss-"+j.id,"Dismiss",cx => this.eventAction(j,"dismiss",cx),t)));
+          .when(!!j.retryable, el => el.child(this.command("retry-"+j.id,"Retry now",cx => this.eventAction(j,"retry",cx),t)))
+          .child(this.command("dismiss-"+j.id,"Dismiss",cx => this.eventAction(j,"dismiss",cx),t)));
         box.child(card);
       }
       else box.child(this.job(j,t,this.width - (this.width > 980 ? 56 : this.width < 300 ? 20 : 32) - 22));
@@ -1267,8 +1276,8 @@ export default class Takt extends View {
         pairs.child(div().text_size(12).child("Enter the code from the machine you want to join."))
           .child(Input.new(this.code).h(32).px(6).rounded(5).bg(t.background))
           .when(!!this.invalidCode, el => el.child(div().child("Use the six characters shown by the installer.")))
-          .child(h_flex().gap(6).child(button("deny","Deny",cx => decide("deny",cx),t))
-            .child(button("approve","Approve",cx => decide("approve",cx),t)));
+          .child(h_flex().gap(6).child(this.command("deny","Deny",cx => decide("deny",cx),t))
+            .child(this.command("approve","Approve",cx => decide("approve",cx),t)));
       }
       content.child(pairs);
     }

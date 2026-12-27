@@ -49,6 +49,13 @@ function button(id: string, text: Child, click: (e: MouseEvent) => void, cls = '
   return h('button', { type: 'button', 'data-id': id, class: 'b ' + cls, onclick: (e: MouseEvent) => { e.stopPropagation(); click(e) }, ...props }, text)
 }
 
+// A button that runs a Fleet command. One runs at a time, so meanwhile the
+// others are grey and say what they wait for.
+function command(id: string, text: Child, click: () => void, cls = '', props: Props = {}) {
+  if (!p.acting) return button(id, text, click, cls, props)
+  return button(id, text, click, cls.replace('green', '') + ' muted', { ...props, 'aria-disabled': 'true', title: 'Waits for: ' + p.acting.text })
+}
+
 const dark = () => document.documentElement.classList.contains('dark')
 const priority = (p: string) => priorityColor(p) || 'var(--muted)'
 const tint = (id: string) => {
@@ -319,8 +326,8 @@ function jobControls(j: any): HTMLElement[] {
   const words: Record<string, string> = { log: 'Log', up: '↑', down: '↓', cancel: 'Cancel job' }
   const open = p.log?.id === j.id
   return [
-    h('div', { class: 'row wrap gap6' }, names.map(name => button(name + '-' + j.id, words[name], () => jobAction(j, name),
-      'outline' + (name === 'log' && open ? ' pressed' : '') + (name !== 'log' && p.acting ? ' muted' : ''),
+    h('div', { class: 'row wrap gap6' }, names.map(name => (name === 'log' ? button : command)(name + '-' + j.id, words[name], () => jobAction(j, name),
+      'outline' + (name === 'log' && open ? ' pressed' : ''),
       name === 'log' ? { 'aria-pressed': String(open) } : name === 'cancel' ? {} : { title: 'Move ' + name + ' in the queue', 'aria-label': 'Move ' + name + ' in the queue' }))),
     ...note('j:' + j.id),
     ...(open ? [h('div', { class: 'joblog-slot' })] : [])
@@ -525,19 +532,19 @@ function settings(m: any) {
     box.append(h('div', { class: 'row gap6' },
       label(name, 'grow'),
       reason ? label('Unavailable', 'muted')
-        : button(key, on ? 'On' : 'Off', () => machineAction(m, title, ['machine', 'set', m.title, '--' + key, mode], more), 'on-bg ' + (on ? 'green' : 'muted'))))
+        : command(key, on ? 'On' : 'Off', () => machineAction(m, title, ['machine', 'set', m.title, '--' + key, mode], more), 'on-bg ' + (on ? 'green' : 'muted'))))
     if (reason) box.append(h('div', { class: 'muted' }, reason))
   }
   const adjust = (key: string, name: string, suffix: string, placeholder: any) => {
     box.append(h('div', { class: 'row gap4' },
       label(name, 'grow'),
       input('adjust-' + key, p.adjustments.get(key) || '', String(placeholder), value => p.adjustments.set(key, value), 'amount'),
-      button(key + '-apply', 'Set', () => {
+      command(key + '-apply', 'Set', () => {
         const raw = (p.adjustments.get(key) || '').trim()
         if (!/^[0-9]{1,7}$/.test(raw)) return
         machineAction(m, 'Set ' + name + ' to ' + raw, ['machine', 'set', m.title, '--' + key, raw + suffix])
       }),
-      button(key + '-reset', 'Reset', () => machineAction(m, 'Reset ' + name, ['machine', 'set', m.title, '--' + key, 'default']))))
+      command(key + '-reset', 'Reset', () => machineAction(m, 'Reset ' + name, ['machine', 'set', m.title, '--' + key, 'default']))))
   }
   toggle('Run jobs here', 'jobs', !host.paused, '', host.paused ? { title: 'Turn on Run jobs here on ' + m.title + '?', doing: 'Turning jobs on for ' + m.title + '…' }
     : { title: 'Turn off Run jobs here on ' + m.title + '?', note: host.jobs_off_ask, doing: 'Stopping the jobs on ' + m.title + '…', tell: true })
@@ -557,17 +564,19 @@ function settings(m: any) {
   // Trust comes last: it is set once, if ever.
   if (!host.coordinator) toggle('Trusted', 'trusted', host.submit)
   const actions = h('div', { class: 'row gap6 wrap' })
-  if (host.online) actions.append(button('check', 'Check again', () => machineAction(m, 'Check readiness', ['machine', 'check', m.title]), 'on-bg'))
+  if (host.online) actions.append(command('check', 'Check again', () => machineAction(m, 'Check readiness', ['machine', 'check', m.title]), 'on-bg'))
   if (host.online && !host.coordinator && !host.sleep_block)
-    actions.append(button('sleep', 'Sleep now', () => sleep(m), 'on-bg'))
+    actions.append(command('sleep', 'Sleep now', () => sleep(m), 'on-bg'))
   if (p.data.panel_actions) {
     const group = p.data.rows.filter((r: any) => r.kind === 'machine' && r.group === m.group)
     const idx = group.indexOf(m)
-    if (idx > 0) actions.append(button('up', '↑', () => machineAction(m, 'Move up', ['panel', 'up', m.title]), '', { title: 'Move up' }))
+    if (idx > 0) actions.append(command('up', '↑', () => machineAction(m, 'Move up', ['panel', 'up', m.title]), '', { title: 'Move up' }))
     if (idx >= 0 && idx < group.length - 1)
-      actions.append(button('down', '↓', () => machineAction(m, 'Move down', ['panel', 'down', m.title]), '', { title: 'Move down' }))
+      actions.append(command('down', '↓', () => machineAction(m, 'Move down', ['panel', 'down', m.title]), '', { title: 'Move down' }))
   }
   box.append(actions)
+  // On the machine it is about, its row says so already.
+  if (p.acting && p.acting.key !== 'm:' + m.title) box.append(h('div', { class: 'muted' }, 'Waits for: ' + p.acting.text))
   return box
 }
 
@@ -800,7 +809,7 @@ function lane(machine: any, jobs: any[], width: number) {
     title.append(label(machine.highlight ? (jobs.length ? 'Running' : 'Idle') : machine.badge, 'small ' + (host?.readiness?.length ? 'amber' : 'muted')))
   }
   header.append(title)
-  if (host?.can_wake && !p.waking.has(machine.title)) header.append(button('wake-' + machine.title, 'Wake', () => wake(machine), open ? '' : 'on-hover'))
+  if (host?.can_wake && !p.waking.has(machine.title)) header.append(command('wake-' + machine.title, 'Wake', () => wake(machine), open ? '' : 'on-hover'))
   if (host) header.append(button('settings-' + machine.title, '•••', () => { openMenu(machine); render() }, 'muted', { title: 'Machine settings' }))
   block.append(header)
   if (p.menu === machine.title && host) block.append(settings(machine))
@@ -857,8 +866,8 @@ function eventLog() {
     if (j.kind === 'event') {
       const card = h('div', { class: 'col gap3 event' }, label(j.title + ' · ' + clock(j.at), 'amber'), h('div', null, j.detail))
       if (p.data.panel_actions) card.append(h('div', { class: 'row gap6' },
-        j.retryable && button('retry-' + j.id, 'Retry now', () => eventAction(j, 'retry')),
-        button('dismiss-' + j.id, 'Dismiss', () => eventAction(j, 'dismiss'))))
+        j.retryable && command('retry-' + j.id, 'Retry now', () => eventAction(j, 'retry')),
+        command('dismiss-' + j.id, 'Dismiss', () => eventAction(j, 'dismiss'))))
       box.append(card)
     } else box.append(job(j, p.width - (p.width > 980 ? 56 : p.width < 300 ? 20 : 32) - 22))
   }
@@ -893,7 +902,7 @@ function fleet(content: HTMLElement) {
       pairs.append(h('div', { class: 'small' }, 'Enter the code from the machine you want to join.'),
         input('code', p.code, 'Code on the joining machine', value => { p.code = value }, 'code'),
         p.invalidCode && h('div', null, 'Use the six characters shown by the installer.'),
-        h('div', { class: 'row gap6' }, button('deny', 'Deny', () => decide('deny')), button('approve', 'Approve', () => decide('approve'))))
+        h('div', { class: 'row gap6' }, command('deny', 'Deny', () => decide('deny')), command('approve', 'Approve', () => decide('approve'))))
     }
     content.append(pairs)
   }
