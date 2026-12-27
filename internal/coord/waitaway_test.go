@@ -1,6 +1,7 @@
 package coord
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -76,6 +77,13 @@ func TestAWaitNamesTheMachineThatIsAway(t *testing.T) {
 			"mini: its secrets were sealed before mini joined; resubmit to use it · gpubox: its secrets were sealed before gpubox joined; resubmit to use it", "No machine can run it as things are", true},
 		"its link failed as the job started": {lostLink, offline, nil,
 			"waits for win-pc to reconnect, offline since 13:40 (its link failed as the job was starting: gone)", "Waits for win-pc to reconnect", false},
+		// The one that Takt still wakes ends the wait.
+		"one won't wake, another is woken": {cuda, lost, wakeable, "needs cuda: win-pc has it, asleep since 13:40 and can't be woken by Wake-on-LAN (it didn't come back after 3 tries); gpubox has it, asleep since 13:40",
+			"Waits for win-pc or gpubox", false},
+		"one won't wake, another is offline": {box, offline, lost, "waits for win-pc, offline since 13:40, or gpubox, asleep since 13:40 and can't be woken by Wake-on-LAN (it didn't come back after 3 tries)",
+			"Waits for win-pc or gpubox", true},
+		"neither wakes": {box, lost, lost, "waits for win-pc, asleep since 13:40, or gpubox, asleep since 13:40: can't be woken by Wake-on-LAN (none came back after 3 tries). Ask the owner to turn one on",
+			"Waits for win-pc or gpubox, which won't wake", true},
 		// Nothing changes where no machine has it, or one is there.
 		"no machine has it": {rocm, offline, nil, "needs rocm: no machine has it", "Waits for a machine with rocm", false},
 		"another is there":  {cuda, offline, func(*model.Machine) {}, "needs cuda; waits for gpubox: has room; starts in a moment", "Starts on gpubox in a moment", false},
@@ -93,6 +101,16 @@ func TestAWaitNamesTheMachineThatIsAway(t *testing.T) {
 		w := waitWordsFor(c.job, statuses(fleet...), nil, "", nil, false, now)
 		if w.why != c.why || w.short != c.short || w.person != c.person {
 			t.Errorf("%s:\n got %q, %q, person %v\nwant %q, %q, person %v", name, w.why, w.short, w.person, c.why, c.short, c.person)
+		}
+		// The dashboard asks someone to turn on those that won't wake.
+		var ask []string
+		for _, m := range fleet {
+			if m.WontWake() && c.person {
+				ask = append(ask, m.Name)
+			}
+		}
+		if !slices.Equal(w.wontWake, ask) {
+			t.Errorf("%s: asks for %v, want %v", name, w.wontWake, ask)
 		}
 	}
 }

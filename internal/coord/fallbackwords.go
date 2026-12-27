@@ -162,6 +162,13 @@ func standIns(machines []model.Machine, m model.Machine) (names []string) {
 	return names
 }
 
+func namesOf(machines []model.Machine) (out []string) {
+	for _, m := range machines {
+		out = append(out, m.Name)
+	}
+	return out
+}
+
 func labelsOf(machines []model.Machine) []string {
 	out := make([]string, len(machines))
 	for i, m := range machines {

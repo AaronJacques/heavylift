@@ -466,7 +466,7 @@ func awayWords(j model.Job, n model.Needs, machines []model.Machine, needs strin
 	if on, _, _ := sched.AwayGPUWait(machines, j, n, now); on != "" || len(able) == 0 {
 		return w, false // what its containers' GPU lacks says more
 	}
-	if len(wontWake) > 0 {
+	if len(wontWake) == len(able) {
 		return wontWakeWords(wontWake, needs, now), true
 	}
 	it := "it"
@@ -477,8 +477,14 @@ func awayWords(j model.Job, n model.Needs, machines []model.Machine, needs strin
 	w.person = true
 	for i, m := range able {
 		label, state := machineLabelFor(m), awayState(m, now)
+		if m.WontWake() {
+			state += " and " + m.WontWakeWhy()
+		}
 		has[i], waits[i], away[i] = label+" has "+it+", "+state, label+", "+state, label+": "+state
 		w.person = w.person && !sched.CanWakeForWork(m)
+	}
+	if w.person {
+		w.wontWake = namesOf(wontWake)
 	}
 	w.why, w.short, w.away = "waits for "+strings.Join(waits, ", or "), "Waits for "+joinOr(labelsOf(able)), strings.Join(away, " · ")
 	if needs != "" {
@@ -524,9 +530,9 @@ func awayState(m model.Machine, now time.Time) string {
 // wontWakeWords says that a job waits for machines that Takt gave up waking.
 func wontWakeWords(machines []model.Machine, needs string, now time.Time) waitWords {
 	w := waitWords{short: "Waits for " + joinOr(labelsOf(machines)) + ", which won't wake", person: true}
+	w.wontWake = namesOf(machines)
 	var away []string
 	for _, m := range machines {
-		w.wontWake = append(w.wontWake, m.Name)
 		away = append(away, machineLabelFor(m)+", "+awayState(m, now))
 	}
 	why := "can't be woken by Wake-on-LAN (it didn't come back after " + fmt.Sprint(model.MaxWakeTries) + " tries). Ask the owner to turn it on"
