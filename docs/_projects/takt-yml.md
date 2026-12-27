@@ -206,7 +206,7 @@ If the project was sent before, see [Files you already sent](/secrets/#files-you
 
 ## Private keys in new files
 
-A key can have any name, so no list of names keeps every one here. Before it sends anything, Takt therefore looks for a private key in each file that the last commit doesn't have as it is now: new and edited ones, staged or not, in the project, its submodules and its `with` repositories. When it finds one, it sends nothing, starts no job and names the file, never what is in it. `takt doctor` says the same. There is nothing to switch on.
+A key can have any name, so no list of names keeps every one here. Before it sends anything, Takt therefore looks for a private key in each file that the last commit doesn't have as it is now: new and edited ones, staged or not, in the project, its submodules and its `with` repositories. When it finds one, it sends nothing, starts no job and names the file, never what is in it. `takt doctor` says the same, but for a repository that only one job has under `with`: that is looked at when the job is sent. There is nothing to switch on.
 
 | The key | Do |
 | :--- | :--- |
