@@ -68,8 +68,11 @@ func waitWordsFor(j model.Job, machines []model.MachineStatus, used map[string]s
 			why = short
 		}
 		for _, m := range plain {
-			if m.Name == j.LinkWait && !m.OfflineSince.IsZero() {
-				why = short + ", " + sched.OfflineState(m, now) + strings.TrimPrefix(why, short)
+			if m.Name != j.LinkWait {
+				continue
+			}
+			if state := awayState(m, now); state != "offline" { // since nobody knows when: it says no more
+				why = short + ", " + state + strings.TrimPrefix(why, short)
 			}
 		}
 		return waitWords{why: why, short: capFirst(short), n: n}
@@ -516,9 +519,12 @@ func lastSeenFirst(machines []model.Machine) []model.Machine {
 
 // awayState is how machine m is away and since when.
 func awayState(m model.Machine, now time.Time) string {
+	if m.Draining() { // it takes no job once it is back either
+		since := m.DrainingSince
+		m.DrainingSince = time.Time{}
+		return awayState(m, now) + " and draining since " + sched.SinceClock(since, now)
+	}
 	switch {
-	case m.Draining():
-		return "draining since " + sched.SinceClock(m.DrainingSince, now)
 	case m.Asleep() && (m.WontWake() || sched.CanWakeForWork(m)):
 		return "asleep since " + sched.SinceClock(m.AsleepSince, now)
 	case m.Off():

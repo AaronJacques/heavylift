@@ -176,7 +176,7 @@ func memHeadroomMB(m model.Machine) int {
 }
 
 // SinceClock writes when something happened for "since ...": the time
-// today, and the day as well when it was earlier.
+// today, the day as well when it was earlier, and the year from a year on.
 func SinceClock(t, now time.Time) string {
 	t, now = t.Local(), now.Local()
 	y, mo, d := now.Date()
@@ -186,6 +186,8 @@ func SinceClock(t, now time.Time) string {
 		return t.Format("15:04")
 	case !t.Before(today.AddDate(0, 0, -1)):
 		return "yesterday " + t.Format("15:04")
+	case !t.After(now.AddDate(-1, 0, 0)):
+		return t.Format("2 Jan 2006 15:04")
 	default:
 		return t.Format("2 Jan 15:04")
 	}

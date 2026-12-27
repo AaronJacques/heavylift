@@ -355,3 +355,20 @@ func TestFallbackRunsAJobOnlyItHasTheDataFor(t *testing.T) {
 		}
 	}
 }
+
+// "23 Dec 14:03" read as this week for a machine that was away for a year.
+func TestSinceClockNamesTheYearFromAYearOn(t *testing.T) {
+	now := time.Date(2026, 12, 23, 14, 3, 0, 0, time.Local)
+	for want, at := range map[string]time.Time{
+		"14:02":             now.Add(-time.Minute),
+		"yesterday 14:03":   now.AddDate(0, 0, -1),
+		"21 Dec 14:03":      now.AddDate(0, 0, -2),
+		"23 Dec 14:04":      now.AddDate(-1, 0, 0).Add(time.Minute),
+		"23 Dec 2025 14:03": now.AddDate(-1, 0, 0),
+		"3 Feb 2024 14:03":  time.Date(2024, 2, 3, 14, 3, 0, 0, time.Local),
+	} {
+		if got := SinceClock(at, now); got != want {
+			t.Errorf("%s: got %q, want %q", at, got, want)
+		}
+	}
+}
