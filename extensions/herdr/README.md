@@ -104,7 +104,9 @@ that isn't trusted) the buttons stay away, as do sleep under running jobs and
 - One command runs at a time. Refreshes go on beside it, and the row it is
   about shows what is on its way, how long it takes, and what came of it. The
   other buttons are grey meanwhile, and say what they wait for.
-- The panel can't read an artifact error's folder: it says "its folder".
+- An artifact error reaches the panel without the machine's paths: a job's
+  folder reads "its folder", any other path only its last part ("…/app.txt"),
+  and a home folder "a home folder". The web shows the error as it is.
 The Hardware details drawer reports the worker's hourly Takt storage
 estimate in both views. Herdr renders the fields as native text under a
 single heading, while the browser uses label and value columns. Both

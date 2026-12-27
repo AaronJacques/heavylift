@@ -56,7 +56,9 @@ Select the job. In **Queue**, the arrows move it past the job above or below it 
 
 ## How do I put a machine to sleep?
 
-Open the machine's **⋯** menu and select **Sleep now**. If jobs run there, the dashboard first says how many go back to the queue and start over. **Run jobs here** then stays off, so those jobs don't wake the machine again, until you turn it on. If a [fallback machine]({{ '/add-machines/' | relative_url }}#a-laptop-you-work-on) can take over, the question names it. Ending the jobs can take up to 45 seconds.
+Open the machine's **⋯** menu and select **Sleep now**. If jobs run there, the dashboard first says how many go back to the queue and start over. Jobs started with `--here` end instead and don't run again by themselves: the question counts them, and the page names them once the machine sleeps. **Run jobs here** then stays off, so those jobs don't wake the machine again, until you turn it on. If a [fallback machine]({{ '/add-machines/' | relative_url }}#a-laptop-you-work-on) can take over, the question names it. Ending the jobs can take up to 45 seconds.
+
+A question takes your answer half a second after it opens, so a double click never confirms it.
 
 ## Can a laptop fill in for another machine?
 
