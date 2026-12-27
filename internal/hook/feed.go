@@ -77,7 +77,7 @@ func (k *checker) feed(c command, run string) string {
 	case c.stdin <= stdinNone: // only a <(command) among its words
 	case c.stdin == stdinFile && k.sameInputs(c.inputs):
 		line = run + " " + strings.Join(c.inputs, " ")
-	case c.stdin == stdinPipe && k.same(strings.TrimRight(before, "|&")):
+	case c.stdin == stdinPipe && !c.passed && k.same(strings.TrimRight(before, "|&")):
 		line = before + " " + run
 	default:
 		line = run + " < " + inputFile

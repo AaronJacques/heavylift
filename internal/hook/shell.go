@@ -28,6 +28,7 @@ type command struct {
 
 	stdin  stdin
 	piped  bool     // a | is in front of it, whatever it reads in the end
+	passed bool     // and the first command of that pipeline reads what is around it
 	inputs []string // the redirections it reads, as typed; "<<" for one that can't be repeated
 	redirs []span   // every redirection of it
 	substs []span   // the <(command) among its words
@@ -168,6 +169,14 @@ func feedGroups(cmds []command, scopes []scope) {
 			c.stdin = stdinGroup
 		}
 	}
+	first := map[int]bool{} // of the pipeline that starts there: in (a | b) < file, a reads the file
+	for i := range cmds {
+		if c := &cmds[i]; !c.piped {
+			first[c.from] = c.stdin == stdinGroup
+		} else {
+			c.passed = first[c.from]
+		}
+	}
 }
 
 func (c command) texts() []string {
@@ -281,7 +290,11 @@ func (r *reader) read(src string, i, depth int, in []int) ([]command, int) {
 		if depth == deepest {
 			return matchParen(src, i)
 		}
-		r.subs = append(r.subs, stdinSession)
+		given := stdinSession
+		if src[i-1] == '>' {
+			given = stdinPipe // what is written to it
+		}
+		r.subs = append(r.subs, given)
 		found, end := r.read(src, i+1, depth+1, append(slices.Clone(cur.subs), len(r.subs)))
 		inner = append(inner, found...)
 		return end

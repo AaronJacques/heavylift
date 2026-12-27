@@ -46,13 +46,15 @@ func TestOnlyACommandThatGetsTheInputIsRefused(t *testing.T) {
 		"{ npm test; } 3< in.txt":     npm,
 		"{ npm test; } 9> lock":       npm,
 		// /dev/null is no input, and the innermost wins.
-		"cat in.txt | { npm test < /dev/null; }":  npm,
-		"cat in.txt | { npm test; } < /dev/null":  npm,
-		"cat in.txt | (npm test) < /dev/null":     npm,
-		"{ { npm test; } < /dev/null; } < in.txt": npm,
-		"exec < /dev/null; npm test":              npm,
-		"npm test <&-":                            npm,
-		"npm test <&0":                            npm,
+		"cat in.txt | { npm test < /dev/null; }":   npm,
+		"cat in.txt | { npm test; } < /dev/null":   npm,
+		"cat in.txt | (npm test) < /dev/null":      npm,
+		"{ { npm test; } < /dev/null; } < in.txt":  npm,
+		"exec < /dev/null; npm test":               npm,
+		"npm test <&-":                             npm,
+		"npm test <&0":                             npm,
+		"cat in.txt | tee >(npm test < /dev/null)": npm,
+		"npm test > >(tee log) 2> >(tee err >&2)":  npm,
 	}
 	for cmd, line := range moved {
 		got := answerTo(t, cmd, dir)
@@ -76,6 +78,15 @@ func TestOnlyACommandThatGetsTheInputIsRefused(t *testing.T) {
 		"exec < in.txt; if true; then npx jest; fi":               "sh -c 'npx jest < INPUT'",
 		"cat in.txt | { while read f; do echo; done; npx jest; }": "sh -c 'npx jest < INPUT'",
 		"npx jest <&3":                                            "sh -c 'npx jest < INPUT'",
+		// So does one in a >( ).
+		"cat in.txt | tee >(npx jest)":              "sh -c 'npx jest < INPUT'",
+		"cat in.txt > >(npx jest)":                  "sh -c 'npx jest < INPUT'",
+		"cat in.txt | tee >(cat; npx jest) >(wc)":   "sh -c 'npx jest < INPUT'",
+		"cat in.txt | (sort | npx jest)":            "sh -c 'npx jest < INPUT'",
+		"{ echo; sort | npx jest; } < in.txt":       "sh -c 'npx jest < INPUT'",
+		"cat in.txt | (sort b.txt | npx jest)":      "sh -c 'npx jest < INPUT'",
+		"(cat b; cat in.txt | npx jest)":            "sh -c 'cat in.txt | npx jest'",
+		"cat in.txt | tee >(sort | npx jest) | cat": "sh -c 'npx jest < INPUT'",
 	} {
 		if got := answerTo(t, cmd, dir); !strings.HasPrefix(got, "denied: ") || !strings.Contains(got, "-- "+line+"\n") {
 			t.Errorf("%s\n got %s\nwant %s", cmd, got, line)
