@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"takt.now/takt/internal/config"
@@ -37,7 +39,10 @@ func jobAt(cfg *config.Config, root, dir, name string) (j config.Job, mark strin
 func markOf(cfg *config.Config, name string) string {
 	c, j := *cfg, cfg.Jobs[name]
 	c.Move, c.Local, c.Hook, c.Warnings, j.Move = nil, nil, "", nil, nil
-	c.With, j.With = realDirs(c.With), realDirs(j.With)
+	c.With, j.With = realPaths(c.With), realPaths(j.With)
+	if c.Dockerfile != "" {
+		c.Dockerfile = realPath(c.Dockerfile)
+	}
 	c.Jobs = map[string]config.Job{name: j}
 	b, err := json.Marshal(c)
 	if err != nil {
@@ -47,16 +52,44 @@ func markOf(cfg *config.Config, name string) string {
 	return hex.EncodeToString(sum[:20])
 }
 
-// realDirs are dirs without links: a folder counts as the same however the
-// shell came to it, and a link that leads elsewhere now doesn't.
-func realDirs(dirs []string) (out []string) {
-	for _, d := range dirs {
-		if real, err := filepath.EvalSymlinks(d); err == nil {
-			d = real
-		}
-		out = append(out, d)
+// realPaths are paths without links and as the disk spells them: a folder
+// counts as the same however the shell came to it, by a link or, where case
+// makes no difference, by other letters. A link that leads elsewhere now, and
+// a folder of the same name in another place, don't.
+func realPaths(paths []string) (out []string) {
+	for _, p := range paths {
+		out = append(out, realPath(p))
 	}
 	return out
+}
+
+func realPath(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	dir, name := filepath.Dir(p), filepath.Base(p)
+	if dir == p || !filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(realPath(dir), spelled(dir, name))
+}
+
+// spelled is name as dir lists it.
+func spelled(dir, name string) string {
+	st, err := os.Lstat(filepath.Join(dir, name))
+	if err != nil {
+		return name
+	}
+	entries, _ := os.ReadDir(dir)
+	if slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == name }) {
+		return name
+	}
+	for _, e := range entries {
+		if other, err := e.Info(); err == nil && os.SameFile(st, other) {
+			return e.Name()
+		}
+	}
+	return name // a folder that can't be listed
 }
 
 // Bound is the job name of the takt.yml in dir, for a line the hook wrote with

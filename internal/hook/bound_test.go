@@ -101,3 +101,72 @@ func TestTheMarkFollowsLinks(t *testing.T) {
 		t.Error("another folder under the same name")
 	}
 }
+
+// The agent names the real folder to the hook, and the shell keeps the link it
+// came by, or the letters it was typed in. The mark was another one for each
+// name, with image: Dockerfile, so no job ever started.
+func TestTheMarkIsTheSameForEveryNameOfAFolder(t *testing.T) {
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	yml := "image: docker/Dockerfile\nwith: ../private\njobs:\n  e2e: { run: npm test, with: ../lib, move: npm test }\n"
+	files := map[string]string{}
+	for _, at := range []string{"Work/", "Other/"} {
+		files[at+"webapp/takt.yml"], files[at+"webapp/docker/Dockerfile"], files[at+"webapp/docker/b"] = yml, "FROM alpine\n", "FROM alpine\n"
+		files[at+"private/x"], files[at+"lib/x"] = "", ""
+	}
+	writeFiles(t, top, files)
+	mark := func(dir string) string {
+		t.Helper()
+		dir = filepath.Join(top, dir)
+		cfg, root, err := config.FindAndLoad(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, m, ok := jobAt(cfg, root, dir, "e2e")
+		if !ok {
+			t.Fatalf("%s: no job", dir)
+		}
+		return m
+	}
+	want := mark("Work/webapp")
+	if err := os.Symlink("Work", filepath.Join(top, "code")); err != nil {
+		t.Skip(err)
+	}
+	names := []string{"code/webapp"}
+	if _, err := os.Stat(filepath.Join(top, "work", "WebApp")); err == nil { // macOS and Windows
+		names = append(names, "work/webapp", "Work/WebApp", "WORK/WEBAPP", "Code/WebApp")
+	} else {
+		t.Log("case counts here")
+	}
+	for _, name := range names {
+		if got := mark(name); got != want {
+			t.Errorf("%s: the same folder has another mark", name)
+		}
+	}
+	// The same takt.yml with other folders beside it is no such name.
+	if mark("Other/webapp") == want {
+		t.Error("another project, another private folder: the same mark")
+	}
+	// Nor is another Dockerfile, or another folder, behind the same name.
+	retarget := func(name, to string) {
+		t.Helper()
+		p := filepath.Join(top, "Work", name)
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(to, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retarget("webapp/docker/Dockerfile", "b")
+	b := mark("Work/webapp")
+	if b == want || b != mark("code/webapp") {
+		t.Error("the Dockerfile leads to another one now")
+	}
+	retarget("private", "../Other/private")
+	if other := mark("Work/webapp"); other == b || other != mark("code/webapp") {
+		t.Error("the folder leads to another one now")
+	}
+}

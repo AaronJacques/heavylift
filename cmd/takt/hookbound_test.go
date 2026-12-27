@@ -282,3 +282,47 @@ func TestTheHooksJobShipsAsTheHookReadIt(t *testing.T) {
 		t.Errorf("ran here %v, submitted %v, exit %d: %s", err == nil, submitted, code, errOut)
 	}
 }
+
+// The same with a real shell: the hook is told the real folder, and takt run
+// finds itself in $PWD, which keeps the link the shell came by.
+func TestTheHooksJobStartsBehindALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the lines are for a POSIX shell")
+	}
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(top, "Work", "webapp")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"takt.yml": "image: Dockerfile\njobs:\n  unit: { run: sh unit.sh, move: sh unit.sh }\n", "Dockerfile": "FROM alpine\n", "unit.sh": "touch ran\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := os.Symlink("Work", filepath.Join(top, "code")); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"Work/webapp", "code/webapp"}
+	if _, err := os.Stat(filepath.Join(top, "work")); err == nil {
+		names = append(names, "work/WebApp")
+	}
+	bin, line := taktInPath(t), hooked(t, dir, "sh unit.sh", false)
+	if line == "" {
+		t.Fatal("the hook wrote no line")
+	}
+	for _, name := range names {
+		_ = os.Remove(filepath.Join(dir, "ran"))
+		c := exec.Command("sh", "-c", "cd '"+filepath.Join(top, name)+"' && "+line)
+		c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "TAKT_STATE_DIR="+shortStateDir(t), "TAKT_JOB_ID=", "HOME="+t.TempDir())
+		out, err := c.CombinedOutput()
+		if _, ran := os.Stat(filepath.Join(dir, "ran")); err != nil || ran != nil {
+			t.Errorf("in %s: %v, ran: %v\n%s", name, err, ran, out)
+		}
+	}
+}
