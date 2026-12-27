@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -547,6 +548,80 @@ func TestNoMessageOffersToSendAFileThatIsHere(t *testing.T) {
 				t.Errorf("the snapshot holds %s", got)
 			}
 		})
+	}
+}
+
+// A file that exclude names and git ignores has no blob, and a copy of it
+// stays here all the same.
+func TestACopyOfAnIgnoredFileStopsTheSnapshot(t *testing.T) {
+	big := strings.Repeat("0123456789abcdef\n", 1000)
+	for name, c := range map[string]struct {
+		file, holds, copy, pattern string
+		goes                       bool
+	}{
+		"a copy":                          {file: "prod.json", holds: "secret", copy: "secret", pattern: "prod.json"},
+		"in another case":                 {file: "Prod.json", holds: "secret", copy: "secret", pattern: "/prod.JSON"},
+		"in a folder that git ignores":    {file: "data/a/1.txt", holds: "secret", copy: "secret", pattern: "data/"},
+		"by a wildcard":                   {file: "data/a/1.txt", holds: "secret", copy: "secret", pattern: "**/[a-c]/?.txt"},
+		"a big one":                       {file: "prod.json", holds: big + "secret", copy: big + "secret", pattern: "prod.json"},
+		"of one size, and begins alike":   {file: "prod.json", holds: big + "secret", copy: big + "public", pattern: "prod.json", goes: true},
+		"of one size":                     {file: "prod.json", holds: "secret", copy: "public", pattern: "prod.json", goes: true},
+		"a stand-in":                      {file: "prod.json", holds: "{}\n", copy: "{}\n", pattern: "prod.json", goes: true},
+		"ignored, and not on the list":    {file: "other.json", holds: "secret", copy: "secret", pattern: "prod.json", goes: true},
+		"ignored, and let go by an entry": {file: "prod.json", holds: "secret", copy: "secret", pattern: "prod.json !prod.json", goes: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir, _, put := excludeRepo(t, map[string]string{"a.txt": "a", ".gitignore": "/data/\n/*.json\n"})
+			put(c.file, c.holds)
+			put("notes.txt", c.copy)
+			_, err := TakeSnapshot(dir, Excludes{{File: "takt.yml", Patterns: strings.Fields(c.pattern)}})
+			if c.goes && err != nil || !c.goes && (err == nil || !strings.Contains(err.Error(), "notes.txt has the content of "+c.file+", and exclude")) {
+				t.Errorf("%v", err)
+			}
+		})
+	}
+}
+
+// What is passed over at a glance is nothing that git would find.
+func TestMayNameMissesNothing(t *testing.T) {
+	paths := []string{"prod.json", "a/Prod.JSON", "keys/a.pem", "x/y/keys/b.pem", "a/c", "a/b/c", "app/[env]/k", "app/e/k", "#keys", "!x", "my keys.json", "schl\u00fcssel", "SCHLU\u0308SSEL", "a*b", "a]b", "deep/er/est/z.txt"}
+	for _, p := range []string{"prod.json", "/prod.json", "**/keys/*.pem", "a/**/c", "app/[env]/", "app/[e]/k", "#keys", `\#keys`, "?x", "my keys.json", "schl\u00fcssel", "Schl?ssel", "a*b", `a\*b`, "a[]]b", "*", "**", "deep/", "*.txt", "[ab]", "prod.json "} {
+		for _, prefix := range []string{"", "vendor/Lib"} {
+			e := Excludes{{File: "takt.yml", Prefix: prefix, Patterns: []string{path.Join(prefix, p)}}}
+			named, err := e.names(paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+			may := e.mayName(slices.Clone(paths))
+			for f := range named {
+				if !slices.Contains(may, f) {
+					t.Errorf("%q in %q names %s", p, prefix, f)
+				}
+			}
+		}
+	}
+	if may := (Excludes{{Patterns: []string{"prod.json", "!a.pem"}}}).mayName(slices.Clone(paths)); len(may) != 2 {
+		t.Errorf("git is asked about %q", may)
+	}
+}
+
+// {} and the like say nothing, in a file that stays as it is too.
+func TestAStandInThatStaysStopsNothing(t *testing.T) {
+	for _, body := range []string{"{}\n", "[]", " null\n", "\n"} {
+		dir, _, put := excludeRepo(t, map[string]string{"prod/x.json": body, ".prettierrc": body, "a.txt": "a"})
+		ex := Excludes{{File: "takt.yml", Patterns: []string{"prod/"}}}
+		if s, err := TakeSnapshot(dir, ex); err != nil || len(s.Left) != 1 {
+			t.Errorf("%q: %v %v", body, s.Left, err)
+		}
+		put("prod/x.json", "secret") // the last commit has it
+		if _, err := TakeSnapshot(dir, ex); err != nil {
+			t.Errorf("%q, edited: %v", body, err)
+		}
+		put("a.txt", "secret")
+		if _, err := TakeSnapshot(dir, ex); err == nil {
+			t.Error("a copy went along beside it")
+		}
 	}
 }
 

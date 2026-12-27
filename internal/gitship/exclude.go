@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -558,16 +561,27 @@ func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapsh
 	}
 	// What must not travel, by blob: the files as they are, and as the last
 	// commit had them.
-	held := func(entries []indexEntry) map[string][]string {
+	goes := map[string]bool{}
+	for _, en := range entries {
+		goes[en.blob] = goes[en.blob] || !hit[en.path]
+	}
+	held := func(entries []indexEntry) (map[string][]string, error) {
 		m := map[string][]string{}
 		for _, en := range entries {
-			if hit[en.path] && !emptyBlobs[en.blob] {
+			if hit[en.path] && goes[en.blob] && !emptyBlobs[en.blob] {
 				m[en.blob] = append(m[en.blob], en.path)
 			}
 		}
-		return m
+		return m, dropStandIns(repoRoot, env, m)
 	}
-	content, last := held(entries), held(head)
+	content, err := held(entries)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	last, err := held(head)
+	if err != nil {
+		return Snapshot{}, err
+	}
 	// And as any other commit had them.
 	past, err := e.pastContent(repoRoot, env, hit, entries)
 	if err != nil {
@@ -596,12 +610,12 @@ func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapsh
 			}
 		}
 	}
-	if err := e.refuse(repoRoot, twins); err != nil {
+	ignored, err := e.ignoredTwins(repoRoot, env, hit, entries)
+	if err != nil {
 		return Snapshot{}, err
 	}
-	goes := map[string]bool{}
-	for _, en := range entries {
-		goes[en.blob] = goes[en.blob] || !hit[en.path]
+	if err := e.refuse(repoRoot, append(ignored, twins...)); err != nil {
+		return Snapshot{}, err
 	}
 	for _, en := range entries {
 		if !goes[en.blob] {
@@ -625,6 +639,131 @@ func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapsh
 		}
 	}
 	return s, nil
+}
+
+// mayName are those of paths that e could name, at a glance: they have the
+// longest part of one of its patterns in them that is no wildcard. Git takes a
+// while to decide about all that a project ignores.
+func (e Excludes) mayName(paths []string) []string {
+	prefixes, parts := []string{}, []string{}
+	for _, r := range e {
+		if !slices.Contains(prefixes, r.Prefix) {
+			prefixes = append(prefixes, r.Prefix)
+		}
+		for _, p := range r.Patterns {
+			if strings.HasPrefix(p, "!") {
+				continue
+			}
+			if open, end := strings.Index(p, "["), strings.LastIndex(p, "]"); open >= 0 {
+				p = p[:open] + "*" + p[max(open, end)+1:] // what is between matches one character, or itself
+			}
+			longest := ""
+			for _, part := range strings.FieldsFunc(fold(p), func(r rune) bool { return strings.ContainsRune(`/*?\ `, r) }) {
+				if len(part) > len(longest) {
+					longest = part
+				}
+			}
+			parts = append(parts, longest)
+		}
+	}
+	return slices.DeleteFunc(paths, func(p string) bool {
+		return !slices.ContainsFunc(prefixes, func(prefix string) bool {
+			name := path.Join(prefix, p)
+			if strings.ContainsFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) {
+				name = fold(name)
+			} else {
+				name = strings.ToLower(name)
+			}
+			return slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(name, part) })
+		})
+	})
+}
+
+// ignoredTwins are the files that travel with the content of one that e names
+// and git ignores. Git has no blob of those, so it compares the files on disk,
+// and reads only what is of one size and begins alike: a list may name a
+// folder with more data than anyone wants to read. With 178,000 ignored files,
+// 14 GB of them on the list, it takes some 0.3 s.
+func (e Excludes) ignoredTwins(repoRoot string, env []string, hit map[string]bool, entries []indexEntry) ([]twin, error) {
+	out, err := outputGitEnv(repoRoot, env, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+	if err != nil {
+		return nil, err
+	}
+	paths := e.mayName(splitZ(out))
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	at := func(p string) string { return filepath.Join(repoRoot, filepath.FromSlash(p)) }
+	bySize := map[int64][]string{}
+	for _, en := range entries {
+		if info, err := os.Lstat(at(en.path)); !hit[en.path] && err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			bySize[info.Size()] = append(bySize[info.Size()], en.path)
+		}
+	}
+	sizes := map[string]int64{}
+	paths = slices.DeleteFunc(paths, func(p string) bool {
+		info, err := os.Stat(at(p))
+		if err != nil || !info.Mode().IsRegular() || bySize[info.Size()] == nil {
+			return true
+		}
+		sizes[p] = info.Size()
+		return false
+	})
+	kept, err := e.names(paths)
+	if err != nil {
+		return nil, err
+	}
+	// sum is that of a file's first bytes, "" for {} and the like.
+	sum := func(p string, limit int64) (string, error) {
+		f, err := os.Open(at(p))
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil // gone since
+		} else if err != nil {
+			return "", fmt.Errorf("nobody can tell whether a file that is sent is a copy of one that exclude names: %w", err)
+		}
+		defer f.Close()
+		return ContentSum(io.LimitReader(f, limit))
+	}
+	const start = 4 << 10
+	byStart := map[int64]map[string][]string{} // of the files of a size
+	whole := map[string]string{}
+	var twins []twin
+	for _, stays := range slices.Sorted(maps.Keys(kept)) {
+		size := sizes[stays]
+		if byStart[size] == nil {
+			byStart[size] = map[string][]string{}
+			for _, p := range bySize[size] {
+				s, err := sum(p, start)
+				if err != nil {
+					return nil, err
+				}
+				byStart[size][s] = append(byStart[size][s], p)
+			}
+		}
+		begins, err := sum(stays, start)
+		if err != nil {
+			return nil, err
+		}
+		alike := byStart[size][begins]
+		if begins == "" || len(alike) == 0 {
+			continue
+		}
+		is, err := sum(stays, size)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range alike {
+			if whole[p] == "" {
+				if whole[p], err = sum(p, size); err != nil {
+					return nil, err
+				}
+			}
+			if is != "" && whole[p] == is {
+				twins = append(twins, twin{goes: p, stays: stays})
+			}
+		}
+	}
+	return twins, nil
 }
 
 // pastContent are the contents of files that travel which one that e names

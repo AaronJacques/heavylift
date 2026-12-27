@@ -14,33 +14,6 @@ import (
 	"strings"
 )
 
-// readBlobs are the contents of blobs, in their order.
-func readBlobs(repoRoot string, env, blobs []string) ([][]byte, error) {
-	if len(blobs) == 0 {
-		return nil, nil
-	}
-	rest, err := pipeGitEnv(repoRoot, env, strings.NewReader(strings.Join(blobs, "\n")+"\n"), "cat-file", "--batch")
-	if err != nil {
-		return nil, err
-	}
-	var data [][]byte
-	for range blobs {
-		var l string
-		l, rest, _ = strings.Cut(rest, "\n")
-		f := strings.Fields(l)
-		n := -1
-		if len(f) == 3 {
-			n, _ = strconv.Atoi(f[2])
-		}
-		if n < 0 || n >= len(rest) {
-			return nil, fmt.Errorf("git cat-file --batch: %q", l)
-		}
-		data = append(data, []byte(rest[:n]))
-		rest = rest[n+1:]
-	}
-	return data, nil
-}
-
 // File is a file of a commit, and its content's blob: "" for a submodule.
 type File struct{ Path, Blob string }
 
@@ -142,14 +115,14 @@ func (s Snapshot) SameContent(commits []string, files []File) (map[string][]stri
 
 // dropStandIns takes {} and the like out of m, by blob: they are no secret.
 func dropStandIns[T any](repoRoot string, env []string, m map[string]T) error {
-	blobs := slices.Sorted(maps.Keys(m))
-	data, err := readBlobs(repoRoot, env, blobs)
-	for i, b := range data {
+	small := func(size int64) bool { return size <= 4<<10 } // no need to read the others
+	return eachBlob(repoRoot, env, slices.Collect(maps.Keys(m)), small, func(blob string, r io.Reader) error {
+		b, err := io.ReadAll(r)
 		if StandIn(b) {
-			delete(m, blobs[i])
+			delete(m, blob)
 		}
-	}
-	return err
+		return err
+	})
 }
 
 // history calls fn with each file that a commit revs reach added or

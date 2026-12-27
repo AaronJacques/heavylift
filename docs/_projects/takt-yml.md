@@ -154,7 +154,9 @@ prepare: '[ -e prod.json ] || echo "{}" > prod.json'
 
 ### Copies
 
-Takt knows a copy by its content. It doesn't recognize one that was edited, or a build output with the content in it, so list those too; `"*.bak"` and `"*.orig"` are worth an entry.
+Takt knows a copy by its content, also when Git ignores the file on the list. It doesn't recognize one that was edited, or a build output with the content in it, so list those too; `"*.bak"` and `"*.orig"` are worth an entry. An empty file, `{}`, `[]` and `null` count as no content.
+
+It compares within one repository only. A copy of the project's `prod.json` in a submodule or in a `with` repository is sent, and so is the other way round, so list it in the repository that has it.
 
 It can't tell a harmless copy from a secret either. If `README.md.orig` was committed once and `README.md` still has that content, `"*.orig"` stops every job. When the content is no secret, the message says what to do:
 
@@ -181,7 +183,7 @@ With `/` first, the entry holds for that one file only: for all it ever held, an
 
 Before it sends anything, Takt reads `takt.yml` in every branch of the clone, every branch of its remotes as last fetched, and every worktree, uncommitted changes included. If one of their lists names a file that would go along from here, by the files of this branch or by the history a job without a list gets, nothing is sent. A branch from before the list, or with a shorter one, is stopped this way before the coordinator ever saw a list. The same holds for `with` repositories and submodules.
 
-A file that was moved counts under its old name too: with `config/prod/` on the list of `main`, an older branch that still has the same content as `prod.json` at the top is stopped. That works while the content is the same as in the last commit of a branch or worktree with a list. Once the file was edited there, only its name counts, so after moving an excluded file keep its old path on the list as well. A submodule that was moved isn't recognized at all: with `third/lib/keys/` on the list, a branch that still has the submodule in `vendor/lib` sends its keys, so list `vendor/lib/keys/` too.
+A file that was moved counts under its old name too: with `config/prod/` on the list of `main`, an older branch that still has the same content as `prod.json` at the top is stopped. That works while the content is the same as in the last commit of a branch or worktree with a list. A file that Git ignores is compared under this branch's own list only. Once the file was edited there, only its name counts, so after moving an excluded file keep its old path on the list as well. A submodule that was moved isn't recognized at all: with `third/lib/keys/` on the list, a branch that still has the submodule in `vendor/lib` sends its keys, so list `vendor/lib/keys/` too.
 
 Bring the entry into the branch, by hand or by merging the branch that has it. When a job really is meant to get a file from now on, the project's owner says so in the list, where everyone sees it in the diff:
 
