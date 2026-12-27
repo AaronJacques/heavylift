@@ -236,14 +236,37 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 	for name, list := range map[string]string{"no list": "", "a shorter list": "keys/", "main's list": "config/prod/"} {
 		t.Run("the file has its old name here, "+name, func(t *testing.T) {
 			_, old, state := moved(t, list)
-			refused(t, old, state, nil, "prod.json has the content of config/prod/prod.json", `Add "prod.json"`, filepath.Join(old, "takt.yml"))
+			want := []string{"prod.json has the content of config/prod/prod.json", `"!config/prod/" as the first entry`, `"config/prod/" and "!config/prod/prod.json" as the last ones`}
+			if name == "main's list" {
+				want = []string{"prod.json has the content that config/prod/prod.json had in another commit", `add "!config/prod/prod.json" at the end`}
+			}
+			refused(t, old, state, nil, append(want, filepath.Join(old, "takt.yml"))...)
 		})
 	}
 	t.Run("the file had its old name in the history", func(t *testing.T) {
 		_, old, state := moved(t, "")
 		gitIn(t, old, "rm", "-q", "prod.json")
 		gitIn(t, old, "commit", "-qm", "gone")
-		refused(t, old, state, nil, "prod.json in the git history has the content of")
+		refused(t, old, state, nil, "prod.json in the git history has the content of", "bring that exclude into "+filepath.Join(old, "takt.yml"))
+	})
+	// main has *.orig on its list, and a README.md.orig like the README.md here.
+	t.Run("a harmless copy, until the list lets it go", func(t *testing.T) {
+		main, old, state := cloneWithAnOldBranch(t)
+		write(t, main, map[string]string{"README.md": "hello\n", "README.md.orig": "hello\n", "takt.yml": "exclude: ['*.orig']\n"})
+		gitIn(t, main, "add", "-A")
+		gitIn(t, main, "commit", "-q", "--amend", "-m", "list")
+		write(t, old, map[string]string{"README.md": "hello\n"})
+		refused(t, old, state, nil, "README.md has the content of README.md.orig", `write "!*.orig" as the first entry`, `"*.orig" and "!/README.md.orig" as the last ones`)
+		write(t, old, map[string]string{"takt.yml": "exclude: ['*.orig']\n"})
+		_, err := shipFrom(old, state)
+		if err == nil || !strings.Contains(err.Error(), "README.md has the content that README.md.orig had") || strings.Contains(err.Error(), `"README.md"`) || strings.Contains(err.Error(), "!README.md\"") {
+			t.Errorf("%v", err)
+		}
+		// As the first message says.
+		write(t, old, map[string]string{"takt.yml": "exclude: ['!*.orig', '*.orig', '!/README.md.orig']\n", "b.orig": "stays\n"})
+		if j, err := shipFrom(old, state); err != nil || j.Excluded != 1 {
+			t.Errorf("%+v %v", j, err)
+		}
 	})
 	t.Run("beside one that can't be read", func(t *testing.T) {
 		main, old, state := cloneWithAnOldBranch(t)

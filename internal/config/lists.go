@@ -19,7 +19,8 @@ type Lists struct {
 	Used map[string]bool // the patterns that name a file of any repository taken (gitship.PatternKey)
 	// Warnings are the lists elsewhere that nobody can read, a sentence each:
 	// they stop nothing, as the others hold, and most often there are none.
-	// So is an exclude that has nothing left to take back.
+	// So is an exclude that has nothing left to take back, and a shallow clone
+	// under a list.
 	Warnings []string
 	taken    []level
 	others   map[string][]otherList // by repository
@@ -46,6 +47,9 @@ func (s *Lists) Take(root string) (gitship.Excludes, gitship.Snapshot, error) {
 	snap, err := gitship.TakeSnapshot(root, ex)
 	if err != nil {
 		return nil, gitship.Snapshot{}, err
+	}
+	if len(ex) > 0 && gitship.Shallow(root) {
+		s.warn(fmt.Sprintf("%s is a shallow clone (git clone --depth), so nobody can tell what the files that exclude names held in the commits it lacks. A file with such content is sent under any other name. git fetch --unshallow there gets those commits", root))
 	}
 	// Before the lists are read: what a fetch brings in between is a newer
 	// list then, and never a newer commit.
@@ -174,7 +178,13 @@ func (s *Lists) renamed(l level, ex gitship.Excludes, sha string, files []gitshi
 	}
 	if len(open) > 0 {
 		first, here := open[0], same[open[0].Path][0]
-		return nil, fmt.Errorf("%s%s has the content of %s, which must stay on this machine by exclude %q in %s. Add %q to exclude in %s, or give it other content", here, history, first.Path, first.Pattern, first.Rule.File, here, l.file())
+		// Never to exclude the file here: it may be README.md, and the other one
+		// its README.md.orig.
+		secret := fmt.Sprintf("take it out of %s, or move that file out of this checkout", here)
+		if history != "" {
+			secret = fmt.Sprintf("bring that exclude into %s: no history goes along then", l.file())
+		}
+		return nil, fmt.Errorf("%s%s has the content of %s, which must stay on this machine by exclude %q in %s. If the content is secret, %s. Only if it is no secret, let it go in %s: write %q as the first entry of exclude there, and %q and %q as the last ones", here, history, first.Path, first.Pattern, first.Rule.File, secret, l.file(), "!"+first.Pattern, first.Pattern, gitship.LetsGo(first.Path))
 	}
 	for _, u := range back {
 		sent = append(sent, same[u.Path]...)

@@ -15,11 +15,11 @@ import (
 )
 
 // readBlobs are the contents of blobs, in their order.
-func readBlobs(repoRoot string, blobs []string) ([][]byte, error) {
+func readBlobs(repoRoot string, env, blobs []string) ([][]byte, error) {
 	if len(blobs) == 0 {
 		return nil, nil
 	}
-	rest, err := pipeGitEnv(repoRoot, OwnEnv(), strings.NewReader(strings.Join(blobs, "\n")+"\n"), "cat-file", "--batch")
+	rest, err := pipeGitEnv(repoRoot, env, strings.NewReader(strings.Join(blobs, "\n")+"\n"), "cat-file", "--batch")
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func Files(repoRoot, sha string) ([]File, error) {
 func PastFiles(repoRoot string, revs ...string) ([]File, error) {
 	seen := map[File]bool{}
 	var out []File
-	err := history(repoRoot, revs, nil, func(p, blob string) {
+	err := history(repoRoot, OwnEnv(), revs, func(p, blob string) {
 		if f := (File{p, blob}); !seen[f] {
 			seen[f] = true
 			out = append(out, f)
@@ -102,7 +102,7 @@ func SameContent(repoRoot, sha string, commits []string, files []File) (map[stri
 	for _, c := range commits {
 		fmt.Fprintln(&pairs, c, sha) // c as if sha were its parent
 	}
-	err := rawDiff(repoRoot, strings.NewReader(pairs.String()), []string{"diff-tree", "--stdin", "-r", "--raw", "-z", "--no-renames", "--no-commit-id", "--no-abbrev"}, func(p, blob string) {
+	err := rawDiff(repoRoot, OwnEnv(), strings.NewReader(pairs.String()), []string{"diff-tree", "--stdin", "-r", "--raw", "-z", "--no-renames", "--no-commit-id", "--no-abbrev"}, func(p, blob string) {
 		if here[blob] != nil && !slices.Contains(there[blob], p) {
 			there[blob] = append(there[blob], p)
 		}
@@ -110,7 +110,7 @@ func SameContent(repoRoot, sha string, commits []string, files []File) (map[stri
 	if err != nil || len(there) == 0 {
 		return nil, err
 	}
-	if err := dropStandIns(repoRoot, there); err != nil {
+	if err := dropStandIns(repoRoot, OwnEnv(), there); err != nil {
 		return nil, err
 	}
 	out := map[string][]string{}
@@ -123,9 +123,9 @@ func SameContent(repoRoot, sha string, commits []string, files []File) (map[stri
 }
 
 // dropStandIns takes {} and the like out of m, by blob: they are no secret.
-func dropStandIns[T any](repoRoot string, m map[string]T) error {
+func dropStandIns[T any](repoRoot string, env []string, m map[string]T) error {
 	blobs := slices.Sorted(maps.Keys(m))
-	data, err := readBlobs(repoRoot, blobs)
+	data, err := readBlobs(repoRoot, env, blobs)
 	for i, b := range data {
 		if StandIn(b) {
 			delete(m, blobs[i])
@@ -135,18 +135,17 @@ func dropStandIns[T any](repoRoot string, m map[string]T) error {
 }
 
 // history calls fn with each file that a commit revs reach added or
-// changed, and its content's blob, in the folders and files of only (all of
-// them when there are none). A side branch counts too when its merge kept
-// nothing of it.
-func history(repoRoot string, revs, only []string, fn func(path, blob string)) error {
-	args := []string{"--literal-pathspecs", "-c", "log.showRoot=true", "log", "--no-show-signature", "--full-history", "--no-color", "--format=", "--raw", "-z", "-c", "--no-renames", "--no-abbrev"}
-	return rawDiff(repoRoot, nil, slices.Concat(args, revs, []string{"--"}, only), fn)
+// changed, and its content's blob. A side branch counts too when its merge
+// kept nothing of it.
+func history(repoRoot string, env, revs []string, fn func(path, blob string)) error {
+	args := []string{"-c", "log.showRoot=true", "log", "--no-show-signature", "--full-history", "--no-color", "--format=", "--raw", "-z", "-c", "--no-renames", "--no-abbrev"}
+	return rawDiff(repoRoot, env, nil, slices.Concat(args, revs, []string{"--"}), fn)
 }
 
 // rawDiff runs a git command that answers in the form of --raw -z, and calls
 // fn with each path in it and its new content's blob, all 0 for none.
-func rawDiff(repoRoot string, in io.Reader, args []string, fn func(path, blob string)) error {
-	return streamGitEnv(repoRoot, OwnEnv(), in, func(r *bufio.Reader) error { return readHistory(r, fn) }, args...)
+func rawDiff(repoRoot string, env []string, in io.Reader, args []string, fn func(path, blob string)) error {
+	return streamGitEnv(repoRoot, env, in, func(r *bufio.Reader) error { return readHistory(r, fn) }, args...)
 }
 
 // streamGitEnv runs a git command and has read read its answer as it comes.
@@ -222,8 +221,11 @@ func EveryFile(repoRoot string) ([]string, error) {
 // a tag or another ref has, the stashes, and what was amended or dropped, for
 // as long as git's reflogs name it.
 func EveryContent(repoRoot string) ([]File, error) {
-	return PastFiles(repoRoot, "--all", "--reflog")
+	return PastFiles(repoRoot, everyCommit()...)
 }
+
+// everyCommit are the revs that name the commits EveryContent speaks of.
+func everyCommit() []string { return []string{"--all", "--reflog"} }
 
 // FilesOnDisk are the files in repoRoot: versioned, new and ignored ones. Of
 // another repository in it, a submodule or not, there is only the folder.

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -513,6 +514,13 @@ func TestAListWithoutAMatchThatMayBeRight(t *testing.T) {
 		clone := filepath.Join(t.TempDir(), "clone")
 		gitIn(t, app, "clone", "-q", "--depth", "1", "file://"+filepath.ToSlash(app), clone)
 		warns(t, clone)
+		// And what it can't know, it says.
+		pre, err := PreviewExclude(clone, nil, nil)
+		if err != nil || !slices.ContainsFunc(pre.Unread, func(w string) bool {
+			return strings.Contains(w, clone+" is a shallow clone") && strings.Contains(w, "git fetch --unshallow")
+		}) {
+			t.Errorf("takt doctor: %q %v", pre.Unread, err)
+		}
 	})
 	t.Run("a space in a name that this branch dropped", func(t *testing.T) {
 		app := project(t, map[string]string{"takt.yml": "exclude: 'Client Data/'\n", "Client Data/x": "secret\n"})

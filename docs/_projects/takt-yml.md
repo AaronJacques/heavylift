@@ -137,7 +137,7 @@ With a list, a job gets the working tree as a single commit, because old commits
 | A list that can't be what was meant | Sends nothing: an entry without a match that has a space or comma in it (`prod.json, config/prod/`), or a list that matches no file at all. It only warns when each of its patterns has a wildcard, or names a file of another branch, an earlier commit or a `.gitignore`, and in a shallow clone. |
 | One pattern of several that matches no file | Warns, in `takt run`, the MCP result, the job's log and `takt doctor`. The job runs, as a file can be missing on some branches. |
 | A list in another branch or worktree of the clone names a file that would be sent | Sends nothing, and names the pattern and where it is. See [Other branches](#other-branches). |
-| A copy of an excluded file under another name | Sends nothing and names both files, also when the copy is of an older version. Three kinds aren't recognized: a copy that was edited, a build output with the content in it, and a copy of a file that was deleted from another folder in an earlier commit. List them too; `"*.bak"` and `"*.orig"` are worth an entry. |
+| A copy of an excluded file under another name | Sends nothing and names both files. Takt compares with what the files on the list hold now, and with what they held in any commit of this clone: on a branch, a tag or a stash, and amended or undone ones for as long as Git remembers them. See [Copies](#copies). |
 | Submodules | The list of the repository around them holds (`vendor/lib/keys/`), and so does their own, in a linked worktree of the submodule too. If the repository around it can't be found, nothing is sent. |
 | `artifacts` | A file the list names is never written back over yours. The job's log or `takt run` says which were left out. |
 | `with` repositories | Each one's own `takt.yml` holds. |
@@ -151,6 +151,26 @@ prepare: '[ -e prod.json ] || echo "{}" > prod.json'
 ```
 
 `prepare` doesn't run in Windows jobs, so put that line in their own script. An artifact folder may have the stand-in in it: Takt leaves it out as it writes the others back. A job that needs the real content gets it as a [secret](#secrets) with `from_file`.
+
+### Copies
+
+Takt knows a copy by its content. It doesn't recognize one that was edited, or a build output with the content in it, so list those too; `"*.bak"` and `"*.orig"` are worth an entry.
+
+It can't tell a harmless copy from a secret either. If `README.md.orig` was committed once and `README.md` still has that content, `"*.orig"` stops every job. When the content is no secret, name the file that stays at the end of the list, by its path from the top, as the message says:
+
+```yaml
+exclude:
+  - "*.orig"
+  - "!/README.md.orig"   # its content may go
+```
+
+With `/` first, the entry holds for that one file only. Below an excluded folder the file itself still stays here, and only its content may go under another name.
+
+| The clone | What Takt can compare with |
+| :--- | :--- |
+| Shallow (`git clone --depth`) | The commits it has. `takt run` and `takt doctor` warn that a file renamed in one it lacks may be sent. `git fetch --unshallow` gets the others. |
+| Made with `--filter=blob:none` | Every commit. The old files aren't needed, and none is fetched. |
+| Made with `--filter=tree:0` | Nothing, as it lacks the folders of earlier commits. Takt sends nothing, and names the command that gets them. |
 
 ### Other branches
 

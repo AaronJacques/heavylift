@@ -170,7 +170,7 @@ func TakeSnapshot(repoRoot string, ex Excludes) (Snapshot, error) {
 	}
 	var s Snapshot
 	if len(ex) > 0 {
-		if s, err = ex.drop(repoRoot, own, head, headFiles); err != nil {
+		if s, err = ex.drop(repoRoot, own, headFiles); err != nil {
 			return Snapshot{}, fmt.Errorf("exclude: %w", err)
 		}
 	}

@@ -321,6 +321,192 @@ func TestAnExcludedFilesPastUnderAnotherNameStopsTheSnapshot(t *testing.T) {
 	stops(dir, "prod.json.bak")
 }
 
+// It is found wherever the file was, and however the list names it.
+func TestAnExcludedFilesPastIsFoundUnderAnyPattern(t *testing.T) {
+	const was = "android/app/prod/google-services.json"
+	for _, p := range []string{was, "/" + was, "google-services.json", "*google-services*.json*", "**/prod/", "prod/", "android/", "android/**/*.json", "Android/App/Prod/Google-Services.json", "GOOGLE-SERVICES.JSON"} {
+		t.Run(p, func(t *testing.T) {
+			t.Parallel()
+			dir, git, _ := excludeRepo(t, map[string]string{was: "secret", "a.txt": "a"})
+			_ = os.MkdirAll(filepath.Join(dir, "cfg"), 0o755)
+			git("mv", was, "cfg/android-prod.txt")
+			git("commit", "-qm", "moved")
+			git("commit", "-q", "--allow-empty", "-m", "later")
+			_, err := TakeSnapshot(dir, Excludes{{File: "takt.yml", Patterns: []string{p}}})
+			if err == nil || !strings.Contains(err.Error(), "cfg/android-prod.txt has the content that "+was+" had") {
+				t.Errorf("it went along: %v", err)
+			}
+		})
+	}
+	t.Run("from the repository around it", func(t *testing.T) {
+		dir, git, _ := excludeRepo(t, map[string]string{"keys/live": "secret"})
+		git("mv", "keys/live", "b.txt")
+		git("commit", "-qm", "moved")
+		ex := Excludes{{File: "takt.yml", Prefix: "vendor/lib", Patterns: []string{"vendor/*/keys/"}}}
+		if _, err := TakeSnapshot(dir, ex); err == nil || !strings.Contains(err.Error(), `add "!vendor/lib/keys/live" at the end`) {
+			t.Errorf("%v", err)
+		}
+		ex[0].Patterns = append(ex[0].Patterns, "!vendor/lib/keys/live")
+		if _, err := TakeSnapshot(dir, ex); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// Whichever commit of the clone had it: on another branch, in a stash, on a
+// tag, or undone.
+func TestAnExcludedFilesPastIsFoundInEveryCommit(t *testing.T) {
+	ex := Excludes{{File: "takt.yml", Patterns: []string{"*.pem"}}}
+	for name, leave := range map[string]func(git func(...string) string, main string){
+		"another branch": func(git func(...string) string, main string) {
+			git("commit", "-qm", "key")
+			git("checkout", "-q", main)
+		},
+		"a remote's branch": func(git func(...string) string, main string) {
+			git("commit", "-qm", "key")
+			git("update-ref", "refs/remotes/origin/next", "HEAD")
+			git("checkout", "-q", main)
+			git("branch", "-qD", "next")
+		},
+		"a stash": func(git func(...string) string, main string) { git("stash", "-q"); git("checkout", "-q", main) },
+		"a new stash": func(git func(...string) string, main string) {
+			git("reset", "-q")
+			git("stash", "-qu")
+			git("checkout", "-q", main)
+		},
+		"an older stash": func(git func(...string) string, main string) {
+			git("stash", "-q")
+			git("commit", "-q", "--allow-empty", "-m", "x")
+			git("rm", "-q", "--cached", "a.txt")
+			git("stash", "-q")
+			git("checkout", "-q", main)
+		},
+		"a tag": func(git func(...string) string, main string) {
+			git("commit", "-qm", "key")
+			git("tag", "v1")
+			git("checkout", "-q", main)
+			git("branch", "-qD", "next")
+			git("reflog", "expire", "--expire=now", "--all")
+		},
+		"an undone commit": func(git func(...string) string, main string) {
+			git("commit", "-qm", "key")
+			git("reset", "-q", "--hard", main)
+		},
+		"another branch, before the first commit here": func(git func(...string) string, main string) {
+			git("commit", "-qm", "key")
+			git("checkout", "-q", "--orphan", "fresh")
+			git("rm", "-rqf", ".")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir, git, put := excludeRepo(t, map[string]string{"a.txt": "a", ".gitignore": "x\n"})
+			main := git("symbolic-ref", "--short", "HEAD")
+			git("checkout", "-qb", "next")
+			put("deep/er/live.pem", "secret")
+			git("add", "-A")
+			leave(git, main)
+			if _, err := TakeSnapshot(dir, ex); err != nil {
+				t.Fatal(err)
+			}
+			put("notes.txt", "secret")
+			if _, err := TakeSnapshot(dir, ex); err == nil || !strings.Contains(err.Error(), "notes.txt has the content that deep/er/live.pem had") {
+				t.Errorf("it went along: %v", err)
+			}
+		})
+	}
+}
+
+// A copy that is no secret stops the project only until its list says so. The
+// message names both files and the entry, and never says to exclude README.md.
+func TestAHarmlessCopyIsLetGoByName(t *testing.T) {
+	take := func(dir string, patterns ...string) error {
+		_, err := TakeSnapshot(dir, Excludes{{File: "webapp/takt.yml", Patterns: patterns}})
+		return err
+	}
+	dir, git, put := excludeRepo(t, map[string]string{"README.md": "hello", "README.md.orig": "hello", "docs/a.md": "a", "docs/a.md.bak": "a", "prod/keys/note.txt": "note"})
+	git("rm", "-q", "README.md.orig", "docs/a.md.bak")
+	git("commit", "-qm", "gone")
+	err := take(dir, "*.orig", "*.bak")
+	if err == nil {
+		t.Fatal("nothing was said")
+	}
+	for _, want := range []string{"README.md has the content that README.md.orig had", `"*.orig" in webapp/takt.yml`, "docs/a.md (docs/a.md.bak)", `add "!/README.md.orig", "!docs/a.md.bak" at the end`, "Only if it is no secret"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q isn't in: %v", want, err)
+		}
+	}
+	for _, never := range []string{`"README.md"`, `"/README.md"`, "exclude it too", "exclude README.md"} {
+		if strings.Contains(err.Error(), never) {
+			t.Errorf("%q is in: %v", never, err)
+		}
+	}
+	if err := take(dir, "*.orig", "*.bak", "!/README.md.orig", "!docs/a.md.bak"); err != nil {
+		t.Errorf("as the message says: %v", err)
+	}
+	// Such an entry lets only that file go, and only after the one that keeps it.
+	if err := take(dir, "*.orig", "*.bak", "!/README.md.orig"); err == nil || !strings.Contains(err.Error(), "docs/a.md has") {
+		t.Errorf("%v", err)
+	}
+	if err := take(dir, "!/README.md.orig", "!docs/a.md.bak", "*.orig", "*.bak"); err == nil {
+		t.Error("an older entry lets it go")
+	}
+	// Git reads none below an excluded folder: the file stays, its content may go.
+	put("notes.txt", "note")
+	if err := take(dir, "prod/"); err == nil || !strings.Contains(err.Error(), `notes.txt has the content of prod/keys/note.txt`) || !strings.Contains(err.Error(), `add "!prod/keys/note.txt" at the end`) {
+		t.Errorf("%v", err)
+	}
+	s, err := TakeSnapshot(dir, Excludes{{File: "takt.yml", Patterns: []string{"prod/", "!prod/keys/note.txt"}}})
+	if err != nil || !slices.Equal(s.Left, []string{"prod/keys/note.txt"}) {
+		t.Errorf("%v %v", s.Left, err)
+	}
+}
+
+// A clone that lacks files or folders of earlier commits asks its server for
+// none: what it has is enough, or it says what to do.
+func TestAnExcludedFilesPastInAFilteredClone(t *testing.T) {
+	ex := Excludes{{File: "takt.yml", Patterns: []string{"*.pem"}}}
+	from, git, _ := excludeRepo(t, map[string]string{"keys/live.pem": "secret", "a.txt": "a"})
+	git("config", "uploadpack.allowFilter", "true")
+	git("mv", "keys/live.pem", "notes.txt")
+	git("commit", "-qm", "moved")
+	clone := func(filter string) (string, func(...string) string) {
+		dir := filepath.Join(t.TempDir(), "clone")
+		git("clone", "-q", "--filter="+filter, "file://"+filepath.ToSlash(from), dir)
+		return dir, func(args ...string) string { return git(append([]string{"-C", dir}, args...)...) }
+	}
+	lacks := func(in func(...string) string) string {
+		return in("rev-list", "--objects", "--all", "--missing=print", "--no-object-names")
+	}
+	const had = "notes.txt has the content that keys/live.pem had"
+
+	dir, in := clone("blob:none")
+	before := lacks(in)
+	if _, err := TakeSnapshot(dir, ex); err == nil || !strings.Contains(err.Error(), had) {
+		t.Errorf("without old files: %v", err)
+	}
+	if after := lacks(in); after != before {
+		t.Errorf("it fetched:\n%s\nnow lacks\n%s", before, after)
+	}
+
+	dir, in = clone("tree:0")
+	before = lacks(in)
+	if !strings.Contains(before, "?") {
+		t.Fatal("the clone lacks nothing")
+	}
+	const fix = "git fetch --refetch --filter=blob:none"
+	if _, err := TakeSnapshot(dir, ex); err == nil || !strings.Contains(err.Error(), fix) {
+		t.Errorf("without old folders: %v", err)
+	}
+	if after := lacks(in); after != before {
+		t.Errorf("it fetched:\n%s\nnow lacks\n%s", before, after)
+	}
+	in(strings.Fields(fix)[1:]...)
+	if _, err := TakeSnapshot(dir, ex); err == nil || !strings.Contains(err.Error(), had) {
+		t.Errorf("after %s: %v", fix, err)
+	}
+}
+
 // A person's git may check signatures in git log and git show, and say what
 // it found among the answers: a snapshot is taken all the same, with a list
 // or without.

@@ -507,8 +507,8 @@ var emptyBlobs = map[string]bool{
 }
 
 // drop takes the files e names out of the index in env, which holds
-// repoRoot's working tree. head are the files of sha, the last commit.
-func (e Excludes) drop(repoRoot string, env []string, sha string, head []indexEntry) (Snapshot, error) {
+// repoRoot's working tree. head are the files of the last commit.
+func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapshot, error) {
 	entries, err := indexEntries(repoRoot, env)
 	if err != nil {
 		return Snapshot{}, err
@@ -541,31 +541,38 @@ func (e Excludes) drop(repoRoot string, env []string, sha string, head []indexEn
 	}
 	// What must not travel, by blob: the files as they are, and as the last
 	// commit had them.
-	content := map[string]string{}
+	content := map[string][]string{}
 	for _, en := range slices.Concat(head, entries) {
-		if hit[en.path] && !emptyBlobs[en.blob] {
-			content[en.blob] = en.path
+		if hit[en.path] && !emptyBlobs[en.blob] && !slices.Contains(content[en.blob], en.path) {
+			content[en.blob] = append(content[en.blob], en.path)
 		}
 	}
-	// And as any commit before it had them.
-	past := map[string]string{}
-	if len(head) > 0 {
-		if past, err = e.pastContent(repoRoot, sha, hit, entries); err != nil {
-			return Snapshot{}, err
-		}
+	// And as any other commit had them.
+	past, err := e.pastContent(repoRoot, env, hit, entries)
+	if err != nil {
+		return Snapshot{}, err
 	}
 	// The same content under a name the list doesn't have (a copy, or a
-	// file renamed since the last commit) would travel all the same.
+	// file renamed since) would travel all the same.
 	var in bytes.Buffer
+	var twins []twin
 	for _, en := range entries {
 		if hit[en.path] {
 			s.Left = append(s.Left, en.path)
 			in.WriteString(en.path + "\x00")
-		} else if p, ok := content[en.blob]; ok {
-			return Snapshot{}, fmt.Errorf("%s has the content of %s, which exclude keeps on this machine: exclude it too, give it other content, or name %s more narrowly", en.path, p, p)
-		} else if p, ok := past[en.blob]; ok {
-			return Snapshot{}, fmt.Errorf("%s has the content that %s had in an earlier commit, and exclude keeps that file on this machine: exclude %s too, or give it other content", en.path, p, en.path)
+			continue
 		}
+		for _, p := range content[en.blob] {
+			twins = append(twins, twin{goes: en.path, stays: p})
+		}
+		for _, p := range past[en.blob] {
+			if !slices.Contains(content[en.blob], p) {
+				twins = append(twins, twin{goes: en.path, stays: p, past: true})
+			}
+		}
+	}
+	if err := e.refuse(twins); err != nil {
+		return Snapshot{}, err
 	}
 	if len(s.Left) == 0 {
 		return s, nil
@@ -586,75 +593,156 @@ func (e Excludes) drop(repoRoot string, env []string, sha string, head []indexEn
 	return s, nil
 }
 
-// pastContent is what the files e names held in sha or before and a file
-// that travels holds now: that one's blob, and the name it was under. It
-// looks where the files in hit are, and where the list says one is; the
-// whole history, for one deleted elsewhere, would take seconds.
-func (e Excludes) pastContent(repoRoot, sha string, hit map[string]bool, entries []indexEntry) (map[string]string, error) {
-	only := map[string]bool{}
-	for p := range hit {
-		only[p] = true
-	}
-	for _, r := range e {
-		for _, p := range r.Patterns {
-			p = strings.Trim(p, "/")
-			if r.Prefix != "" {
-				var ok bool
-				if p, ok = strings.CutPrefix(p, r.Prefix+"/"); !ok {
-					continue
-				}
-			}
-			if p != "" && !strings.HasPrefix(p, "!") {
-				only[p] = true
-			}
-		}
-	}
-	if len(only) == 0 {
-		return nil, nil
-	}
-	// Git compares each path of a commit with each of these. Beyond some, the
-	// folders they are in are faster to look for: in 50,000 commits, a third
-	// of them merges, one takes 0.6 s, 32 all over the project 2.4 s, and all
-	// there is 2.6 s.
-	for len(only) > 32 {
-		up := map[string]bool{}
-		for p := range only {
-			up[path.Dir(p)] = true
-		}
-		if only = up; only["."] {
-			only = map[string]bool{".": true}
-		}
-	}
-	goes := map[string]bool{}
+// pastContent are the contents of files that travel which one that e names
+// held in any commit of the clone (everyCommit): by blob, the names it was
+// under. env's object store has what travels. A file of the list may have been
+// anywhere, in any case, so it looks through all of the history: 1.2 s for
+// 50,000 commits, a third of them merges, and 3 s on a busy machine.
+func (e Excludes) pastContent(repoRoot string, env []string, hit map[string]bool, entries []indexEntry) (map[string][]string, error) {
+	goes, here := map[string]bool{}, map[string]bool{}
 	for _, en := range entries {
+		here[en.path] = true
 		if !hit[en.path] && !emptyBlobs[en.blob] {
 			goes[en.blob] = true
 		}
 	}
-	was := map[string][]string{} // the names a blob that goes was under
-	var paths []string
-	err := history(repoRoot, []string{sha}, slices.Sorted(maps.Keys(only)), func(p, blob string) {
-		if goes[blob] && !slices.Contains(was[blob], p) {
-			was[blob] = append(was[blob], p)
-			paths = append(paths, p)
+	if len(goes) == 0 {
+		return nil, nil
+	}
+	env = append(slices.Clone(env), "GIT_NO_LAZY_FETCH=1")
+	was := map[string][]string{} // the blobs that go, by a name they were under
+	err := history(repoRoot, env, everyCommit(), func(p, blob string) {
+		if goes[blob] && (hit[p] || !here[p]) && !slices.Contains(was[p], blob) {
+			was[p] = append(was[p], blob)
 		}
 	})
-	if err != nil || len(paths) == 0 {
-		return nil, err
+	if err != nil {
+		return nil, notCompared(repoRoot, err)
 	}
-	kept, err := e.names(paths)
+	kept, err := e.names(slices.Sorted(maps.Keys(was)))
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
-	for blob, names := range was {
-		for _, p := range names {
-			if kept[p] {
-				out[blob] = p
-			}
+	out := map[string][]string{}
+	for _, p := range slices.Sorted(maps.Keys(kept)) {
+		for _, blob := range was[p] {
+			out[blob] = append(out[blob], p)
 		}
 	}
-	return out, dropStandIns(repoRoot, out)
+	return out, dropStandIns(repoRoot, env, out)
+}
+
+// notCompared is err from the history of repoRoot, some of which can't be
+// read: nobody knows then what an excluded file held.
+func notCompared(repoRoot string, err error) error {
+	err = fmt.Errorf("what is sent can't be compared with what excluded files held in the commits of %s: %w", repoRoot, err)
+	if _, perr := outputGitEnv(repoRoot, OwnEnv(), "config", "--get-regexp", `^remote\..*\.promisor$`); perr == nil {
+		err = fmt.Errorf("%w. This clone left the folders of earlier commits on its server (git clone --filter=tree:0), and Takt fetches nothing for you. Run git fetch --refetch --filter=blob:none once: that gets the folders, not the files", err)
+	}
+	return err
+}
+
+// twin is a file that would travel with the content of one that stays.
+type twin struct {
+	goes, stays string
+	past        bool // the other one had it in some commit
+	by          ExcludeRule
+	pattern     string // of by, that keeps the other one here
+}
+
+// refuse is the error for those of twins that no entry of e lets go, nil when
+// there are none: an entry that is ! and the very path of the file that stays,
+// after the one that keeps it, says its content is no secret. For .gitignore,
+// such an entry does nothing below an excluded folder.
+func (e Excludes) refuse(twins []twin) error {
+	if len(twins) == 0 {
+		return nil
+	}
+	var stay []string
+	for _, t := range twins {
+		if !slices.Contains(stay, t.stays) {
+			stay = append(stay, t.stays)
+		}
+	}
+	by := map[string]twin{}
+	err := e.eachRule(stay, func(r ExcludeRule, n *nameSet) error {
+		hit, err := n.match(r.Patterns)
+		if err != nil {
+			return err
+		}
+		for _, p := range slices.Backward(r.Patterns) { // the last one decides
+			name, back := strings.CutPrefix(p, "!")
+			var one map[string]bool
+			if !back && len(hit) > 0 {
+				if one, err = n.match([]string{p}); err != nil {
+					return err
+				}
+			}
+			for f := range hit {
+				if back && fold(strings.TrimPrefix(name, "/")) == fold(path.Join(r.Prefix, f)) {
+					delete(hit, f)
+				} else if one[f] {
+					delete(hit, f)
+					if _, ok := by[f]; !ok {
+						by[f] = twin{by: r, pattern: p}
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	twins = slices.DeleteFunc(twins, func(t twin) bool { _, ok := by[t.stays]; return !ok })
+	if len(twins) == 0 {
+		return nil
+	}
+	for i := range twins {
+		twins[i].by, twins[i].pattern = by[twins[i].stays].by, by[twins[i].stays].pattern
+	}
+	return twinsError(twins)
+}
+
+// twinsError names the files and both ways out. It never says to exclude the
+// file that travels: that may be README.md, and what stays its README.md.orig.
+func twinsError(twins []twin) error {
+	first := twins[0]
+	had := "has the content of " + first.stays
+	if first.past {
+		had = "has the content that " + first.stays + " had in another commit of this clone"
+	}
+	var more, back []string
+	for i, t := range twins {
+		if t.by.File != first.by.File || len(more) == 10 {
+			continue
+		}
+		if i > 0 {
+			more = append(more, fmt.Sprintf("%s (%s)", t.goes, t.stays))
+		}
+		if b := fmt.Sprintf("%q", LetsGo(path.Join(t.by.Prefix, t.stays))); !slices.Contains(back, b) {
+			back = append(back, b)
+		}
+	}
+	also := ""
+	if len(twins) > 1 {
+		if rest := len(twins) - 1 - len(more); rest > 0 {
+			more = append(more, fmt.Sprintf("and %d more", rest))
+		}
+		also = " The same goes for " + strings.Join(more, ", ") + "."
+	}
+	return fmt.Errorf("%s %s, and exclude (%q in %s) keeps that file on this machine.%s "+
+		"If the content is secret, take it out of the file that would be sent, or move that file out of this checkout. "+
+		"Only if it is no secret, add %s at the end of exclude in %s", first.goes, had, first.pattern, first.by.File, also, strings.Join(back, ", "), first.by.File)
+}
+
+// LetsGo is the entry that says the content of the file at p, from the
+// repository's top, is no secret. The / keeps it from naming others below.
+func LetsGo(p string) string {
+	if strings.Contains(p, "/") {
+		return "!" + p
+	}
+	return "!/" + p
 }
 
 func splitZ(s string) []string {
