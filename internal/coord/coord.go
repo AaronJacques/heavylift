@@ -1786,7 +1786,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		c.requeue(j.ID, m, "the coordinator restarted before this job started on "+m.Name+"; back to the queue", RequeueStopWait)
 		return
 	}
-	if unseen && time.Since(attached) < RunnerLostWithin && runVanished(res) && c.requeueRunnerLost(j, m) {
+	if unseen && time.Since(attached) < RunnerLostWithin && runVanished(res) && c.requeueRunnerLost(j, m, res) {
 		return
 	}
 	if c.endedWithItsMachine(ctx, j, m, res, logFile) {
@@ -1807,16 +1807,21 @@ const RunnerLostRequeues = 2
 
 // requeueRunnerLost sends j back to the queue after m lost its run while it
 // was out of sight: m restarted (a system update, a power cut), which is no
-// failure of the job's or of m's. It says false when that isn't so, or not
-// for this job: a --here job is never run again by itself
+// failure of the job's or of m's. Of a run that says its Linux VM went, m may
+// have, or only the VM (`wsl --shutdown`). It says false when that isn't so,
+// or not for this job: a --here job is never run again by itself
 // (handleInfraFailure says why).
-func (c *Coordinator) requeueRunnerLost(j model.Job, m model.Machine) bool {
+func (c *Coordinator) requeueRunnerLost(j model.Job, m model.Machine, res worker.ExecResult) bool {
 	m = c.hostOf(m)
 	if cur, _, _ := c.store.GetJob(j.ID); cur.Here || cur.RunnerLost >= RunnerLostRequeues {
 		return false
 	}
 	_, ok := c.updateRun(j, func(cur *model.Job) { cur.RunnerLost++ })
-	return ok && c.requeue(j.ID, m, m.Name+" restarted and lost this job's run; back to the queue", RequeueStopWait)
+	why := m.Name + " restarted and lost this job's run"
+	if res.VMGone {
+		why = m.Name + "'s Linux VM ended, and this job's run with it"
+	}
+	return ok && c.requeue(j.ID, m, why+"; back to the queue", RequeueStopWait)
 }
 
 // runVanished says whether res is of a run that ended without a result of

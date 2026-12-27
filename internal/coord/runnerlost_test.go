@@ -92,7 +92,8 @@ func TestAJobSurvivesItsMachineShuttingDownSlowly(t *testing.T) {
 
 // The same for a job in the PC's Linux VM, which may end before the runner:
 // that one then still says that the VM went, before the link does or after
-// the restart.
+// the restart. The VM may have gone alone (wsl --shutdown while the network
+// was away), so then nothing says that the PC restarted.
 func TestAJobSurvivesItsLinuxVMGoingFirst(t *testing.T) {
 	gone := worker.ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): exit status 1: ", VMGone: true}
 	for name, linkFirst := range map[string]bool{"before the link": false, "after the restart": true} {
@@ -104,7 +105,11 @@ func TestAJobSurvivesItsLinuxVMGoingFirst(t *testing.T) {
 				t.Fatal(err)
 			}
 			startedTimes(t, f, 1)
+			goOn := make(chan struct{})
 			if linkFirst {
+				f.mu.Lock()
+				f.onStop = func(context.Context) error { <-goOn; return nil } // the job stays in the queue
+				f.mu.Unlock()
 				drop()
 				waitFor(t, "the link to go", 20*time.Second, func() bool { return !c.hub.Connected("win-pc") })
 				f.end(j.ID+"#0", gone)
@@ -119,6 +124,13 @@ func TestAJobSurvivesItsLinuxVMGoingFirst(t *testing.T) {
 			}
 			f.end(j.ID+"#1", worker.ExecResult{})
 			linkWorkerCalls(t, c, "win-pc", false, f.calls("win-pc"))
+			if linkFirst {
+				queued := jobIn(t, c, j.ID, model.StateQueued, 20*time.Second)
+				close(goOn)
+				if want := "win-pc's Linux VM ended, and this job's run with it; back to the queue"; queued.Reason != want {
+					t.Errorf("reason %q, want %q", queued.Reason, want)
+				}
+			}
 			if done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second); done.RunnerLost != 1 || done.Retries != 0 {
 				t.Fatalf("got %+v", done)
 			}
