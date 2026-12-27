@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -480,6 +481,26 @@ func uploadRow(u model.Upload, now time.Time) row {
 	return r
 }
 
+// A path from the machine's root, up to the end of its line, a quote, a
+// bracket, or the colon or comma after it. It can have spaces in it.
+var (
+	rootPath = regexp.MustCompile(`(^|[\s"'(=:,])((?:[A-Za-z]:)?(?:\\|/[^/\s])(?:[^"'),:\n]|[:,][^ \n])*)`)
+	homePath = regexp.MustCompile(`^(?:[A-Za-z]:)?[\\/](?:home|Users)[\\/][^\\/]+[\\/]?$`)
+)
+
+// shortPaths leaves the last part of every path in text: what is before it
+// names the account on the machine, and is of no use elsewhere.
+func shortPaths(text string) string {
+	return rootPath.ReplaceAllStringFunc(text, func(found string) string {
+		m := rootPath.FindStringSubmatch(found)
+		if homePath.MatchString(m[2]) {
+			return m[1] + "a home folder"
+		}
+		path := strings.TrimRight(m[2], `\/`)
+		return m[1] + "…/" + path[strings.LastIndexAny(path, `\/`)+1:]
+	})
+}
+
 // Keep job fields explicit. Commands, environment and secret names stay on the host.
 func jobRow(j model.Job, m *model.MachineStatus, now time.Time) row {
 	name := j.Kind
@@ -501,7 +522,7 @@ func jobRow(j model.Job, m *model.MachineStatus, now time.Time) row {
 		if j.WorkDir != "" {
 			why = strings.ReplaceAll(why, j.WorkDir, "its folder")
 		}
-		r.Job.Artifacts = "didn't come back: " + clean(why)
+		r.Job.Artifacts = "didn't come back: " + clean(shortPaths(why))
 	}
 	if !j.CreatedAt.IsZero() {
 		r.Job.Created = j.CreatedAt.UnixMilli()

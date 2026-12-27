@@ -589,6 +589,27 @@ func TestQuestionsSayWhatHappensToJobs(t *testing.T) {
 	}
 }
 
+func TestPathsOfAMachineStayOnIt(t *testing.T) {
+	for in, want := range map[string]string{
+		"collect artifacts from win-pc: open /home/someone/.cache/takt/jobs/7/dist/app.txt: permission denied": "collect artifacts from win-pc: open …/app.txt: permission denied",
+		`open C:\Users\Some One\AppData\Local\takt\dist\app 2.txt: Access is denied.`:                          "open …/app 2.txt: Access is denied.",
+		`stat "/Users/someone/dist", then /tmp/x/, lstat D:/work/someone/y`:                                    `stat "…/dist", then …/x, lstat …/y`,
+		"chdir /Users/someone: permission denied":                                                              "chdir a home folder: permission denied",
+		`chdir C:\Users\Some One: Access is denied.`:                                                           "chdir a home folder: Access is denied.",
+		"no file matches dist/*.zip or its folder/out; 3/4 came back":                                          "no file matches dist/*.zip or its folder/out; 3/4 came back",
+		"win-pc:/home/someone/a":           "win-pc:…/a",
+		"get https://example.com/a/b: EOF": "get https://example.com/a/b: EOF",
+	} {
+		if got := shortPaths(in); got != want {
+			t.Errorf("%s\n got %s\nwant %s", in, got, want)
+		}
+	}
+	j := model.Job{ID: "one", State: model.StateDone, WorkDir: "/home/someone/app", ArtifactsMissing: "open /home/someone/app/dist: /Users/someone/Library/Caches/takt/dist: permission denied"}
+	if raw, err := json.Marshal(jobRow(j, nil, time.Now())); err != nil || strings.Contains(string(raw), "someone") {
+		t.Errorf("%v: %s", err, raw)
+	}
+}
+
 func TestJobDetailsSayWhereItRunsAndWhatIsMissing(t *testing.T) {
 	j := model.Job{ID: "one", State: model.StateDone, Machine: "laptop", WorkDir: "/private-field/app", PlaceNote: "on the fallback machine laptop: win-pc is offline",
 		ArtifactsMissing: "no file matches /private-field/app/dist"}

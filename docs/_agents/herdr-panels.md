@@ -242,7 +242,8 @@ prints a single snapshot. Use `takt panel --json fleet` for JSON.
   Each job takes one line. The colored edge shows priority. Select the job
   for its requester, project, features, resources, timing and any wait reason.
   If a [fallback machine]({{ '/add-machines/' | relative_url }}#a-laptop-you-work-on) runs it, **Placed** says why.
-  Raw commands and working directories stay on the host. The queue
+  Raw commands and working directories stay on the host. A message about
+  missing artifacts keeps only the last part of a path. The queue
   sits alongside the machines above 980 px and below them otherwise.
   Its first row stays in place even when no jobs are waiting.
   Select a machine to replace its compact charts with detailed histories
