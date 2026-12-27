@@ -1268,8 +1268,8 @@ func queuedFate(j model.Job, own bool) string {
 // job is still queued, what becomes of it (fate), and what to do next.
 func handBackText(id, why, fate string) string {
 	return fmt.Sprintf("takt: %s is still queued, and only a person can end its wait: %s\n"+
-		"takt: stopped waiting here (exit %d). %s Say so to the person, then takt wait %s for its result, or takt cancel %s to give it up.\n",
-		id, why, exitNeedsPerson, fate, id, id)
+		"takt: stopped waiting here (exit %d). %s Say so to the person, then takt wait %s for its result and takt logs %s for its output, or takt cancel %s to give it up.\n",
+		id, why, exitNeedsPerson, fate, id, id, id)
 }
 
 // cancelOnCtrlC stops job id, until stop is called, when someone presses

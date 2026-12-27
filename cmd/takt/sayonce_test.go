@@ -45,7 +45,7 @@ func TestFirstInSession(t *testing.T) {
 
 func TestHandBackSaysWhyAndWhatToDo(t *testing.T) {
 	got := handBackText("j1", "waits for laptop to run jobs again", queuedFate(model.Job{}, true))
-	for _, want := range []string{"cancelled once nobody has waited for it for 24 hours", "j1 is still queued", "waits for laptop to run jobs again", "exit 75", "takt wait j1", "takt cancel j1"} {
+	for _, want := range []string{"cancelled once nobody has waited for it for 24 hours", "j1 is still queued", "waits for laptop to run jobs again", "exit 75", "takt wait j1 for its result", "takt logs j1 for its output", "takt cancel j1"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("hand-back text lacks %q:\n%s", want, got)
 		}
