@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"takt.now/takt/internal/config"
 )
 
 // Finding is a command that starts heavy work in the agent's session.
@@ -20,9 +22,9 @@ type Finding struct {
 	// More says the command has words that Job's move doesn't, or input: the
 	// job would run without them, so it is named and not started.
 	More bool
-	// JobRun is what that job runs, from takt.yml. Other says it isn't the
-	// command as typed, or that the job gives it variables; Bare that the job
-	// may run outside a container or VM.
+	// JobRun is what that job runs, from takt.yml. Other says it may be another
+	// command than the one typed (runsTyped); Bare that the job may run outside
+	// a container or VM.
 	JobRun      string
 	Other, Bare bool
 	mark        string // what takt.yml says of it (markOf)
@@ -152,10 +154,11 @@ type projectRules struct {
 
 // jobRule is one command under a job's move.
 type jobRule struct {
-	job         string
-	words       []string
-	run, mark   string
-	other, bare bool // Finding.Other and Finding.Bare
+	job       string
+	words     []string // as under move
+	run, mark string
+	starts    []string // run's words, nil when they can't be what was typed (runsTyped)
+	bare      bool     // Finding.Bare
 }
 
 // job is the takt.yml job that words, a command from its program on, start,
@@ -167,7 +170,7 @@ func (k *checker) job(words, env []string, fed bool) *jobRule {
 	}
 	for _, r := range k.project(k.dir).jobs {
 		n := len(r.words)
-		if n == 0 || len(words) < n || strings.TrimPrefix(words[0], "./") != strings.TrimPrefix(r.words[0], "./") || !slices.Equal(words[1:n], r.words[1:]) {
+		if n == 0 || len(words) < n || config.Program(words[0]) != config.Program(r.words[0]) || !slices.Equal(words[1:n], r.words[1:]) {
 			continue
 		}
 		switch {
@@ -284,7 +287,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 					return nil
 				}
 				f := &Finding{Kind: "a project command", Run: k.run(c, start), Env: env, envTyped: typed, What: job.job, Job: job.job, More: k.more,
-					JobRun: job.run, Other: job.other, Bare: job.bare, mark: job.mark, Redirs: c.between(start)}
+					JobRun: job.run, Other: !job.runsTyped(c, i), Bare: job.bare, mark: job.mark, Redirs: c.between(start)}
 				if !k.more {
 					k.placed(f, c, start, depth)
 				}

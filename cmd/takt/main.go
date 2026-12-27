@@ -893,8 +893,8 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	var named *config.Job
 	var err error
 	name := jobWord(args, cmdParts)
-	swapped := *fromHook == "job" || strings.HasPrefix(*fromHook, "job:")
-	bound := *fromHook != "" && (name != "" || swapped || strings.Contains(*fromHook, ":"))
+	bound := *fromHook != "" && (name != "" || *fromHook != "command")
+	swapped := bound && hook.Swapped(*fromHook)
 	if bound {
 		// The hook put a job of takt.yml in place of a command. What it read
 		// there has to hold still, whatever ran since. A command it moved as

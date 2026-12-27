@@ -580,6 +580,16 @@ func (p *ymlParser) job(name string, n *yaml.Node) (Job, error) {
 	return j, nil
 }
 
+// Program is a command's first word without a ./ that makes no difference:
+// ./bin/e2e is bin/e2e. It does for a bare name, which the shell looks for in
+// PATH: ./ls isn't ls.
+func Program(w string) string {
+	if short := strings.TrimPrefix(w, "./"); strings.Contains(short, "/") {
+		return short
+	}
+	return w
+}
+
 // move takes the commands the hook runs as job, each one plain command as it
 // is typed. What can't be one is left out with a warning.
 func (p *ymlParser) move(n *yaml.Node, key, job string) []string {
@@ -593,7 +603,10 @@ func (p *ymlParser) move(n *yaml.Node, key, job string) []string {
 	}
 	var out []string
 	for _, c := range l {
-		words := strings.Fields(strings.TrimPrefix(c, "./"))
+		words := strings.Fields(c)
+		if len(words) > 0 {
+			words[0] = Program(words[0])
+		}
 		typed := strings.Join(words, " ")
 		other, taken := p.moves[typed]
 		switch {
@@ -609,7 +622,7 @@ func (p *ymlParser) move(n *yaml.Node, key, job string) []string {
 				hint = ". What is typed in a folder below goes under move at the top of takt.yml, without the cd"
 			}
 			p.note(p.errf(n, key, "%q is more than one plain command: leave out variables, cd, pipes and redirections, which may stand around it when it is typed%s", c, hint))
-		case words[0] == "takt" || words[0] == "git":
+		case slices.Contains([]string{"takt", "git"}, strings.TrimPrefix(words[0], "./")):
 			p.note(p.errf(n, key, "%q: the hook never moves a %s command", c, words[0]))
 		case taken && other != job:
 			p.note(p.errf(n, key, "%q is job %s's already", c, other))

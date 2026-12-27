@@ -178,6 +178,15 @@ func (c command) texts() []string {
 	return out
 }
 
+// typed are c's words as they stand in the line, quotes and all.
+func (c command) typed() []string {
+	out := make([]string, len(c.words))
+	for i, w := range c.words {
+		out[i] = c.src[w.start:w.end]
+	}
+	return out
+}
+
 // parse splits src into simple commands.
 func parse(src string) []command {
 	var r reader

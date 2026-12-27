@@ -72,8 +72,8 @@ func Bound(said, dir, name string) (*config.Job, error) {
 func BoundIn(said, dir, name string, cfg *config.Config, root string, err error) (*config.Job, error) {
 	const nothing = "Nothing was started. "
 	const again = "type your command again, on a line of its own: the hook then goes by what takt.yml says now."
-	_, mark, _ := strings.Cut(said, ":")
-	if mark == "" || name == "" {
+	kind, mark, _ := strings.Cut(said, ":")
+	if mark == "" || name == "" || kind != kindTyped && kind != kindSwapped {
 		return nil, errors.New("this line doesn't say what takt.yml held when Takt's hook wrote it, as lines from an older Takt don't. " + nothing + "Don't run it again: " + again)
 	}
 	why := "takt.yml isn't what Takt's hook read when it put the job " + brief(name) + " in place of your command: something changed it since, such as a git checkout, a git pull, a cd or a script earlier on the line. " + nothing
@@ -86,7 +86,7 @@ func BoundIn(said, dir, name string, cfg *config.Config, root string, err error)
 		return nil, errors.New(why + "There is no such job here now. To go on, " + again)
 	case runsBare(j):
 		why += "The job may now run without a container or VM around it, with everything the account there can reach. "
-	case now == mark:
+	case now == mark && (Swapped(said) || startsPlainly(cfg, name) != nil):
 		return &j, nil
 	}
 	return nil, errors.New(why + startsLine(&Finding{JobRun: j.Run}) + "If that is what you want, run takt run " + name + ". Otherwise " + again)

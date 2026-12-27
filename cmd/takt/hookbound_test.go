@@ -46,6 +46,17 @@ func hooked(t *testing.T, dir, cmd string, codex bool) string {
 	return line
 }
 
+// taktInPath is a folder with a takt that is this test's own binary.
+func taktInPath(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	script := "#!/bin/sh\nTAKT_TEST_MAIN_ARGS=$(printf '%s\\n' \"$@\" | sed -e 's/[\\\\\"]/\\\\&/g' -e 's/.*/\"&\"/' | paste -sd, - | sed 's/.*/[&]/') exec '" + os.Args[0] + "' '-test.run=^$'\n"
+	if err := os.WriteFile(filepath.Join(bin, "takt"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
 // The hook judges a job before the line runs. A line that changes takt.yml
 // first (git checkout other && ls -la) started whatever was there then: with
 // here, as the person, in the checkout.
@@ -66,11 +77,7 @@ func TestAJobOnlyStartsAsTheHookReadIt(t *testing.T) {
 		sent = append(sent, j)
 		http.Error(w, "got it", http.StatusBadRequest)
 	})
-	bin := t.TempDir()
-	script := "#!/bin/sh\nTAKT_TEST_MAIN_ARGS=$(printf '%s\\n' \"$@\" | sed -e 's/[\\\\\"]/\\\\&/g' -e 's/.*/\"&\"/' | paste -sd, - | sed 's/.*/[&]/') exec '" + os.Args[0] + "' '-test.run=^$'\n"
-	if err := os.WriteFile(filepath.Join(bin, "takt"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	bin := taktInPath(t)
 
 	// What the other branch, the stash, the link and the script hold, when the
 	// job was run and a move for ls -la before.
@@ -219,6 +226,7 @@ func TestAJobOnlyStartsAsTheHookReadIt(t *testing.T) {
 	mark, _, _ = strings.Cut(mark, " ")
 	for _, args := range [][]string{
 		{"--from-hook", "job", "look"}, {"--from-hook", "command", "look"}, {"--from-hook", "job:", "look"}, {"--from-hook", "x", "look"},
+		{"--from-hook", "x:" + mark, "look"}, {"--from-hook", "x", "--", "touch", "ran"},
 		{"--from-hook", "job:" + mark[1:], "look"}, {"--from-hook", "command:" + strings.Repeat("0", len(mark)), "look"},
 		{"--from-hook", "job:" + mark, "gone"},
 		{"--from-hook", "job:" + mark, "--", "touch", "ran"}, {"--from-hook", "job:" + mark, "touch ran"}, {"--from-hook", "job", "--", "touch", "ran"},

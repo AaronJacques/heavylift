@@ -53,6 +53,8 @@ With [the hook](/hook/), a command under a job's `move` becomes that job, and an
 - The line says what the hook read in `takt.yml`, and `takt run` starts the job only while that still holds. When the line itself changes `takt.yml` first (`git checkout other && ls`, `git pull`, a script, a `cd` through a link), nothing starts, and `takt run` ends with exit code 4. A line without this mark, from an older Takt, doesn't start either. A command that the hook moves as typed needs no mark: it stands in the line, and `takt.yml` can't replace it.
 - When no coordinator answers, a job that runs another command than the one typed doesn't run in the checkout instead.
 
+A job counts as the command typed only when that is certain: its `run` has the same words, one plain command without variables, patterns, comments or a second command, and the first word starts the same file. `./ls` isn't `ls`. It counts as another command too when the job has `env`, or when the line itself may give a name another meaning first, with `PATH`, an alias, a function, `source` or `eval`.
+
 **What remains:** three things in a repository reach further than its own files. They hold for every `takt run` in the project, also for one the hook put in place of a test or of a command under `move`, and the notice doesn't mention them. So look at them first.
 
 - **`secrets`** are read on this computer, as you, before the job is sent. A value with `$(command)` runs that command here, outside any container, and `NAME:` or `from_env` takes a variable from your environment and gives it to the job, which has network access. They are read when `takt run` starts: after `git checkout other && npm test`, those of `other` count, not the ones you looked at.

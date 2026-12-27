@@ -398,6 +398,11 @@ func TestLoadYAMLJobMove(t *testing.T) {
 	if got := cfg.Jobs["e2e"].Move; !reflect.DeepEqual(got, []string{"npm run e2e"}) || cfg.Jobs["lint"].Move != nil || len(cfg.Warnings) != 0 {
 		t.Errorf("one: %q, warnings %q", got, cfg.Warnings)
 	}
+	// ./ls is another program than ls, and ./bin/ls the same as bin/ls.
+	cfg = load("jobs:\n  unit: { run: npm test, move: [ls -la, ./ls -la, bin/ls, ./bin/ls] }\n")
+	if got := cfg.Jobs["unit"].Move; !reflect.DeepEqual(got, []string{"ls -la", "./ls -la", "bin/ls"}) || len(cfg.Warnings) != 0 {
+		t.Errorf("with ./: %q, warnings %q", got, cfg.Warnings)
+	}
 	// What can't be a job's command is left out and named, with its line. It
 	// is no error: that would stop every takt run in the project, the line
 	// the hook puts in place of an agent's command included.
@@ -413,6 +418,7 @@ func TestLoadYAMLJobMove(t *testing.T) {
 		`CI=1 npm run e2e`:             "is more than one plain command",
 		`takt run e2e`:                 "the hook never moves a takt command",
 		`git push`:                     "the hook never moves a git command",
+		`./git push`:                   "the hook never moves a ./git command",
 		`npm  test`:                    "is job unit's already",
 		`[npm run e2e, npm run "x*y"]`: "has a wildcard",
 	} {

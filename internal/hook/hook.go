@@ -258,8 +258,7 @@ func rulesAt(dir string) (r projectRules) {
 		}
 		for _, typed := range j.Move {
 			if cmds := parse(typed); len(cmds) == 1 {
-				other := strings.TrimPrefix(strings.TrimSpace(j.Run), "./") != strings.TrimPrefix(strings.TrimSpace(typed), "./") || len(j.Env) > 0
-				r.jobs = append(r.jobs, jobRule{name, cmds[0].texts(), j.Run, mark, other, runsBare(j)})
+				r.jobs = append(r.jobs, jobRule{name, cmds[0].texts(), j.Run, mark, startsPlainly(cfg, name), runsBare(j)})
 			}
 		}
 	}
@@ -470,9 +469,9 @@ func Rewrite(command string, f *Finding, project string) (string, bool) {
 	// takt run --from-hook job never falls back to this checkout: what it
 	// runs isn't what the agent typed. Neither starts a job when takt.yml
 	// changes before its turn (Bound).
-	fromHook := "command"
+	fromHook := kindTyped
 	if f.Other {
-		fromHook = "job"
+		fromHook = kindSwapped
 	}
 	if f.Job != "" {
 		fromHook += ":" + f.mark
