@@ -61,12 +61,14 @@ func TestTheGuideFindsWhatWouldGo(t *testing.T) {
 	search := guideBlock(t, "git ls-files -z")
 	names := []string{"schlüssel-küche.p12", `a "b".pem`}
 	samples := map[string][]string{
-		".env*": {".env", ".env.production"}, "*.env": {"prod.env"}, ".secret*": {".secret.local"}, ".netrc": {".netrc"},
+		".env*": {".env", ".env.production"}, "*.env": {"prod.env"}, "*.env.local": {"prod.env.local"}, ".secret*": {".secret.local"}, ".netrc": {".netrc"},
 		"*[Ss]ecret*.json": {"client_secret.json", "client_secret_1-a.apps.example.com.json", "secrets.json"}, "*[Ss]ecret*.y*ml": {"secrets.yml", "appSecrets.yaml"},
 		"*[Ss]ecret*.toml": {"secrets.toml"}, "*[Ss]ecret*.properties": {"secrets.properties"}, "*[Ss]ecret*.csv": {"secret.csv"}, "*[Ss]ecret*.txt": {"deploy-secret.txt"},
 		"*[Cc]redential*.json": {"credentials.json", "my-Credential-1.json"}, "*[Cc]redential*.y*ml": {"credentials.yml", "credentials.yaml"},
 		"*[Cc]redential*.toml": {"credentials.toml"}, "*[Cc]redential*.properties": {"credentials.properties"}, "*[Cc]redential*.csv": {"credentials.csv"}, "*[Cc]redential*.txt": {"credentials.txt"},
 		".aws/": {".aws/credentials"}, "*[Ss]ervice*[Aa]ccount*.json": {"service-account.json", "service_account.json", "serviceAccountKey.json"},
+		"*[Kk]ey.json": {"key.json", "new-key.json", "sa-private-key.json", "privateKey.json"}, "*[Kk]eyfile*.json": {"keyfile.json", "gcp-Keyfile-1.json"},
+		"*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json": {"demo-project-0f9a1b2c3d4e.json"},
 		"*adminsdk*.json": {"demo-firebase-adminsdk-x1.json"}, "id_rsa": {"id_rsa"}, "id_ecdsa": {"id_ecdsa"}, "id_ed25519": {"id_ed25519"},
 		"*.pem": {"a.pem"}, "*.key": {"a.key"}, "*.p8": {"a.p8"}, "*.p12": {"a.p12"}, "*.pfx": {"a.pfx"}, "*.jks": {"a.jks"}, "*.keystore": {"app.keystore"},
 	}

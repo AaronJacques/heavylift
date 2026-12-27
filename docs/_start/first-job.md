@@ -123,6 +123,7 @@ A job gets every file git tracks **with the whole history** of your branch and o
    .env*
    !.env.example
    *.env
+   *.env.local
    .secret*
    *[Ss]ecret*.json
    *[Ss]ecret*.y*ml
@@ -138,6 +139,9 @@ A job gets every file git tracks **with the whole history** of your branch and o
    *[Cc]redential*.txt
    *[Ss]ervice*[Aa]ccount*.json
    *adminsdk*.json
+   *[Kk]ey.json
+   *[Kk]eyfile*.json
+   *-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json
    .aws/
    .netrc
    id_rsa
@@ -152,12 +156,12 @@ A job gets every file git tracks **with the whole history** of your branch and o
    *.keystore
    ```
 
-   `.gitignore` does nothing for a file git already tracks. If one of these names is a harmless file, take it out of the list again with `!`: git says nothing about a new file that it ignores. The list leaves out what the search below finds too, but what may belong in git: code such as `secrets.ts`, everything in a folder named `secrets`, and production settings. Add such a folder yourself if it holds values. An `.npmrc` belongs in git only without a token: `${NPM_TOKEN}` in its place is fine. Otherwise it goes under `exclude`, or in this list.
+   `.gitignore` does nothing for a file git already tracks. If one of these names is a harmless file, take it out of the list again with `!`: git says nothing about a new file that it ignores. The pattern with the twelve characters is for downloaded Google keys, `<project>-<key id>.json`, and hides `<uuid>.json` as well. The list leaves out what the search below finds too, but what may belong in git: code such as `secrets.ts`, everything in a folder named `secrets`, and production settings. Add such a folder yourself if it holds values. An `.npmrc` belongs in git only without a token: `${NPM_TOKEN}` in its place is fine. Otherwise it goes under `exclude`, or in this list. A key can have any name, so no list of names is complete: keep keys outside the checkout.
 
 2. Look at what would go. The first command lists files by name, the second those that your branch and the default branch have or ever had, the third files with a key inside, the fourth files that have or had one in that history. They print names only: never print the content. Read the whole first list once without the filter. The history of a big project takes a while:
 
    ```sh
-   names='(^|/)\.env|\.env$|secret|credential|service.*account|adminsdk|prod|(^|/)(\.netrc|\.npmrc|id_(rsa|ecdsa|ed25519))$|\.(pem|key|p8|p12|pfx|jks|keystore)$'
+   names='(^|/)\.env|\.env(\.local)?$|secret|credential|service.*account|adminsdk|prod|key\.json$|keyfile.*\.json$|-[0-9a-f]{12}\.json$|(^|/)(\.netrc|\.npmrc|id_(rsa|ecdsa|ed25519))$|\.(pem|key|p8|p12|pfx|jks|keystore)$'
    keys='PRIVATE KEY-----|AKIA[0-9A-Z]{16}|"private_key"|_authToken=[^$]'
    base=$(git rev-parse -q --verify origin/HEAD || git rev-parse -q --verify origin/main || git rev-parse -q --verify origin/master)
    git ls-files -z -co --exclude-standard --deduplicate | tr '\0' '\n' | grep -iE "$names"
