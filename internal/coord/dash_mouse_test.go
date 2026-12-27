@@ -321,6 +321,75 @@ func TestTheDashboardAnswersAClickAtOnce(t *testing.T) {
 	}
 }
 
+// A press holds updates back only while it can still become a click, and never
+// for good: the page may not hear how it ended.
+func TestAPressNeverStopsTheDashboard(t *testing.T) {
+	open, url := realBrowser(t), busyDashboard(t)
+	for name, c := range map[string]struct {
+		button string
+		modify int // 2 is Ctrl
+		end    string
+		after  time.Duration
+	}{
+		"the right button":      {button: "right"},
+		"the middle button":     {button: "middle"},
+		"Ctrl, a Mac's menu":    {button: "left", modify: 2},
+		"a menu opened":         {button: "left", end: `held.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))`},
+		"another window's turn": {button: "left", end: `window.dispatchEvent(new FocusEvent('blur'))`},
+		"no word of its end":    {button: "left", after: 9 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := open(t, url, 900)
+			p.js(busyPC)
+			p.click(`[data-job-id="r1"] .jrow-name`)
+			at := p.at(`[data-job-act="log"][data-job="r1"]`)
+			p.mouse("mouseMoved", at, 0)
+			p.js(`(window.held = document.querySelector('[data-job-act="log"][data-job="r1"]'), document.querySelector('[data-job-act="cancel"][data-job="r1"]').focus())`)
+			p.call("Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": at.X, "y": at.Y, "button": c.button, "modifiers": c.modify, "clickCount": 1})
+			update := `show(st => { st.running[0].started_at = new Date(Date.now() - 90000).toISOString(); })`
+			if c.end != "" || c.after != 0 {
+				p.js(update)
+				time.Sleep(c.after)
+				if p.js(`held.isConnected`) != true {
+					t.Fatal("an update replaced the pressed button")
+				}
+				if c.end != "" {
+					p.js(c.end)
+				}
+			} else {
+				p.js(update)
+			}
+			// No other update comes: it draws the last one by itself.
+			p.until(`!held.isConnected`)
+			p.js(`(window.held = document.querySelector('[data-job-act="log"][data-job="r1"]'), show(st => { st.running[0].started_at = new Date(Date.now() - 180000).toISOString(); }))`)
+			if p.js(`held.isConnected`) != false {
+				t.Error("the update after that wasn't drawn")
+			}
+		})
+	}
+}
+
+// The space bar clicks once it is let go, on the button it was pressed on.
+func TestAnUpdateNeverTakesTheSpaceBarsButton(t *testing.T) {
+	open, url := realBrowser(t), busyDashboard(t)
+	p := open(t, url, 900)
+	p.js(busyPC)
+	p.js(`answers['/log'] = { offset: 0, next: 4, size: 4, state: 'done', text: 'one\n' }`)
+	p.click(`[data-job-id="r1"] .jrow-name`)
+	p.js(`(window.held = document.querySelector('[data-job-act="log"][data-job="r1"]'), held.focus())`)
+	space := map[string]any{"type": "keyDown", "key": " ", "code": "Space", "text": " ", "windowsVirtualKeyCode": 32}
+	p.call("Input.dispatchKeyEvent", space)
+	space["autoRepeat"] = true
+	p.call("Input.dispatchKeyEvent", space)
+	p.js(`show(st => { st.running[0].started_at = new Date(Date.now() - 90000).toISOString(); })`)
+	if p.js(`held.isConnected`) != true {
+		t.Error("an update replaced the pressed button")
+	}
+	p.call("Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": " ", "code": "Space", "windowsVirtualKeyCode": 32})
+	p.until(`!held.isConnected && document.querySelector('[data-job-act="log"][data-job="r1"]').getAttribute('aria-pressed') === 'true'`)
+}
+
 // Who uses the keyboard keeps their place when an update redraws the rows.
 func TestTheDashboardKeepsTheKeyboardsPlace(t *testing.T) {
 	open, url := realBrowser(t), busyDashboard(t)

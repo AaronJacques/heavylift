@@ -202,6 +202,9 @@ async function openJob(page, id) {
 
 // Each in a page of its own, so they run side by side.
 describe("the Orca panel", { skip, concurrency: 4 }, () => {
+  // What the log of a running job answers next.
+  const part = (offset, text, more = {}) => ({ stdout: JSON.stringify({ offset, next: offset + text.length, size: offset + text.length, state: "running", text, open: "", ...more }) });
+
   test("a double click never answers the question it opened, at any width", async t => {
     // Two menus' switches at different heights: wherever the answer lands.
     for (const machine of ["coordinator", "win-pc"]) {
@@ -305,6 +308,56 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     await page.until(`!!document.querySelector('[data-id="confirm"]')`, "the question");
   });
 
+  test("a press never stops the panel", async t => {
+    const redraw = "document.documentElement.classList.toggle('dark')"; // the theme is drawn anew at once
+    await Promise.all([
+      ["the right button", { button: "right" }],
+      ["the right button in a log", { button: "right" }, { log: true }],
+      ["the middle button", { button: "middle" }],
+      ["Ctrl, a Mac's menu", { button: "left", modifiers: 2 }],
+      ["a menu opened", { button: "left" }, { end: "held.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))" }],
+      ["another window's turn", { button: "left" }, { end: "window.dispatchEvent(new FocusEvent('blur'))" }],
+      ["no word of its end", { button: "left" }, { after: 9000 }],
+      ["no word of its end in a log", { button: "left" }, { log: true, after: 9000 }],
+    ].map(async ([what, mouse, { log, end, after } = {}]) => {
+      const page = await open(t, { answers: { logs: part(0, "one\ntwo\n", { state: "done" }) } });
+      await openJob(page, A);
+      if (log) {
+        await page.click(`log-${A}`);
+        await page.until("!!document.querySelector('.joblog')?.textContent");
+      }
+      const at = await page.at(log ? ".joblog" : `cancel-${A}`);
+      await page.move(at);
+      await page.js(`(window.held = document.querySelector('[data-id="cancel-${A}"]'), document.querySelector('[data-id="log-${A}"]').focus())`);
+      await page.call("Input.dispatchMouseEvent", { ...at, ...mouse, clickCount: 1, type: "mousePressed" });
+      await page.js(redraw);
+      if (end || after) {
+        await wait(after || 50);
+        assert.ok(await page.js("held.isConnected"), what + ": while it is pressed");
+        if (end) await page.js(end);
+      }
+      // No click and no other key: it goes on by itself.
+      await page.until("!held.isConnected", what);
+      await page.js(`window.held = document.querySelector('[data-id="cancel-${A}"]')`);
+      await page.js(redraw);
+      await page.until("!held.isConnected", what + ", the next one");
+    }));
+  });
+
+  test("a refresh never takes the button the space bar is on", async t => {
+    const page = await open(t);
+    await page.click("settings-win-pc");
+    await page.at("jobs");
+    const space = { key: " ", code: "Space", windowsVirtualKeyCode: 32 };
+    await page.js(`(window.held = document.querySelector('[data-id="jobs"]'), held.focus())`);
+    for (const autoRepeat of [false, true]) await page.call("Input.dispatchKeyEvent", { ...space, type: "keyDown", text: " ", autoRepeat });
+    await page.js("document.documentElement.classList.toggle('dark')");
+    await wait(50);
+    assert.ok(await page.js("held.isConnected"), "while it is pressed");
+    await page.call("Input.dispatchKeyEvent", { ...space, type: "keyUp" });
+    await page.until(`!!document.querySelector('[data-id="confirm"]')`, "the question");
+  });
+
   test("a refusal is shown as one, and a success isn't", async t => {
     const page = await open(t, { answers: { move: { code: 1, stderr: "takt: the queue changed, look again\n" }, sleep: () => { page.fleet.rows[1].badge = "asleep"; return sleeping; } } });
     const sleeping = { stdout: "takt: win-pc is going to sleep. 1 --here job was ended, and doesn't run again by itself (20260101-000000-0000000e). Run jobs here is off there now. takt wake win-pc brings it back, and takt machine set win-pc --jobs on lets it run jobs again.\n" };
@@ -362,9 +415,6 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     await wait(100);
     assert.deepEqual(page.ran(), ["sleep win-pc --requeue", "accounts use claude home"]);
   });
-
-  // What the log of a running job answers next.
-  const part = (offset, text, more = {}) => ({ stdout: JSON.stringify({ offset, next: offset + text.length, size: offset + text.length, state: "running", text, open: "", ...more }) });
 
   test("text marked in a log and the keyboard's place in it outlive the refreshes", async t => {
     let size = 0;

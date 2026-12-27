@@ -1028,14 +1028,26 @@ let drawn = ''
 // A click counts only on the button it began on, so nothing is redrawn while
 // one is pressed, nor while text is being marked in a log. On a busy page the
 // next press can begin before the last one's click is drawn, so a release ends
-// only the press it belongs to.
+// only the press it belongs to. Not every press has an end the page hears of
+// (a menu opens, another window comes up), so it holds a redraw back for ten
+// seconds at most.
 let pressed: object | null = null
-document.addEventListener('pointerdown', e => { pressed = (e.target as Element).closest?.('button, .joblog') ? {} : null }, true)
-for (const kind of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(kind, e => {
-  const press = pressed
+function press(on: unknown) {
+  const now = pressed = on ? {} : null
+  if (now) setTimeout(() => {
+    if (pressed !== now) return
+    pressed = null
+    render()
+  }, 10000)
+}
+document.addEventListener('pointerdown', e => press(e.button === 0 && !e.ctrlKey && (e.target as Element).closest?.('button, .joblog')), true)
+// The space bar presses a button until it is let go. Enter clicks at once.
+document.addEventListener('keydown', e => { if (e.key === ' ' && !e.repeat) press((e.target as Element).closest?.('button')) }, true)
+for (const kind of ['pointerup', 'pointercancel', 'keyup', 'contextmenu', 'blur']) window.addEventListener(kind, e => {
+  const over = pressed
   // A press takes the focus from another button, which is a blur too.
-  if (press && (kind !== 'blur' || e.target === window)) setTimeout(() => {
-    if (pressed === press) pressed = null
+  if (over && (kind !== 'blur' || e.target === window) && (kind !== 'keyup' || (e as KeyboardEvent).key === ' ')) setTimeout(() => {
+    if (pressed === over) pressed = null
     render()
   })
 }, true)
