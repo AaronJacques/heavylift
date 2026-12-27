@@ -392,6 +392,16 @@ func TestAnExcludedFilesPastIsFoundInEveryCommit(t *testing.T) {
 			git("commit", "-qm", "key")
 			git("reset", "-q", "--hard", main)
 		},
+		"a merge under way, of what git pull <url> got": func(git func(...string) string, main string) {
+			git("commit", "-qm", "key")
+			git("rm", "-qr", "deep")
+			git("commit", "-qm", "gone")
+			next := git("rev-parse", "HEAD")
+			git("checkout", "-q", main)
+			git("branch", "-qD", "next")
+			git("reflog", "expire", "--expire=now", "--all")
+			git("merge", "-q", "--no-ff", "--no-commit", next)
+		},
 		"another branch, before the first commit here": func(git func(...string) string, main string) {
 			git("commit", "-qm", "key")
 			git("checkout", "-q", "--orphan", "fresh")

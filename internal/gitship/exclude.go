@@ -633,7 +633,7 @@ func (e Excludes) pastContent(repoRoot string, env []string, hit map[string]bool
 	}
 	env = append(slices.Clone(env), "GIT_NO_LAZY_FETCH=1")
 	was := map[string][]string{} // the blobs that go, by a name they were under
-	err := history(repoRoot, env, everyCommit(), func(p, blob string) {
+	err := history(repoRoot, env, everyCommit(repoRoot), func(p, blob string) {
 		if goes[blob] && (hit[p] || !here[p]) && !slices.Contains(was[p], blob) {
 			was[p] = append(was[p], blob)
 		}

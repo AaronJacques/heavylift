@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -120,6 +121,59 @@ func TestASnapshotWithANewPrivateKeyIsRefused(t *testing.T) {
 		_, err := TakeSnapshot(dir, nil)
 		refusedFor(t, err, []string{"prod.json"}, one)
 	})
+}
+
+// A key that a merge, a cherry-pick or a rebase brings in is committed, on
+// another branch. One in a commit that was undone may be a real one.
+func TestAKeyThatIsComingInIsKnown(t *testing.T) {
+	key := newKey(t)
+	for name, c := range map[string]struct {
+		do      func(git func(...string) string, stops func(...string))
+		refused []string
+	}{
+		"merge":       {do: func(_ func(...string) string, stops func(...string)) { stops("merge", "side") }},
+		"cherry-pick": {do: func(_ func(...string) string, stops func(...string)) { stops("cherry-pick", "side") }},
+		"rebase": {do: func(git func(...string) string, stops func(...string)) {
+			git("checkout", "-q", "side")
+			stops("rebase", "-")
+		}},
+		"undone": {do: func(git func(...string) string, _ func(...string)) {
+			git("checkout", "-q", "side")
+			git("reset", "-q", "--soft", "HEAD~1")
+		}, refused: []string{"test/dev.pem"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, git, put := excludeRepo(t, map[string]string{"a.txt": "a\n"})
+			git("checkout", "-qb", "side")
+			put("test/dev.pem", key)
+			put("a.txt", "side\n")
+			git("add", "-A")
+			git("commit", "-qm", "side")
+			git("checkout", "-q", "-")
+			put("a.txt", "main\n")
+			git("commit", "-qam", "main")
+			// stops runs a git command that ends in a conflict.
+			stops := func(args ...string) {
+				t.Helper()
+				out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
+				if err == nil || !strings.Contains(string(out), "CONFLICT") {
+					t.Fatalf("git %v: %v %s", args, err, out)
+				}
+			}
+			c.do(git, stops)
+			if _, err := os.Stat(filepath.Join(dir, "test", "dev.pem")); err != nil {
+				t.Fatal(err)
+			}
+			_, err := TakeSnapshot(dir, nil)
+			refusedFor(t, err, c.refused, key)
+			if c.refused == nil {
+				// Another one beside it isn't.
+				put("prod.pem", newKey(t))
+				_, err = TakeSnapshot(dir, nil)
+				refusedFor(t, err, []string{"prod.pem"}, key)
+			}
+		})
+	}
 }
 
 // refusedFor checks that err names files, says what an agent needs to know,

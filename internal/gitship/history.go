@@ -239,11 +239,28 @@ func EveryFile(repoRoot string) ([]string, error) {
 // a tag or another ref has, the stashes, and what was amended or dropped, for
 // as long as git's reflogs name it.
 func EveryContent(repoRoot string) ([]File, error) {
-	return PastFiles(repoRoot, everyCommit()...)
+	return PastFiles(repoRoot, everyCommit(repoRoot)...)
 }
 
-// everyCommit are the revs that name the commits EveryContent speaks of.
-func everyCommit() []string { return []string{"--all", "--reflog"} }
+// everyCommit are the revs that name the commits EveryContent speaks of. One
+// coming in may be on none of git's refs, after git pull <url>.
+func everyCommit(repoRoot string) []string {
+	return append([]string{"--all", "--reflog"}, comingIn(repoRoot)...)
+}
+
+// comingIn are the commits that a merge, cherry-pick or rebase under way in
+// repoRoot takes in: what they have is committed, though not here yet.
+func comingIn(repoRoot string) []string {
+	out, _ := pipeGitEnv(repoRoot, append(OwnEnv(), "GIT_NO_LAZY_FETCH=1"), strings.NewReader("MERGE_HEAD^{commit}\nCHERRY_PICK_HEAD^{commit}\nREBASE_HEAD^{commit}\n"),
+		"cat-file", "--batch-check=%(objecttype) %(objectname)")
+	var commits []string
+	for l := range strings.Lines(out) {
+		if sha, ok := strings.CutPrefix(strings.TrimSpace(l), "commit "); ok {
+			commits = append(commits, sha)
+		}
+	}
+	return commits
+}
 
 // FilesOnDisk are the files in repoRoot: versioned, new and ignored ones. Of
 // another repository in it, a submodule or not, there is only the folder.
