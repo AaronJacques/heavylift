@@ -371,10 +371,13 @@ func fleet(st model.StatusSummary, now time.Time) snapshot {
 	s.Wait = "wait p50 " + fleetDuration(time.Duration(st.MedianSubmitSec*1e9)) + " · p90 " + fleetDuration(time.Duration(st.P90SubmitSec*1e9))
 	s.dashboard(st, now)
 	hosts := make(map[string]*model.MachineStatus)
-	busy := make(map[string]int)
+	busy, here := make(map[string]int), make(map[string]int)
 	for _, j := range st.Running {
 		if j.AttachedTo == "" {
 			busy[j.Machine]++
+			if j.Here {
+				here[j.Machine]++
+			}
 		}
 	}
 	for i := range st.Machines {
@@ -385,7 +388,7 @@ func fleet(st model.StatusSummary, now time.Time) snapshot {
 			state = m.MachineState()
 		}
 		r := row{Group: model.MachineGroup(state), Host: machinePanelFor(*m), Kind: "machine", Cores: m.Cores, TotalMB: m.MemTotalMB, Title: clean(m.Name), Subtitle: join(m.OS, m.Arch, count(m.RunningJobs, "job")), Badge: clean(state), Highlight: state == model.StateReady}
-		r.Host.asks(*m, busy[m.Name], st.JobActions)
+		r.Host.asks(*m, busy[m.Name], here[m.Name], st.JobActions)
 		if !m.Online && !m.AsleepSince.IsZero() {
 			r.At = m.AsleepSince.UnixMilli()
 			r.Badge = "Asleep"

@@ -306,7 +306,7 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
   });
 
   test("a refusal is shown as one, and a success isn't", async t => {
-    const page = await open(t, { answers: { move: { code: 1, stderr: "takt: the queue changed, look again\n" }, sleep: { stdout: "takt: win-pc is going to sleep.\n" } } });
+    const page = await open(t, { answers: { move: { code: 1, stderr: "takt: the queue changed, look again\n" }, sleep: { stdout: "takt: win-pc is going to sleep. 1 --here job was ended, and doesn't run again by itself (20260101-000000-0000000e). Run jobs here is off there now. takt wake win-pc brings it back, and takt machine set win-pc --jobs on lets it run jobs again.\n" } } });
     await openJob(page, B);
     await page.click(`down-${B}`);
     await page.until(`document.querySelector('.job.open [role="status"].amber')?.innerText.includes("the queue changed, look again")`, "the refusal in amber");
@@ -314,7 +314,7 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     await page.click("sleep");
     await wait(700);
     await page.click("confirm");
-    await page.until(`document.querySelector('[data-id="lane-win-pc"] [role="status"].muted')?.innerText.includes("is going to sleep")`, "what sleep did");
+    await page.until(`document.querySelector('[data-id="lane-win-pc"] [role="status"].muted')?.innerText.includes("(20260101-000000-0000000e). Run jobs here is off there now.")`, "what sleep did, and the job it ended");
   });
 
   test("a Fleet command that ends leaves the Accounts tab's question alone", async t => {

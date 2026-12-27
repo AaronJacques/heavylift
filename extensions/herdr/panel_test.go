@@ -561,6 +561,19 @@ func TestQuestionsSayWhatHappensToJobs(t *testing.T) {
 	if !strings.HasPrefix(h.SleepAsk, "1 running job goes back to the queue and starts over.") {
 		t.Fatal(h.SleepAsk)
 	}
+	// A --here job would run a second time from the queue, so it ends.
+	here, too := job("h"), job("i")
+	here.Here, too.Here = true, true
+	h, _ = ask(pc, job("a"), here)
+	if h.JobsOffAsk != "1 running job goes back to the queue and starts over. 1 --here job ends and doesn't run again by itself." || !strings.HasPrefix(h.SleepAsk, h.JobsOffAsk+" Run jobs here stays off") {
+		t.Fatal(h.JobsOffAsk, h.SleepAsk)
+	}
+	if h, _ = ask(pc, here, too); h.JobsOffAsk != "2 --here jobs end and don't run again by themselves." || !h.Requeue {
+		t.Fatal(h.JobsOffAsk)
+	}
+	if h = fleet(model.StatusSummary{Machines: []model.MachineStatus{pc}, Running: []model.Job{here}}, time.Now()).Rows[0].Host; h.JobsOffAsk != "1 running job goes back to the queue and starts over." {
+		t.Fatal("an older coordinator runs it again: " + h.JobsOffAsk)
+	}
 	pc.Online = false
 	h, rows = ask(pc, job("a"))
 	if h.JobsOffAsk != "Takt can't reach it, and 1 job may still run there, so Takt doesn't start it twice." || !strings.HasPrefix(rows[0].Ask, "Takt can't reach win-pc: it gives the job up now") {

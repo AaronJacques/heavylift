@@ -1462,17 +1462,25 @@ function standInWords(names) {
 }
 // sleepQuestion is what to know before a machine sleeps, "" for one whose
 // sleep changes nothing for its jobs.
-function sleepQuestion(m, n) {
+function sleepQuestion(m, jobs) {
   const { paused, draining } = machineState(m);
-  if (!n && !paused && !draining) return '';
-  const back = n ? `${n === 1 ? '1 running job goes back to the queue and starts' : n + ' running jobs go back to the queue and start'} over. Run jobs here stays off until you turn it on.` : '';
-  return [back, standInWords(m.stand_ins)].filter(Boolean).join(' ');
+  if (!jobs.length && !paused && !draining) return '';
+  return [stopsSay(jobs), jobs.length && 'Run jobs here stays off until you turn it on.', standInWords(m.stand_ins)].filter(Boolean).join(' ');
+}
+// stopsSay is what becomes of a machine's jobs as it stops running them: a
+// --here job would run a second time from the queue, so it ends.
+function stopsSay(jobs) {
+  const here = jobs.filter(j => j.here).length, n = jobs.length - here;
+  return [n && `${n === 1 ? '1 running job goes back to the queue and starts' : n + ' running jobs go back to the queue and start'} over.`,
+    here && (here === 1 ? "1 --here job ends and doesn't run again by itself." : `${here} --here jobs end and don't run again by themselves.`)].filter(Boolean).join(' ');
 }
 // jobsOffSay is what turning a machine's jobs off did, "" for nothing.
 function jobsOffSay(name, out) {
   const back = out.requeued ? `${out.requeued === 1 ? '1 job' : out.requeued + ' jobs'} went back to the queue.` : '';
-  const held = out.held || [];
-  return [back, held.length && `Takt can't reach ${name}, and ${held.length === 1 ? '1 job may still run there, so Takt doesn\'t start it twice. Cancel it to give it up' : held.length + ' jobs may still run there, so Takt doesn\'t start them twice. Cancel one to give it up'}: ${held.join(', ')}`].filter(Boolean).join(' ');
+  const held = out.held || [], gone = out.ended || [];
+  // The words of takt sleep --requeue (EndedWords).
+  const ended = gone.length && `${gone.length === 1 ? "1 --here job was ended, and doesn't run again by itself" : gone.length + " --here jobs were ended, and don't run again by themselves"} (${gone.join(', ')}).`;
+  return [back, ended, held.length && `Takt can't reach ${name}, and ${held.length === 1 ? '1 job may still run there, so Takt doesn\'t start it twice. Cancel it to give it up' : held.length + ' jobs may still run there, so Takt doesn\'t start them twice. Cancel one to give it up'}: ${held.join(', ')}`].filter(Boolean).join(' ');
 }
 // Turn Use off or on. Turning it off sends the jobs running
 // there back to the queue, so another machine takes them.
@@ -1588,7 +1596,7 @@ document.addEventListener('click', (e) => {
     patchMachine(name, { asleep_since: new Date().toISOString(), state: 'asleep' });
     return { text: [`${name} is asleep.`, jobsOffSay(name, out), out.jobs_off && 'Run jobs here is off.'].filter(Boolean).join(' '), asleep: 'soon' };
   });
-  const say = sleepQuestion(m, jobsOf(name).length);
+  const say = sleepQuestion(m, jobsOf(name));
   if (say) ask('m:' + name, `Put ${name} to sleep? ${say}`, 'Sleep', 'Leave it awake', go);
   else go();
 }, true);

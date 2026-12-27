@@ -679,14 +679,14 @@ test("a Fleet command that ends leaves the Accounts tab's question alone", async
 test("a machine sleeps under its jobs only once they are back in the queue", async () => {
   for (const [data, want, note] of [[{}, "sleep win-pc --requeue remote", "1 running job goes back."], [{job_actions:false}, "sleep win-pc remote", ""]]) {
     const {view, cx, row, ran, confirm, host} = await managed(data);
-    host.answers.sleep = {code:0, stdout:"takt: win-pc is going to sleep. The job it ran went back to the queue. Run jobs here is off there now. takt wake win-pc brings it back, and takt machine set win-pc --jobs on lets it run jobs again.\n"};
+    host.answers.sleep = {code:0, stdout:"takt: win-pc is going to sleep. The job it ran went back to the queue. 1 --here job was ended, and doesn't run again by itself (20260101-000000-0000000e). Run jobs here is off there now. takt wake win-pc brings it back, and takt machine set win-pc --jobs on lets it run jobs again.\n"};
     view.sleep(row("win-pc"), cx);
     assert.equal(view.pending.title, "Put win-pc to sleep?");
     assert.equal(view.pending.note, note);
     await confirm();
     assert.deepEqual(ran(), [want]);
     const {bad, text} = view.said.get("m:win-pc");
-    assert.deepEqual([bad, text], [false, "win-pc is going to sleep. The job it ran went back to the queue. Run jobs here is off there now."]);
+    assert.deepEqual([bad, text], [false, "win-pc is going to sleep. The job it ran went back to the queue. 1 --here job was ended, and doesn't run again by itself (20260101-000000-0000000e). Run jobs here is off there now."]);
     for (const [online, said] of [[true, true], [false, true], [true, false]]) {
       row("win-pc").host.online = online;
       view.watchWaking();

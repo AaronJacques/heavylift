@@ -364,6 +364,35 @@ func TestTheDashboardForgetsASleepThatIsOver(t *testing.T) {
 	}
 }
 
+// A --here job would run a second time from the queue, so it ends: the
+// question says so before, and the answer names it.
+func TestTheDashboardNamesTheHereJobsThatEnd(t *testing.T) {
+	open, url := realBrowser(t), busyDashboard(t)
+	p := open(t, url, 900)
+	p.js(busyPC)
+	p.js(`show(st => { st.running[1].here = true; })`)
+	note := `document.querySelector('.lane[data-machine="win-pc"] .note-slot').innerText`
+	p.js(`answers['/api/sleep'] = { machine: 'win-pc', asleep: true, requeued: 1, ended: ['r2'], jobs_off: true }`)
+	p.click(`[data-menu="win-pc"]`)
+	if got, _ := p.js(`document.querySelector('.lane[data-machine="win-pc"] .menu-slot').innerText`).(string); !strings.Contains(got, "to run elsewhere. --here jobs end") {
+		t.Errorf("the menu says %q", got)
+	}
+	p.click(`[data-sleep="win-pc"]`)
+	if got, _ := p.js(note).(string); !strings.Contains(got, "1 running job goes back to the queue and starts over. 1 --here job ends and doesn't run again by itself. Run jobs here stays off") {
+		t.Errorf("before it sleeps it says %q", got)
+	}
+	time.Sleep(600 * time.Millisecond)
+	p.click(`[data-answer="yes"]`)
+	p.until(note + `.includes("win-pc is asleep. 1 job went back to the queue. ` + EndedWords([]string{"r2"}) + `. Run jobs here is off.")`)
+	p.js(`answers['/api/pause'] = { machine: 'win-pc', paused_since: new Date().toISOString(), requeued: 0, ended: ['r1', 'r2'] }`)
+	p.js(`document.querySelector('.lane[data-machine="win-pc"] .m-menu') || document.querySelector('[data-menu="win-pc"]').click()`)
+	p.click(`[data-pause="win-pc"]`)
+	p.until(note + `.trim().startsWith("` + EndedWords([]string{"r1", "r2"}) + `.")`)
+	if got := p.js(`stopsSay([{ here: true }, { here: true }])`); got != "2 --here jobs end and don't run again by themselves." {
+		t.Error(got)
+	}
+}
+
 func TestTheDashboardsLogAndRows(t *testing.T) {
 	open, url := realBrowser(t), busyDashboard(t)
 	p := open(t, url, 900)

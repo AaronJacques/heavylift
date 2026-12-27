@@ -274,13 +274,13 @@ A question takes your answer half a second after it opens, so a double click
 can't confirm what you haven't read.
 
 **Sleep now** in the machine's menu works under running jobs too. The question
-says how many go back to the queue and start over, and which
-fallback machine may take over. **Run jobs here** then stays off until you turn
-it on. Ending the jobs can take up to 45 seconds. The machine shows what is on
-its way, and Takt's own words if it is refused. If Takt can't reach a machine
-when you turn its jobs off, the panel names the jobs that may still run there.
-An older coordinator doesn't wait for those: the question then says that they
-may run twice.
+says how many go back to the queue and start over, how many `--here` jobs end
+for good, and which fallback machine may take over. **Run jobs here** then
+stays off until you turn it on. Ending the jobs can take up to 45 seconds. The
+machine shows what is on its way, and Takt's own words if it is refused. If
+Takt can't reach a machine when you turn its jobs off, the panel names the jobs
+that may still run there. An older coordinator doesn't wait for those: the
+question then says that they may run twice.
 
 **Fallback** makes a machine take jobs only while no other one can. Select a
 machine to see that role beside its name, and **containers: cuda** where

@@ -213,15 +213,13 @@ func machinePanelFor(m model.MachineStatus) *machinePanel {
 }
 
 // asks fills in what a person should know before m, running jobs of the
-// fleet's, sleeps or stops running them. The words about sleep are the web
-// dashboard's (sleepQuestion). holds is whether the coordinator leaves a job
+// fleet's, here of them --here jobs, sleeps or stops running them. The words
+// about sleep are the web dashboard's (sleepQuestion, stopsSay). holds is whether the coordinator leaves a job
 // where it may still run out of its reach: an older one starts it again.
-func (p *machinePanel) asks(m model.MachineStatus, jobs int, holds bool) {
+func (p *machinePanel) asks(m model.MachineStatus, jobs, here int, holds bool) {
 	p.Requeue = jobs > 0
-	back := fmt.Sprintf("%d running jobs go back to the queue and start over.", jobs)
 	may, once := fmt.Sprintf("%d jobs may still run there", jobs), ", so Takt doesn't start them twice."
 	if jobs == 1 {
-		back = "1 running job goes back to the queue and starts over."
 		may, once = "1 job may still run there", ", so Takt doesn't start it twice."
 	}
 	if !holds {
@@ -229,7 +227,9 @@ func (p *machinePanel) asks(m model.MachineStatus, jobs int, holds bool) {
 		if jobs == 1 {
 			once = ". It goes back to the queue and may run twice."
 		}
+		here = 0 // that coordinator sends them back to the queue too
 	}
+	back := stopsSay(jobs-here, here)
 	standIn := clean(model.StandInWords(m.StandIns))
 	switch {
 	case jobs > 0:
@@ -246,6 +246,26 @@ func (p *machinePanel) asks(m model.MachineStatus, jobs int, holds bool) {
 	default:
 		p.JobsOffAsk = "Takt can't reach it, and " + may + once
 	}
+}
+
+// stopsSay is what becomes of a machine's jobs as it stops running them: n go
+// back to the queue, and here more, --here jobs, would run a second time that
+// way.
+func stopsSay(n, here int) string {
+	var say []string
+	switch {
+	case n == 1:
+		say = append(say, "1 running job goes back to the queue and starts over.")
+	case n > 1:
+		say = append(say, fmt.Sprintf("%d running jobs go back to the queue and start over.", n))
+	}
+	switch {
+	case here == 1:
+		say = append(say, "1 --here job ends and doesn't run again by itself.")
+	case here > 1:
+		say = append(say, fmt.Sprintf("%d --here jobs end and don't run again by themselves.", here))
+	}
+	return strings.Join(say, " ")
 }
 
 func (s *snapshot) dashboard(st model.StatusSummary, now time.Time) {
