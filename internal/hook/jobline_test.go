@@ -240,7 +240,7 @@ func TestEverySnapshotUpdateRunsHere(t *testing.T) {
 		"npx jest -iu", "npx jest -ui", "npx vitest run --update=true", "npx jest --updateSnapshot=true", "npm test -- -iu", "npm test -- --updateSnapshot=true",
 		"go test ./... -update=true",
 		"export UPDATE_SNAPSHOTS=1; npx jest", "UPDATE_SNAPSHOTS=1; npx jest", "declare -x UPDATE_SNAPSHOTS=1; npx jest", "env UPDATE_SNAPSHOTS=1 npx jest",
-		"export UPDATE_SNAPSHOTS=1; tools/top",
+		"export UPDATE_SNAPSHOTS=1; tools/top", "UPDATE_SNAPSHOTS=0; UPDATE_SNAPSHOTS=$X; npx jest", "export UPDATE_SNAPSHOTS=$(cat x); npx jest",
 	} {
 		if got := answerTo(t, cmd, dir); !strings.Contains(got, " --here ") || strings.HasPrefix(got, "denied") {
 			t.Errorf("%s: %s", cmd, got)
@@ -249,6 +249,10 @@ func TestEverySnapshotUpdateRunsHere(t *testing.T) {
 	for _, cmd := range []string{
 		"npx playwright test --update-snapshots=none", "npx playwright test -u none", "npx jest --updateSnapshot=false", "npx vitest run --update=false",
 		"npx jest --bail", "npx playwright test --ui", "pytest -u", "export CI=1; npx jest",
+		// Named so, and no update of the project's files.
+		"export NO_UPDATE_NOTIFIER=1; npx jest", "NO_UPDATE_NOTIFIER=1 npx jest", "export HOMEBREW_NO_AUTO_UPDATE=1; npx jest",
+		"export UPDATE_SNAPSHOTS=0; npx jest", "UPDATE_SNAPSHOTS=false npx jest", "export UPDATE_SNAPSHOTS=no; npx jest", "export UPDATE_SNAPSHOTS=; npx jest",
+		"export HOMEBREW_NO_AUTO_UPDATE=1; tools/e2e",
 	} {
 		if got := answerTo(t, cmd, dir); got == "" || strings.Contains(got, "--here") {
 			t.Errorf("%s: %s", cmd, got)

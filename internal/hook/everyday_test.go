@@ -79,6 +79,7 @@ exec 3< in.txt; npm test
 npx jest -u
 export UPDATE_SNAPSHOTS=1; npx jest
 export NO_UPDATE_NOTIFIER=1; npx jest
+export HOMEBREW_NO_AUTO_UPDATE=1; npm run test:e2e
 env FOO=1 npm test
 npm test 3>&1 1>&2 2>&3 | tee err.log
 npm test 2> >(tee err.log >&2)`,

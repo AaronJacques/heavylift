@@ -267,7 +267,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 	w := c.texts()
 	i := 0
 	var env, inner, typed []string // NAME=VALUE in front of the command, and behind env
-	set := func() []string { return slices.Concat(env, inner, k.exported) }
+	set := func() []string { return slices.Concat(env, inner, k.set()) }
 	// The suggestion runs the command as typed, from its first word that
 	// isn't an assignment (those become --env) or a word that only makes
 	// sense in a shell (nohup, time, exec).
@@ -435,8 +435,15 @@ func writesBack(prog string, args, env []string) bool {
 		return true
 	}
 	for _, e := range env {
-		name, _, _ := strings.Cut(e, "=")
+		name, value, _ := strings.Cut(e, "=")
 		up := strings.ToUpper(name)
+		switch strings.ToLower(value) {
+		case "", "0", "false", "no", "off", "none":
+			continue
+		}
+		if strings.HasPrefix(up, "NO_") || strings.Contains(up, "_NO_") {
+			continue // NO_UPDATE_NOTIFIER=1, HOMEBREW_NO_AUTO_UPDATE=1
+		}
 		if strings.Contains(up, "UPDATE") || strings.Contains(up, "RECORD") || strings.Contains(up, "SNAPSHOT") || strings.Contains(up, "GOLDEN") {
 			return true
 		}
@@ -446,6 +453,19 @@ func writesBack(prog string, args, env []string) bool {
 
 // updateFlag is -u, alone or among the test runners' other short options (-iu).
 var updateFlag = regexp.MustCompile(`^-[befiorvw]*u[befiorvwtc]*$`)
+
+// set are the variables the line set before, as NAME=VALUE, with a value that
+// Takt can't tell as "?".
+func (k *checker) set() (out []string) {
+	for _, name := range k.exported {
+		value, ok := k.vars[name]
+		if !ok {
+			value = "?"
+		}
+		out = append(out, name+"="+value)
+	}
+	return out
+}
 
 func hasKey(m map[string]string, k string) bool { _, ok := m[k]; return ok }
 
