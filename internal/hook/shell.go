@@ -27,8 +27,10 @@ type command struct {
 	out      string // the file its output goes to (> file), "" for none
 
 	stdin  stdin
-	inputs []string // the redirections it reads, as typed; "<<" for a heredoc
+	piped  bool     // a | is in front of it, whatever it reads in the end
+	inputs []string // the redirections it reads, as typed; "<<" for one that can't be repeated
 	redirs []span   // every redirection of it
+	substs []span   // the <(command) among its words
 	from   int      // where the pipeline it is in starts
 	subs   []int    // the ( ) it is in, outermost first
 	aside  bool     // it runs in a shell of its own: | or & follows it
@@ -48,8 +50,16 @@ const (
 	stdinGroup                // from what the ( ), { } or loop around it reads
 )
 
+// scope is a ( ), a { }, an if or a loop, or the rest of a line after exec <
+// file: the commands in it read what it reads, unless they say otherwise.
+type scope struct {
+	from, to int   // its first command, and the one after its last
+	stdin    stdin // stdinSession when it reads what is around it
+	read     bool  // a loop on read, which takes that input itself, line by line
+}
+
 // fed says whether c gets input a job wouldn't: takt run passes none on.
-func (c command) fed() bool { return c.stdin > stdinNone }
+func (c command) fed() bool { return c.stdin > stdinNone || len(c.substs) > 0 }
 
 type casePhase uint8
 
@@ -71,13 +81,6 @@ func (c command) raw(i int) string {
 	if i >= len(c.words) {
 		return ""
 	}
-	if c.fed() { // without its redirections, which feed puts behind it
-		var out []string
-		for _, w := range c.words[i:] {
-			out = append(out, c.src[w.start:w.end])
-		}
-		return strings.Join(out, " ")
-	}
 	return strings.TrimSpace(c.src[c.words[i].start:c.words[len(c.words)-1].end])
 }
 
@@ -93,61 +96,37 @@ func (c command) between(i int) string {
 	return strings.Join(out, " ")
 }
 
-// inputFile stands in a suggestion for input that the line can't repeat.
-const inputFile = "INPUT"
-
-// feed is run, c's command, as one shell command together with what c reads.
-func (c command) feed(run string) string {
-	before := strings.TrimSpace(c.src[c.from:c.words[0].start])
-	opens, _, _ := strings.Cut(before, " ")
-	line := run + " < " + inputFile
-	switch {
-	case c.stdin == stdinFile && !slices.Contains(c.inputs, "<<"):
-		line = run + " " + strings.Join(c.inputs, " ")
-	case c.stdin == stdinPipe && !keywords[opens] && !closers[opens] && !strings.Contains(strings.ReplaceAll(before, "<<<", ""), "<<"):
-		line = before + " " + run
-	}
-	shell := "sh"
-	if strings.Contains(line, "<<<") || strings.Contains(line, "<(") {
-		shell = "bash"
-	}
-	return shell + " -c " + shellWord(line)
-}
-
-// closers end what a keyword opened.
-var closers = map[string]bool{"}": true, "done": true, "fi": true, "esac": true}
-
-// feedGroups marks the commands inside { }, if and loops that read what
-// the whole of it is given: cat a | { b; }, or { b; } < a. A loop on read takes its
-// input itself, line by line.
-func feedGroups(cmds []command) {
-	type group struct {
-		from      int
-		fed, read bool
-	}
-	var open []group
-	all := false // exec < file: the rest of the line reads it
-	mark := func(c *command) {
-		if c.stdin == stdinSession {
-			c.stdin = stdinGroup
-		}
-	}
+// feedGroups gives each command that doesn't say what it reads the input of
+// the innermost scope around it that does: cat a | { b; }, or { b; } < a. scopes
+// are the ( ) of the line.
+//
+// What only the first command of a group reads isn't the group's: in if grep -q
+// x <<< "$y"; then b; fi, b reads none of it.
+func feedGroups(cmds []command, scopes []scope) {
+	var open []int
+	subshells := len(scopes)
 	for i := range cmds {
 		c := &cmds[i]
 		w := c.texts()
-		fed := c.fed()
-		if all || slices.ContainsFunc(open, func(g group) bool { return g.fed }) {
-			mark(c)
-		}
-		if len(w) == 1 && w[0] == "exec" && fed {
-			all = true
+		if len(w) == 1 && w[0] == "exec" && (c.stdin == stdinNone || c.stdin == stdinFile) {
+			end := len(cmds)
+			for _, s := range scopes[:subshells] { // in a ( ), it ends with that
+				if s.from <= i && i < s.to {
+					end = min(end, s.to)
+				}
+			}
+			scopes = append(scopes, scope{from: i + 1, to: end, stdin: c.stdin})
 		}
 	words:
 		for j, t := range w {
 			switch t {
 			case "{", "if", "for", "select", "while", "until":
-				read := (t == "while" || t == "until") && slices.Contains(w[j:], "read")
-				open = append(open, group{from: i, fed: fed && j == 0 && !read, read: read})
+				g := scope{from: i, to: len(cmds), read: (t == "while" || t == "until") && slices.Contains(w[j:], "read")}
+				if j == 0 && c.piped {
+					g.stdin = stdinPipe
+				}
+				open = append(open, len(scopes))
+				scopes = append(scopes, g)
 				if t == "for" || t == "select" {
 					break words
 				}
@@ -155,16 +134,38 @@ func feedGroups(cmds []command) {
 				if len(open) == 0 {
 					break words
 				}
-				g := open[len(open)-1]
+				g := &scopes[open[len(open)-1]]
 				open = open[:len(open)-1]
-				for k := g.from; fed && !g.read && k < i; k++ {
-					mark(&cmds[k])
+				if g.to = i; c.stdin == stdinNone || c.stdin == stdinFile {
+					g.stdin = c.stdin // behind its end: it wins over a pipe in front
 				}
 				break words
 			case "then", "do", "else", "elif", "!":
 			default:
 				break words
 			}
+		}
+	}
+	for i := range cmds {
+		c := &cmds[i]
+		// In cat a | { b; c; }, the pipe is the group's.
+		opens := c.stdin == stdinPipe && len(c.words) > 0 && (keywords[c.words[0].text] || c.words[0].text == "for")
+		if c.stdin != stdinSession && !opens {
+			continue
+		}
+		in := scope{}
+		for _, s := range scopes {
+			// The later it starts the further in it is, then the sooner it ends.
+			if (s.stdin != stdinSession || s.read) && s.from <= i && i < s.to && (in.to == 0 || s.from > in.from || s.from == in.from && s.to <= in.to) {
+				in = s
+			}
+		}
+		switch {
+		case in.to == 0 || in.read || opens && in.stdin == stdinPipe && in.from == i:
+		case in.stdin == stdinNone:
+			c.stdin = stdinNone
+		default:
+			c.stdin = stdinGroup
 		}
 	}
 }
@@ -179,53 +180,103 @@ func (c command) texts() []string {
 
 // parse splits src into simple commands.
 func parse(src string) []command {
+	var r reader
+	cmds, _ := r.read(src, 0, 0, nil)
+	scopes := make([]scope, len(r.subs))
+	for i, c := range cmds {
+		for _, id := range c.subs {
+			s := &scopes[id-1]
+			if s.to == 0 {
+				s.from, s.stdin = i, r.subs[id-1]
+			}
+			s.to = i + 1
+		}
+	}
+	feedGroups(cmds, scopes)
+	return cmds
+}
+
+// reader numbers the ( ), <( ) and >( ) of a line from 1, and knows what each
+// is given to read.
+type reader struct{ subs []stdin }
+
+// deepest is how far <( ) in <( ) are followed.
+const deepest = 20
+
+// read splits src from i on: all of it, or with a depth, what is in a <( ), to
+// its ). in are the ( ) around it. It returns where it stopped.
+func (r *reader) read(src string, i, depth int, in []int) ([]command, int) {
 	var (
 		cmds    []command
+		last    = -1 // the last of them that isn't in a <( )
 		cur     command
-		pending []string // heredoc delimiters waiting for the end of the line
+		inner   []command // those in a <( ) of cur
+		pending []string  // heredoc delimiters waiting for the end of the line
 		strip   []bool
 		cases   []shellCase
-		subs    []span       // the open ( ): id, and where its pipeline starts
-		fedSubs map[int]bool // the ( ) that are given input
-		ids     int
-		closed  int // the ( ) that just ended, 0 for none
-		digit   = -1
+		subs    []span // the open ( ): id, and where its pipeline starts
+		closed  int    // the ( ) that just ended, 0 for none
+		fd      span   // the descriptor in front of a redirection: 2> or {log}>
+		untests bool   // no ]] follows any more
 	)
-	cur.src = src
+	cur = command{src: src, from: i, subs: slices.Clone(in)}
 	flush := func() {
 		if len(cur.words) > 0 || len(cur.heredocs) > 0 {
+			last = len(cmds)
 			cmds = append(cmds, cur)
 		}
-		cur = command{src: src, from: cur.from}
+		cmds, inner = append(cmds, inner...), nil
+		cur = command{src: src, from: cur.from, subs: slices.Clone(in)}
 		for _, s := range subs {
 			cur.subs = append(cur.subs, s.start)
 		}
 		closed = 0
 	}
-	// reads notes an input redirection of the command, or of the ( ) before it.
-	reads := func(text, target string) {
-		empty := target == "/dev/null" || text == "<&-" || text == "<&0"
-		switch {
-		case len(cur.words) == 0 && closed != 0:
-			if fedSubs == nil {
-				fedSubs = map[int]bool{}
-			}
-			fedSubs[closed] = !empty
-		case empty:
-			cur.stdin, cur.inputs = stdinNone, nil
-		default:
-			cur.stdin, cur.inputs = stdinFile, append(cur.inputs, text)
+	// reads notes an input redirection that starts at at, of the command or of
+	// the ( ) before it. 3< file is no input: what reads descriptor 3 says so.
+	reads := func(at int, text, target string) {
+		if fd.end == at && fd.end > fd.start && src[fd.start:fd.end] != "0" {
+			return
 		}
+		given := stdinFile
+		switch {
+		case target == "/dev/null" || text == "<&-":
+			given = stdinNone
+		case text == "<&0":
+			return // what it reads already
+		case strings.HasPrefix(text, "<&"):
+			text = "<<" // a descriptor of this session
+		}
+		if len(cur.words) == 0 && closed != 0 {
+			r.subs[closed-1] = given
+			return
+		}
+		if cur.stdin = given; given == stdinNone {
+			cur.inputs = nil
+			return
+		}
+		cur.inputs = append(cur.inputs, text)
 	}
-	// redirected notes a redirection from start on, with the descriptor's
-	// digit in front of it.
+	// redirected notes a redirection from start on, with the descriptor in
+	// front of it.
 	redirected := func(start, end int) {
-		if digit == start-1 && digit >= 0 {
-			start--
+		if fd.end == start && fd.end > fd.start {
+			start = fd.start
 		}
 		cur.redirs = append(cur.redirs, span{start, end})
 	}
-	i := 0
+	pipe := func() { cur.stdin, cur.piped = stdinPipe, true }
+	// within reads the commands of the <( ) or >( ) whose ( is at i, and
+	// returns where it ends.
+	within := func(i int) int {
+		if depth == deepest {
+			return matchParen(src, i)
+		}
+		r.subs = append(r.subs, stdinSession)
+		found, end := r.read(src, i+1, depth+1, append(slices.Clone(cur.subs), len(r.subs)))
+		inner = append(inner, found...)
+		return end
+	}
 	for i < len(src) {
 		c := src[i]
 		var arm *shellCase
@@ -242,15 +293,15 @@ func parse(src string) []command {
 				i = next
 				if len(cur.words) > 0 {
 					cur.heredocs = append(cur.heredocs, body)
-				} else if len(cmds) > 0 {
-					cmds[len(cmds)-1].heredocs = append(cmds[len(cmds)-1].heredocs, body)
+				} else if last >= 0 {
+					cmds[last].heredocs = append(cmds[last].heredocs, body)
 				}
 			}
 			pending, strip = nil, nil
 			piped := cur.stdin == stdinPipe && len(cur.words) == 0
 			flush()
 			if piped {
-				cur.stdin = stdinPipe // a | at the end of the line before
+				pipe() // a | at the end of the line before
 			} else {
 				cur.from = i
 			}
@@ -287,14 +338,12 @@ func parse(src string) []command {
 			*arm = shellCase{phase: casePattern}
 		case c == '(':
 			i++
-			ids++
-			if cur.fed() && len(cur.words) == 0 {
-				if fedSubs == nil {
-					fedSubs = map[int]bool{}
-				}
-				fedSubs[ids] = true
+			given := stdinSession
+			if cur.stdin == stdinPipe && len(cur.words) == 0 {
+				given = stdinPipe
 			}
-			subs = append(subs, span{ids, cur.from})
+			r.subs = append(r.subs, given)
+			subs = append(subs, span{len(r.subs), cur.from})
 			flush()
 			cur.from = i
 		case c == ')':
@@ -304,18 +353,21 @@ func parse(src string) []command {
 				ended, subs = subs[len(subs)-1], subs[:len(subs)-1]
 			}
 			flush()
+			if ended.start == 0 && depth > 0 {
+				return cmds, i
+			}
 			cur.from, closed = ended.end, ended.start
 		case c == ';' || c == '|':
 			i++
-			pipe := c == '|'
+			piped := c == '|'
 			if i < len(src) && (src[i] == '|' || src[i] == '&' || src[i] == ';') {
-				pipe = pipe && src[i] == '&'
+				piped = piped && src[i] == '&'
 				i++
 			}
-			cur.aside = pipe
+			cur.aside = piped
 			flush()
-			if pipe {
-				cur.stdin = stdinPipe
+			if piped {
+				pipe()
 			} else {
 				cur.from = i
 			}
@@ -339,7 +391,7 @@ func parse(src string) []command {
 		case c == '<' && strings.HasPrefix(src[i:], "<<<"):
 			start := i
 			i = skipRedirectTarget(src, i+3)
-			reads(src[start:i], "")
+			reads(start, src[start:i], "")
 			redirected(start, i)
 		case c == '<' && strings.HasPrefix(src[i:], "<<"):
 			start := i
@@ -355,11 +407,17 @@ func parse(src string) []command {
 			i = next
 			pending = append(pending, w.text)
 			strip = append(strip, dash)
-			reads("<<", "")
+			reads(start, "<<", "")
 			redirected(start, i)
 		case c == '<' || c == '>':
 			start := i
 			i++
+			if i < len(src) && src[i] == '(' { // a <(command) is a word
+				if i = within(i); c == '<' {
+					cur.substs = append(cur.substs, span{start, i})
+				}
+				continue
+			}
 			dup := false // >&2: a descriptor, not a file
 			for i < len(src) && (src[i] == '>' || src[i] == '&' || src[i] == '|') {
 				dup = dup || src[i] == '&'
@@ -368,24 +426,24 @@ func parse(src string) []command {
 			for i < len(src) && (src[i] == ' ' || src[i] == '\t') {
 				i++
 			}
-			w, next := readWord(src, i)
-			if c == '>' && !dup {
-				cur.out = w.text // cat > run.sh <<EOF writes the heredoc there
-			}
-			end := next
-			if next < len(src) && src[next] == '(' {
-				end = matchParen(src, next) // <(command), whose own commands follow
+			target := ""
+			if strings.HasPrefix(src[i:], "<(") || strings.HasPrefix(src[i:], ">(") {
+				i = within(i + 1) // > >(command)
+			} else {
+				w, next := readWord(src, i)
+				if i, target = next, w.text; c == '>' && !dup {
+					cur.out = target // cat > run.sh <<EOF writes the heredoc there
+				}
 			}
 			if c == '<' {
-				reads(src[start:end], w.text)
+				reads(start, src[start:i], target)
 			}
-			redirected(start, end)
-			i = next
+			redirected(start, i)
 		default:
 			// A file-descriptor redirection like 2>&1 or 2>/dev/null.
-			if c >= '0' && c <= '9' && i+1 < len(src) && (src[i+1] == '>' || src[i+1] == '<') {
-				digit = i
-				i++
+			if end := descriptor(src, i); end > i {
+				fd = span{i, end}
+				i = end
 				continue
 			}
 			w, next := readWord(src, i)
@@ -419,6 +477,15 @@ func parse(src string) []command {
 					}
 				}
 			}
+			if raw == "[[" && !untests && beforeShellCommand(cur.words) {
+				// < and > compare in there, and ( ) && || belong to it.
+				if words, end := readTest(src, i); end > 0 {
+					cur.words = append(append(cur.words, w), words...)
+					i = end
+					continue
+				}
+				untests = true
+			}
 			if raw == "case" && beforeShellCommand(cur.words) {
 				flush()
 				cases = append(cases, shellCase{phase: caseSubject})
@@ -428,13 +495,50 @@ func parse(src string) []command {
 		}
 	}
 	flush() // a heredoc with no newline after it has no body to read
-	for i := range cmds {
-		if cmds[i].stdin == stdinSession && slices.ContainsFunc(cmds[i].subs, func(id int) bool { return fedSubs[id] }) {
-			cmds[i].stdin = stdinGroup
+	return cmds, i
+}
+
+// descriptor returns where the descriptor at i ends that a redirection is for,
+// the 2 of 2>file or the {log} of {log}>file, or i when there is none.
+func descriptor(src string, i int) int {
+	end := i
+	if src[i] == '{' {
+		for end++; end < len(src) && (src[end] == '_' || src[end] >= 'a' && src[end] <= 'z' || src[end] >= 'A' && src[end] <= 'Z' || src[end] >= '0' && src[end] <= '9'); {
+			end++
+		}
+		if end == i+1 || end == len(src) || src[end] != '}' {
+			return i
+		}
+		end++
+	} else {
+		for end < len(src) && src[end] >= '0' && src[end] <= '9' {
+			end++
 		}
 	}
-	feedGroups(cmds)
-	return cmds
+	if end == len(src) || src[end] != '<' && src[end] != '>' {
+		return i
+	}
+	return end
+}
+
+// readTest reads the words of a [[ ]] from behind its [[ to its ]], and returns
+// where it ends, 0 when it doesn't.
+func readTest(src string, i int) (words []word, end int) {
+	for i < len(src) {
+		if isOperator(src[i]) {
+			i++
+			continue
+		}
+		w, next := readWord(src, i)
+		if next == i {
+			return nil, 0
+		}
+		words = append(words, w)
+		if i = next; src[w.start:next] == "]]" {
+			return words, i
+		}
+	}
+	return nil, 0
 }
 
 func beforeShellCommand(words []word) bool {

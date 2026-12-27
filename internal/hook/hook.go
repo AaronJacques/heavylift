@@ -363,7 +363,7 @@ func Reason(f *Finding, project string) string {
 		b.WriteString("since one test file can start a browser or a database per parallel worker. Run it as:\n\n")
 	}
 	b.WriteString("  " + Suggest(f, project) + "\n\n")
-	b.WriteString(keepSetting(f))
+	b.WriteString(keepSetting(f) + lackHint(f))
 	if f.Over != "" {
 		b.WriteString("If it needs something that machine has, ask for it (--feature darwin, cuda, nvenc...); never ssh to build or test. ")
 	}
@@ -382,6 +382,15 @@ func keepSetting(f *Finding) string {
 	return "Keep setting " + strings.Join(f.Exported, ", ") + " before takt run, as your command did: --env NAME passes the value from your shell, so it never shows in the line. "
 }
 
+// lackHint names what the suggestion says and the job would find empty, or
+// find something else for.
+func lackHint(f *Finding) string {
+	if len(f.Lacks) == 0 {
+		return ""
+	}
+	return "Don't run a line with $" + strings.Join(f.Lacks, ", $") + " in it as it is: the job doesn't get what that stands for in your line or session. Write the value in first. "
+}
+
 // jobReason is what the agent reads when the command it typed has a job that
 // the hook names and doesn't start in its place.
 func jobReason(f *Finding, project string) string {
@@ -394,7 +403,7 @@ func jobReason(f *Finding, project string) string {
 	}
 	return "Takt: this project's takt.yml has the job " + f.Job + " for this command." + why + " " + startsLine(f) + "If that is what you want, run:\n\n" +
 		"  " + Suggest(f, project) + "\n\n" +
-		keepSetting(f) + hereLine(f, project) + keepsLocal
+		keepSetting(f) + lackHint(f) + hereLine(f, project) + keepsLocal
 }
 
 // startsLine says what f's job runs, on a line of its own.
@@ -422,7 +431,7 @@ func moreReason(f *Finding, project string) string {
 	return "Takt: this is the command of the project's job " + f.Job + " with " + added + ", and the job runs without that. " + startsLine(f) + "The whole job is:\n\n" +
 		"  " + Suggest(&whole, project) + "\n\n" +
 		"To run it with what you added, leave takt.yml as it is: take the command under run: of jobs." + f.Job + " there, add it, and start it with takt run --, before the -- a flag for each thing the job asks for (--feature for runs-on, --gpu-mem, --env, --artifact). " +
-		keepSetting(f) + inputHint(f) + hereLine(f, project) + keepsLocal
+		keepSetting(f) + inputHint(f) + lackHint(f) + hereLine(f, project) + keepsLocal
 }
 
 // inputReason is what the agent reads when a heavy command reads input that a
@@ -434,7 +443,7 @@ func inputReason(f *Finding, project string) string {
 	}
 	return "Takt: this starts " + f.Kind + " " + where + ", and it reads a pipe or a redirection. A Takt job gets no input from your line, so give it the input together with the command:\n\n" +
 		"  " + Suggest(f, project) + "\n\n" +
-		keepSetting(f) + inputHint(f) + keepsLocal
+		keepSetting(f) + inputHint(f) + lackHint(f) + keepsLocal
 }
 
 // inputHint says what the input of a job can come from.
@@ -442,11 +451,10 @@ func inputHint(f *Finding) string {
 	if !f.Input {
 		return ""
 	}
-	hint := "A job has a copy of the checkout, without the files git ignores. If the input comes from anything else (git diff, a file elsewhere), write it to a file in the checkout first, and have the command read that. "
-	if strings.Contains(f.Run, "< "+inputFile) {
-		hint = inputFile + " stands for a file with that input: write it into the checkout first, where git doesn't ignore it. "
+	if strings.Contains(f.Run, inputFile) {
+		return inputFile + " stands for a file with that input: write it into the checkout first, where git doesn't ignore it. The job can't make that input itself. "
 	}
-	return hint
+	return "The job reads its own copy of the checkout, without the files that git ignores or exclude keeps here. "
 }
 
 // shown is text from a takt.yml, which may be anybody's, made safe to print: one
@@ -549,12 +557,17 @@ func takeLine(f *Finding, project string, rewrite bool, fromHook string) string 
 	for _, name := range f.Exported {
 		parts = append(parts, "--env "+name)
 	}
-	for _, e := range f.Env {
-		if rewrite {
-			name, _, _ := strings.Cut(e, "=")
+	for i, e := range f.Env {
+		name, value, _ := strings.Cut(e, "=")
+		switch {
+		case rewrite:
 			parts = append(parts, "--env "+name)
-		} else {
+		case len(references(f.envTyped[i])) == 0:
 			parts = append(parts, "--env "+shellWord(e))
+		case strings.ContainsAny(f.envTyped[i], `"'\\`):
+			parts = append(parts, "--env "+f.envTyped[i]) // the shell fills it in
+		default:
+			parts = append(parts, `--env "`+name+"="+value+`"`)
 		}
 	}
 	// Apple's tools run only on macOS: without the feature, Takt could

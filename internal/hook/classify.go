@@ -11,11 +11,12 @@ import (
 
 // Finding is a command that starts heavy work in the agent's session.
 type Finding struct {
-	Kind string   // what it starts: "a test runner", "a build", ...
-	Run  string   // the command to hand Takt, as typed
-	Env  []string // NAME=VALUE assignments it was typed with
-	What string   // a short name for the job: a test file, "cargo test"
-	Job  string   // the takt.yml job that has this command under its move
+	Kind     string   // what it starts: "a test runner", "a build", ...
+	Run      string   // the command to hand Takt, as typed
+	Env      []string // NAME=VALUE assignments it was typed with
+	envTyped []string // and as they stand in the line, quotes and all
+	What     string   // a short name for the job: a test file, "cargo test"
+	Job      string   // the takt.yml job that has this command under its move
 	// More says the command has words that Job's move doesn't, or input: the
 	// job would run without them, so it is named and not started.
 	More bool
@@ -27,7 +28,10 @@ type Finding struct {
 	mark        string // what takt.yml says of it (markOf)
 	// Input says the command reads a pipe or a redirection, which no job
 	// gets: Run is then the command together with where its input comes from.
-	Input  bool
+	Input bool
+	// Lacks are the variables in Run that only the typed line, or its session,
+	// has a value for: the suggestion runs without them.
+	Lacks  []string
 	script bool // it stands in a heredoc, which is no input of its own
 	codex  bool // Codex sent it
 	// Redirs are the redirections typed among the words a job replaces.
@@ -78,6 +82,15 @@ func CheckIn(src string, local []string, dir string) *Finding {
 	return k.check(src, "", 0)
 }
 
+// lack adds names to f.Lacks.
+func (f *Finding) lack(names []string) {
+	for _, n := range names {
+		if !slices.Contains(f.Lacks, n) {
+			f.Lacks = append(f.Lacks, n)
+		}
+	}
+}
+
 // checker reads one command line in order: where it is (cd) and the
 // variables it set, which a job moved out of it takes along.
 type checker struct {
@@ -86,6 +99,8 @@ type checker struct {
 	more     bool                      // look for a job's command with more words too (Finding.More)
 	vars     map[string]string         // NAME=value set earlier in the line
 	exported []string                  // the names the line set, in order
+	passed   []string                  // those of them that it exports, so that --env finds a value
+	loops    []string                  // the names a loop or read of the line sets
 	place
 	stack []place    // where pushd came from
 	subs  []subshell // the ( ) the line is in
@@ -109,6 +124,7 @@ type subshell struct {
 func (k *checker) saved() checker {
 	c := *k
 	c.vars, c.exported, c.stack = maps.Clone(k.vars), slices.Clone(k.exported), slices.Clone(k.stack)
+	c.passed, c.loops = slices.Clone(k.passed), slices.Clone(k.loops)
 	return c
 }
 
@@ -187,9 +203,11 @@ func (k *checker) check(src string, over string, depth int) *Finding {
 			k.enter(c)
 			k.note(c)
 		}
+		k.names(c, over)
 		if f := k.checkCommand(c, over, depth); f != nil {
 			if c.fed() && !f.Input && !f.script {
-				f.Input, f.Run = true, c.feed(f.Run)
+				f.lack(k.lacking(f.Run))
+				f.Input, f.Run = true, k.feed(c, f.Run)
 			}
 			if f.Over == "" && f.Dir == "" && f.Exported == nil {
 				f.Dir = k.cdTyped
@@ -199,6 +217,10 @@ func (k *checker) check(src string, over string, depth int) *Finding {
 				f.DirFromCd = f.Dir != ""
 				f.Exported = append([]string(nil), k.exported...)
 			}
+			if !f.Input {
+				f.lack(k.loose(f.Run))
+			}
+			f.lack(k.loose(f.Dir + " " + strings.Join(f.envTyped, " ")))
 			return f
 		}
 	}
@@ -244,7 +266,7 @@ var lookup = regexp.MustCompile(`^-p?[vV]$`)
 func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 	w := c.texts()
 	i := 0
-	var env, inner []string // NAME=VALUE in front of the command, and behind env
+	var env, inner, typed []string // NAME=VALUE in front of the command, and behind env
 	set := func() []string { return slices.Concat(env, inner, k.exported) }
 	// The suggestion runs the command as typed, from its first word that
 	// isn't an assignment (those become --env) or a word that only makes
@@ -261,7 +283,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 				if allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local) {
 					return nil
 				}
-				f := &Finding{Kind: "a project command", Run: c.raw(start), Env: env, What: job.job, Job: job.job, More: k.more,
+				f := &Finding{Kind: "a project command", Run: k.run(c, start), Env: env, envTyped: typed, What: job.job, Job: job.job, More: k.more,
 					JobRun: job.run, Other: job.other, Bare: job.bare, mark: job.mark, Redirs: c.between(start)}
 				if !k.more {
 					k.placed(f, c, start, depth)
@@ -273,7 +295,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 		case keywords[w[i]]:
 			i++
 		case leading && assignment.MatchString(w[i]):
-			env = append(env, w[i])
+			env, typed = append(env, w[i]), append(typed, c.src[c.words[i].start:c.words[i].end])
 			i++
 		case prog == "takt":
 			return nil // already through Takt
@@ -286,7 +308,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			if over == "" && (allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local)) {
 				return nil
 			}
-			f := &Finding{Kind: "a project command", Run: c.raw(start), Env: env, What: prog, Over: over, Writes: writesBack(prog, w[i+1:], set())}
+			f := &Finding{Kind: "a project command", Run: k.run(c, start), Env: env, envTyped: typed, What: prog, Over: over, Writes: writesBack(prog, w[i+1:], set())}
 			if over == "" {
 				k.placed(f, c, start, depth)
 			}
@@ -359,7 +381,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			if over == "" && (allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local)) {
 				return nil
 			}
-			f := &Finding{Kind: kind, Run: c.raw(start), Env: env, What: what, Over: over, Writes: writesBack(prog, w[i+1:], set())}
+			f := &Finding{Kind: kind, Run: k.run(c, start), Env: env, envTyped: typed, What: what, Over: over, Writes: writesBack(prog, w[i+1:], set())}
 			if over == "" {
 				k.placed(f, c, start, depth)
 			}

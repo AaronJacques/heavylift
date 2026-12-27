@@ -185,7 +185,7 @@ func TestACommandThatReadsInputIsntMovedWithoutIt(t *testing.T) {
 		"exec < in.txt; python3 imp.py":                imp + "sh -c 'python3 imp.py < INPUT'",
 		"cat in.txt | bin/top":                         top + "sh -c 'cat in.txt | bin/top'",
 		"bin/top < in.txt":                             top + "sh -c 'bin/top < in.txt'",
-		"git diff --name-only | xargs npx jest":        jest + "sh -c 'git diff --name-only | xargs npx jest'",
+		"git diff --name-only | xargs npx jest":        jest + "sh -c 'xargs npx jest < INPUT'", // a job's checkout has no changes
 		"npx jest < in.txt 2>&1 | tail":                jest + "sh -c 'npx jest < in.txt'",
 		"cat in.txt | bash -c 'npx jest'":              jest + "sh -c 'cat in.txt | npx jest'",
 		// What it reads is empty in the session too, or belongs to another command.

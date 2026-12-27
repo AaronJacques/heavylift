@@ -49,10 +49,21 @@ func (k *checker) note(c command) {
 		}
 		k.place, k.stack = k.stack[len(k.stack)-1], k.stack[:len(k.stack)-1]
 	case w[0] == "export" || w[0] == "declare" || w[0] == "typeset" || assignment.MatchString(w[0]):
-		args := w
+		args, exports := w, w[0] == "export"
 		if !assignment.MatchString(w[0]) {
 			for args = w[1:]; len(args) > 0 && strings.HasPrefix(args[0], "-"); {
+				exports = exports && args[0] != "-n" || w[0] != "export" && strings.Contains(args[0], "x")
 				args = args[1:]
+			}
+		}
+		pass := func(name string) {
+			if exports && !slices.Contains(k.passed, name) {
+				k.passed = append(k.passed, name)
+			}
+		}
+		for _, a := range args {
+			if slices.Contains(k.exported, a) {
+				pass(a) // X=x; export X
 			}
 		}
 		for _, a := range args {
@@ -64,7 +75,11 @@ func (k *checker) note(c command) {
 			name, val, _ := strings.Cut(a, "=")
 			if v, ok := k.expand(val); ok {
 				k.vars[name] = v
+			} else {
+				delete(k.vars, name)
 			}
+			k.loops = slices.DeleteFunc(slices.Clone(k.loops), func(n string) bool { return n == name })
+			pass(name)
 			if !slices.Contains(k.exported, name) {
 				k.exported = append(k.exported, name)
 			}
