@@ -3,7 +3,9 @@
 package worker
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -219,6 +221,33 @@ func TestKinWatchReadsAProgramsEnvironmentOnce(t *testing.T) {
 	look(0, 0, 0, 0, 1, 1)
 	if note := k.now(); note.Opened != tProc || slices.ContainsFunc(note.Procs, func(p kinProc) bool { return p.PID == tProc+5 }) {
 		t.Errorf("%+v", note)
+	}
+}
+
+// With the runner gone, a daemon it noted keeps the attempt alive, so the
+// reaper stops it. What an app that the job opened runs doesn't, nor does what
+// may be anyone's: no stop ends those, and the reaper would try for ever.
+func TestOnlyTheJobsOwnKeepsAnAttemptAlive(t *testing.T) {
+	kinTestWatch(t)
+	kinTestShows([]kinTestProc{{id: tProc, env: tMark}})
+	for _, c := range []struct {
+		name string
+		proc kinProc
+		want bool
+	}{
+		{"the job's", kinProc{PID: tProc, ID: tProc}, true},
+		{"an app's", kinProc{PID: tProc, ID: tProc, Theirs: true}, false},
+		{"anyone's", kinProc{PID: tProc, ID: tProc, Unsure: true}, false},
+		{"the job's, ended", kinProc{PID: tProc + 1, ID: tProc + 1}, false},
+	} {
+		dir := t.TempDir()
+		raw, _ := json.Marshal(kinNote{Runner: tRunner, Procs: []kinProc{c.proc}})
+		if err := os.WriteFile(filepath.Join(dir, kinFile), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := runtimeDirAlive(dir, nil); got != c.want {
+			t.Errorf("%s: alive %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
