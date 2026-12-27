@@ -529,6 +529,9 @@ func projectChecks(dir string) (project string, out []check) {
 	if len(pre.Back) > 0 {
 		out = append(out, mk("exclude", checkWarning, config.TakenBack(pre.Back), ""))
 	}
+	if len(pre.Let) > 0 {
+		out = append(out, mk("exclude", checkInfo, config.LetGo(pre.Let), ""))
+	}
 	for _, w := range pre.Unread {
 		out = append(out, mk("exclude", checkWarning, w, ""))
 	}

@@ -299,6 +299,7 @@ type shipments struct {
 	list  []shipment
 	kept  []string           // the files exclude keeps here: from the top of the job's own checkout, or absolute for a repository beside it
 	back  []string           // the files that go, though a list elsewhere keeps them: takt.yml takes them back
+	let   []string           // the files that go, though their own list names them, each with the entry that lets it go
 	rules []gitship.Excludes // of each repository
 	lists config.Lists
 }
@@ -324,6 +325,9 @@ func (s *shipments) take(root, ref, what, place string) (shipment, error) {
 		return out
 	}
 	s.kept, s.back = append(s.kept, named(snap.Left)...), append(s.back, named(snap.Back)...)
+	for _, l := range snap.Let {
+		s.let = append(s.let, fmt.Sprintf("%s (%q)", named([]string{l.Path})[0], l.Entry))
+	}
 	sh := shipment{root: root, repoID: ex.StoreID(gitship.RepoID(root)), ref: ref, sha: snap.SHA, what: what, inside: place != "", filtered: len(ex) > 0, alone: snap.Alone, base: snap.Base, baseBranch: snap.BaseBranch}
 	s.list = append(s.list, sh)
 	return sh, nil
@@ -353,6 +357,7 @@ type Preview struct {
 	Applies bool     // a list is involved
 	Kept    []string // the files that stay here
 	Back    []string // those that go, though a list elsewhere keeps them
+	Let     []string // those that go, though their own list names them, each with the entry that lets it go
 	Unused  []string // the patterns that match no file
 	Unread  []string // the lists elsewhere that can't be read, a sentence each
 }
@@ -370,7 +375,7 @@ func PreviewExclude(repoRoot string, cfg *config.Config, spec *model.Container) 
 	if err != nil {
 		return Preview{}, err
 	}
-	return Preview{Applies: ships.filtered(), Kept: ships.kept, Back: ships.back, Unused: ships.unused(), Unread: ships.lists.Warnings}, nil
+	return Preview{Applies: ships.filtered(), Kept: ships.kept, Back: ships.back, Let: ships.let, Unused: ships.unused(), Unread: ships.lists.Warnings}, nil
 }
 
 // filtered says whether exclude applies to any of them.
@@ -402,6 +407,9 @@ func (s *shipments) notes() []string {
 	}
 	if len(s.back) > 0 {
 		out = append(out, "warning: "+config.TakenBack(config.FirstOf(s.back, 20)))
+	}
+	if len(s.let) > 0 {
+		out = append(out, config.LetGo(config.FirstOf(s.let, 20)))
 	}
 	switch {
 	case s.list[0].filtered:

@@ -268,6 +268,10 @@ func TestProjectChecksPreviewExclude(t *testing.T) {
 	if len(got) == 2 && (got[1].Status != checkWarning || !strings.Contains(got[1].Message, `"prdo.json"`) || !strings.Contains(got[1].Message, "matches no file")) {
 		t.Errorf("%+v", got[1])
 	}
+	got = doctor("exclude: ['config/prod/*', '!config/prod/03.json']\n")
+	if len(got) != 2 || got[1].Status != checkInfo || !strings.HasSuffix(got[1].Message, `so they are sent: config/prod/03.json ("!config/prod/03.json")`) {
+		t.Errorf("an exception: %+v", got)
+	}
 	for _, yml := range []string{"exclude:\n", "exclude: Dockerfile\n"} {
 		if got := doctor(yml); len(got) != 1 || got[0].Status != checkProblem || !strings.Contains(got[0].Message, "exclude") {
 			t.Errorf("%q: %+v", yml, got)

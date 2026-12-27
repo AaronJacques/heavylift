@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -461,14 +462,109 @@ func TestAHarmlessCopyIsLetGoByName(t *testing.T) {
 	if err := take(dir, "!/README.md.orig", "!docs/a.md.bak", "*.orig", "*.bak"); err == nil {
 		t.Error("an older entry lets it go")
 	}
-	// Git reads none below an excluded folder: the file stays, its content may go.
+	// Git reads none below an excluded folder: the file stays, and what it
+	// holds now does too, by any name. What it held may go.
 	put("notes.txt", "note")
-	if err := take(dir, "prod/"); err == nil || !strings.Contains(err.Error(), `notes.txt has the content of prod/keys/note.txt`) || !strings.Contains(err.Error(), `add "!prod/keys/note.txt" at the end`) {
-		t.Errorf("%v", err)
+	for _, list := range [][]string{{"prod/"}, {"prod/", "!prod/keys/note.txt"}} {
+		if err := take(dir, list...); err == nil || !strings.Contains(err.Error(), `notes.txt has the content of prod/keys/note.txt, and exclude ("prod/" in`) || strings.Contains(err.Error(), `"!`) {
+			t.Errorf("%q: %v", list, err)
+		}
 	}
+	put("prod/keys/note.txt", "a newer note")
 	s, err := TakeSnapshot(dir, Excludes{{File: "takt.yml", Patterns: []string{"prod/", "!prod/keys/note.txt"}}})
 	if err != nil || !slices.Equal(s.Left, []string{"prod/keys/note.txt"}) {
 		t.Errorf("%v %v", s.Left, err)
+	}
+}
+
+// Whoever does what the message says sends no file of the checkout: no entry
+// is offered that names one, and what it says instead lets the job go.
+func TestNoMessageOffersToSendAFileThatIsHere(t *testing.T) {
+	const held, holds = "changeme", "a real secret"
+	for name, c := range map[string]struct {
+		was     string // held it once
+		now     string // is in the checkout, "" for no file
+		pattern string
+		ignored bool
+		edited  bool // since the last commit
+		offers  string
+	}{
+		"the file":                     {was: "prod.json", now: "prod.json", pattern: "prod.json"},
+		"the file, edited":             {was: "prod.json", now: "prod.json", pattern: "prod.json", edited: true},
+		"in another case":              {was: "prod.json", now: "Prod.json", pattern: "prod.json"},
+		"below a folder":               {was: "prod/x.json", now: "prod/x.json", pattern: "prod/"},
+		"git ignores it by now":        {was: "prod.json", now: "prod.json", pattern: "prod.json", ignored: true},
+		"a folder by now":              {was: "prod", now: "prod/key.json", pattern: "prod"},
+		"a name that is a pattern too": {was: "[ab].json", now: "a.json", pattern: "*.json"},
+		"another file, in a folder":    {was: "prod.json", now: "app/prod.json", pattern: "prod.json", offers: `"!/prod.json"`},
+		"none":                         {was: "prod.json", pattern: "prod.json", offers: `"!/prod.json"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if strings.ContainsAny(c.was, "[") && runtime.GOOS == "windows" {
+				t.Skip("git add reads it as a pattern there")
+			}
+			dir, git, put := excludeRepo(t, map[string]string{c.was: held, "example.txt": held, "a.txt": "a"})
+			_ = os.Remove(filepath.Join(dir, c.was))
+			if c.ignored {
+				put(".gitignore", "/"+c.now+"\n")
+			}
+			if c.now != "" && !c.edited {
+				put(c.now, holds)
+			}
+			git("add", "-A")
+			git("commit", "-qm", "two")
+			if c.edited {
+				put(c.now, holds)
+			}
+			list := []string{c.pattern}
+			take := func() (Snapshot, error) {
+				return TakeSnapshot(dir, Excludes{{File: "webapp/takt.yml", Patterns: list}})
+			}
+			_, err := take()
+			if err == nil || !strings.Contains(err.Error(), "example.txt has the content that "+c.was+" had in ") {
+				t.Fatalf("%v", err)
+			}
+			said := regexp.MustCompile(`"![^"]*"`).FindAllString(err.Error(), -1)
+			if strings.Join(said, " ") != c.offers {
+				t.Fatalf("offers %v, want %q: %v", said, c.offers, err)
+			}
+			if c.offers != "" {
+				list = append(list, strings.Trim(c.offers, `"`))
+			} else {
+				for _, want := range []string{"change something in example.txt, an empty line is enough", "Write no entry with ! for " + c.was} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("%q isn't in: %v", want, err)
+					}
+				}
+				put("example.txt", held+"\n")
+			}
+			s, err := take()
+			if err != nil {
+				t.Fatalf("as the message says: %v", err)
+			}
+			if got := git("grep", "-h", "-e", held, "-e", holds, s.SHA); strings.Contains(got, holds) {
+				t.Errorf("the snapshot holds %s", got)
+			}
+		})
+	}
+}
+
+// What a list lets go again is told, with the entry that does so.
+func TestAnEntryThatLetsAFileGoIsTold(t *testing.T) {
+	dir, _, _ := excludeRepo(t, map[string]string{".env": "a", ".env.example": "b", "prod.json": "c", "keys/a.pem": "d", "keys/dev.pem": "e", "other": "f"})
+	for _, c := range []struct{ list, want string }{
+		{".env* !.env.example", "[{.env.example !.env.example}]"},
+		{"prod.json !/prod.json", "[{prod.json !/prod.json}]"},
+		{"*.pem !keys/ !dev.pem !none", "[{keys/dev.pem !dev.pem}]"},
+		{"prod.json !/prod.json /prod.json", "[]"},
+		{"!prod.json", "[]"}, // nothing here keeps it
+		{"keys/ !keys/a.pem", "[]"},
+	} {
+		s, err := TakeSnapshot(dir, Excludes{{File: "takt.yml", Patterns: strings.Fields(c.list)}})
+		if got := fmt.Sprint(s.Let); err != nil || got != c.want {
+			t.Errorf("%s: %s %v, want %s", c.list, got, err, c.want)
+		}
 	}
 }
 

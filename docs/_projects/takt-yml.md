@@ -156,15 +156,20 @@ prepare: '[ -e prod.json ] || echo "{}" > prod.json'
 
 Takt knows a copy by its content. It doesn't recognize one that was edited, or a build output with the content in it, so list those too; `"*.bak"` and `"*.orig"` are worth an entry.
 
-It can't tell a harmless copy from a secret either. If `README.md.orig` was committed once and `README.md` still has that content, `"*.orig"` stops every job. When the content is no secret, name the file that stays at the end of the list, by its path from the top, as the message says:
+It can't tell a harmless copy from a secret either. If `README.md.orig` was committed once and `README.md` still has that content, `"*.orig"` stops every job. When the content is no secret, the message says what to do:
+
+| The file on the list | Do |
+| :--- | :--- |
+| Is in the checkout, like a `prod.json` that once held what `prod.example.json` does | Change something in the other file. An empty line is enough, as Takt compares whole files. Write no entry with `!` for the one on the list: that would send the file itself, with what it holds now. |
+| Is gone, like `README.md.orig` here | Name it at the end of the list, by its path from the top: |
 
 ```yaml
 exclude:
   - "*.orig"
-  - "!/README.md.orig"   # its content may go
+  - "!/README.md.orig"   # what it held may go
 ```
 
-With `/` first, the entry holds for that one file only. Below an excluded folder the file itself still stays here, and only its content may go under another name.
+With `/` first, the entry holds for that one file only: for all it ever held, and for the file itself should it come back. Below an excluded folder the file still stays here with what it holds now, and only what it held before may go under another name. `takt run` and `takt doctor` name every file that an entry with `!` lets go, a `.env.example` after `".env*"` too.
 
 | The clone | What Takt can compare with |
 | :--- | :--- |

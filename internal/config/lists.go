@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"maps"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -67,6 +68,7 @@ func (s *Lists) Take(root string) (gitship.Excludes, gitship.Snapshot, error) {
 	if snap.Back, err = s.covered(l, ex, snap); err != nil {
 		return nil, gitship.Snapshot{}, err
 	}
+	snap.Let = slices.DeleteFunc(snap.Let, func(l gitship.LetGo) bool { return slices.Contains(snap.Back, l.Path) }) // said already
 	if s.Used == nil {
 		s.Used = map[string]bool{}
 	}
@@ -81,6 +83,13 @@ func (s *Lists) Take(root string) (gitship.Excludes, gitship.Snapshot, error) {
 // along because takt.yml takes back another list's entry with !.
 func TakenBack(files []string) string {
 	return "takt.yml takes back with ! what exclude in another branch or worktree keeps on the submitting machine, so this is sent: " + strings.Join(files, ", ")
+}
+
+// LetGo is what the submitter reads of files that go along because the list
+// that names them lets them go again: as intended for a .env.example, and
+// maybe not for a file that came back after its entry was written.
+func LetGo(files []string) string {
+	return "exclude in takt.yml names these files and lets them go again with an entry that starts with !, so they are sent: " + strings.Join(files, ", ")
 }
 
 // FirstOf are the first n of files, and how many more there are.
@@ -152,7 +161,7 @@ func (s *Lists) covered(l []level, ex gitship.Excludes, snap gitship.Snapshot) (
 	case len(own.patterns) == 0:
 		return nil, fmt.Errorf("%s. Bring that exclude into %s. Only if the project's owner decides to end it: remove it from every branch and worktree, or, for one nobody can change, write %q under exclude there", msg, own.file(), takeBack)
 	case slices.Contains(own.patterns, first.Pattern):
-		return nil, fmt.Errorf("%s. An entry with ! in %s lets it go, and may be older than that list. Name the file there too. Only if the project's owner decides that jobs may have it: write %q as the first entry there", msg, own.file(), takeBack)
+		return nil, fmt.Errorf("%s. An entry with ! in %s lets it go, and may be older than that list. Take that entry out, or write %q after it. Only if the project's owner decides that jobs may have the file with what it holds now: write %q as the first entry there", msg, own.file(), "/"+path.Join(first.Rule.Prefix, first.Path), takeBack)
 	}
 	return nil, fmt.Errorf("%s. Add %q to exclude in %s, or bring in the branch that has it. Only if the project's owner decides that jobs may have it: write %q as the first entry there instead", msg, first.Pattern, own.file(), takeBack)
 }
@@ -187,7 +196,17 @@ func (s *Lists) renamed(l level, ex gitship.Excludes, snap gitship.Snapshot, fil
 		if history != "" {
 			secret = fmt.Sprintf("bring that exclude into %s: no history goes along then", l.file())
 		}
-		return nil, fmt.Errorf("%s%s has the content of %s, which must stay on this machine by exclude %q in %s. If the content is secret, %s. Only if it is no secret, let it go in %s: write %q as the first entry of exclude there, and %q and %q as the last ones", here, history, first.Path, first.Pattern, first.Rule.File, secret, l.file(), "!"+first.Pattern, first.Pattern, gitship.LetsGo(first.Path))
+		// Whoever does as this says must not send a file of this checkout.
+		entry := gitship.LetsGo(first.Path)
+		if named, err := gitship.NamesOnDisk(l.root, "", []string{entry}); err != nil {
+			return nil, err
+		} else if named[entry] {
+			if history == "" {
+				secret += fmt.Sprintf(". Only if it is no secret, change something in %s, an empty line is enough", here)
+			}
+			return nil, fmt.Errorf("%s%s has the content of %s, which must stay on this machine by exclude %q in %s. If the content is secret, %s. Write no entry with ! for %s: it would send what is in this checkout now", here, history, first.Path, first.Pattern, first.Rule.File, secret, first.Path)
+		}
+		return nil, fmt.Errorf("%s%s has the content of %s, which must stay on this machine by exclude %q in %s. If the content is secret, %s. Only if it is no secret, let it go in %s: write %q as the first entry of exclude there, and %q and %q as the last ones", here, history, first.Path, first.Pattern, first.Rule.File, secret, l.file(), "!"+first.Pattern, first.Pattern, entry)
 	}
 	for _, u := range back {
 		sent = append(sent, same[u.Path]...)

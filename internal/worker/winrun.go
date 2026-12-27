@@ -111,6 +111,13 @@ func shipWindowsRun(repoRoot string, req *ExecRequest) error {
 	if len(snap.Back) > 0 {
 		fmt.Fprintln(os.Stderr, "takt worker windows-run: warning:", config.TakenBack(config.FirstOf(snap.Back, 20)))
 	}
+	if len(snap.Let) > 0 {
+		var files []string
+		for _, l := range snap.Let {
+			files = append(files, fmt.Sprintf("%s (%q)", l.Path, l.Entry))
+		}
+		fmt.Fprintln(os.Stderr, "takt worker windows-run:", config.LetGo(config.FirstOf(files, 20)))
+	}
 	req.RepoID = ex.StoreID("windows-run")
 	req.SnapshotRef = "refs/takt/windows-run"
 	if snap.Base != "" {

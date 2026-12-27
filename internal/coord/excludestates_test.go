@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -268,6 +269,18 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 			t.Errorf("%+v %v", j, err)
 		}
 	})
+	// The other branch has the file itself here too, with a newer content.
+	t.Run("a harmless copy of what a file of this checkout had", func(t *testing.T) {
+		main, old, state := cloneWithAnOldBranch(t)
+		write(t, main, map[string]string{"example.txt": "changeme\n", "keys/live.pem": "changeme\n", "takt.yml": "exclude: [prod.json, keys/]\n"})
+		gitIn(t, main, "add", "-A")
+		gitIn(t, main, "commit", "-q", "--amend", "-m", "list")
+		write(t, old, map[string]string{"example.txt": "changeme\n", "takt.yml": "exclude: [prod.json, '*.pem']\n"})
+		_, err := shipFrom(old, state)
+		if err == nil || !strings.Contains(err.Error(), "example.txt has the content") || strings.Contains(err.Error(), `"!`) || !strings.Contains(err.Error(), "change something in example.txt") {
+			t.Errorf("%v", err)
+		}
+	})
 	t.Run("beside one that can't be read", func(t *testing.T) {
 		main, old, state := cloneWithAnOldBranch(t)
 		write(t, main, map[string]string{"takt.yml": "<<<<<<< HEAD\nexclude: [prod.json]\n=======\n"})
@@ -292,6 +305,74 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 		write(t, main, map[string]string{"takt.yml": "exclude:\n  prod.json\n  keys/\n"})
 		refused(t, old, state, nil, "must stay on this machine", `exclude "prod.json keys/" in`, "one a line")
 	})
+}
+
+// Someone does what each message says, one after the other, and the file that
+// exclude names is here all the time: what it holds never leaves.
+func TestDoingAsTheMessagesSayKeepsAnExcludedFileHere(t *testing.T) {
+	main, _, state := cloneWithAnOldBranch(t)
+	const list = "exclude: [prod.json, keys/]\n"
+	write(t, main, map[string]string{"prod.json": "changeme\n", "prod.example.json": "changeme\n", "takt.yml": list})
+	gitIn(t, main, "add", "-A")
+	gitIn(t, main, "commit", "-qm", "example")
+	write(t, main, map[string]string{"prod.json": "MARK-real\n"})
+	entries := regexp.MustCompile(`"!?/?prod\.json"`)
+	holdsNone := func(when string) {
+		t.Helper()
+		_ = os.MkdirAll(state, 0o755)
+		if found, _ := holding(t, state, []string{"MARK-real"}); len(found) > 0 {
+			t.Errorf("%s: %v", when, found)
+		}
+	}
+	// The placeholder is no secret, and the message still has no entry for it.
+	refused(t, main, state, nil, "prod.example.json has the content that prod.json had in the last commit", "change something in prod.example.json")
+	_, err := shipFrom(main, state)
+	if strings.Contains(err.Error(), `"!`) {
+		t.Errorf("it offers an entry: %v", err)
+	}
+	// One that has it all the same, from an older message.
+	write(t, main, map[string]string{"takt.yml": "exclude: [prod.json, keys/, '!/prod.json']\n"})
+	_, err = shipFrom(main, state)
+	if err == nil || !strings.Contains(err.Error(), "prod.json would be sent") || !strings.Contains(err.Error(), `Take that entry out, or write "/prod.json" after it`) {
+		t.Fatalf("%v", err)
+	}
+	holdsNone("with the entry")
+	after := entries.FindAllString(err.Error()[strings.Index(err.Error(), "Take that entry out"):], 1)
+	write(t, main, map[string]string{"takt.yml": "exclude: [prod.json, keys/, '!/prod.json', " + after[0] + "]\n"})
+	_, err = shipFrom(main, state)
+	if err == nil || !strings.Contains(err.Error(), "prod.example.json has the content") || strings.Contains(err.Error(), `"!`) {
+		t.Fatalf("%v", err)
+	}
+	write(t, main, map[string]string{"prod.example.json": "changeme\n\n"})
+	gitIn(t, main, "commit", "-qam", "as the messages say")
+	if j, err := shipFrom(main, state); err != nil || j.Excluded != 2 {
+		t.Errorf("%d stayed, %v", j.Excluded, err)
+	}
+	if found, n := holding(t, state, []string{"changeme"}); len(found) == 0 || n == 0 {
+		t.Error("nothing was sent")
+	}
+	holdsNone("at the end")
+
+	// Nor does a list go unnoticed that everyone has with such an entry.
+	write(t, main, map[string]string{"takt.yml": list})
+	gitIn(t, main, "commit", "-qam", "list")
+	write(t, main, map[string]string{"takt.yml": "exclude: [prod.json, keys/, '!/prod.json']\n"})
+	pre, err := PreviewExclude(main, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "prod.json would be sent") {
+		t.Errorf("%+v %v", pre, err)
+	}
+	gitIn(t, main, "commit", "-qam", "everywhere")
+	if pre, err = PreviewExclude(main, nil, nil); err != nil || !slices.Equal(pre.Let, []string{`prod.json ("!/prod.json")`}) {
+		t.Errorf("takt doctor: %q %v", pre.Let, err)
+	}
+	ctx, notes := WithNotes(context.Background())
+	j := model.Job{ID: "j", Command: "true", WorkDir: main}
+	if _, err := ShipProject(ctx, NewClient(t.TempDir()), nil, &j); err != nil {
+		t.Fatal(err)
+	}
+	if said := strings.Join(notes.Lines(), "\n"); !strings.Contains(said, `so they are sent: prod.json ("!/prod.json")`) {
+		t.Errorf("takt run: %s", said)
+	}
 }
 
 // cloneWithoutItsServer is a clone of cloneWithAnOldBranch's main, on old,
