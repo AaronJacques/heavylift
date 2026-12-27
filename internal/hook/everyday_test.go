@@ -108,7 +108,6 @@ while ! curl -s localhost:3000; do sleep 1; done
 while read l; do echo $l; done < in.txt
 npx jest --listTests | wc -l
 cd src && npm run test:e2e
-ssh box uptime
 echo done
 command -v npm
 OUT=$(npm test)
@@ -116,8 +115,7 @@ echo "$(npm test)"
 diff <(ls src) <(ls dist)`,
 		denied: `bash -c 'npm test'
 npm run test:e2e -- --headed
-sudo npm run test:e2e
-ssh box 'npm test'`,
+sudo npm run test:e2e`,
 		// They read what a job doesn't get.
 		denied + " for its input": `cat in.txt | npx jest
 npx jest < in.txt

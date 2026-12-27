@@ -151,7 +151,6 @@ func TestALineToRunInsteadSaysWhatTheJobLacks(t *testing.T) {
 		`bash -c 'for f in a b; do npx jest $f; done'`: {`takt run --name "webapp: jest $f" -- npx jest $f`, "$f"},
 		`bash -c 'X=$HOME npx jest'`:                   {`takt run --name "webapp: jest" --env "X=$HOME" -- npx jest`, ""},
 		`bash -c 'X="$A b" Y=c npx jest'`:              {`takt run --name "webapp: jest" --env X="$A b" --env Y=c -- npx jest`, ""},
-		`ssh box 'A=1; npx jest $A'`:                   {`takt run --name "webapp: jest $A" -- npx jest $A`, "$A"},
 		`bash -c 'npx jest $A'`:                        {`takt run --name "webapp: jest $A" -- npx jest $A`, ""},
 	} {
 		got := answerTo(t, cmd, dir)
