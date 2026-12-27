@@ -441,7 +441,7 @@ func TestAHarmlessCopyIsLetGoByName(t *testing.T) {
 	if err == nil {
 		t.Fatal("nothing was said")
 	}
-	for _, want := range []string{"README.md has the content that README.md.orig had", `"*.orig" in webapp/takt.yml`, "docs/a.md (docs/a.md.bak)", `add "!/README.md.orig", "!docs/a.md.bak" at the end`, "Only if it is no secret"} {
+	for _, want := range []string{"README.md has the content that README.md.orig had", `"*.orig" in webapp/takt.yml`, "docs/a.md (docs/a.md.bak)", `add "!/README.md.orig", "!docs/a.md.bak" at the end`, "give it a name that exclude keeps here", "Only if it is no secret"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("%q isn't in: %v", want, err)
 		}

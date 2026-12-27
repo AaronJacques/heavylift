@@ -754,7 +754,7 @@ func twinsError(twins []twin) error {
 		also = " The same goes for " + strings.Join(more, ", ") + "."
 	}
 	return fmt.Errorf("%s %s, and exclude (%q in %s) keeps that file on this machine.%s "+
-		"If the content is secret, take it out of the file that would be sent, or move that file out of this checkout. "+
+		"If the content is secret, take it out of the file that would be sent, move that file out of this checkout, or give it a name that exclude keeps here. "+
 		"Only if it is no secret, add %s at the end of exclude in %s", first.goes, had, first.pattern, first.by.File, also, strings.Join(back, ", "), first.by.File)
 }
 

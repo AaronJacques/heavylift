@@ -183,7 +183,7 @@ func (s *Lists) renamed(l level, ex gitship.Excludes, snap gitship.Snapshot, fil
 		first, here := open[0], same[open[0].Path][0]
 		// Never to exclude the file here: it may be README.md, and the other one
 		// its README.md.orig.
-		secret := fmt.Sprintf("take it out of %s, or move that file out of this checkout", here)
+		secret := fmt.Sprintf("take it out of %s, move that file out of this checkout, or give it a name that exclude keeps here", here)
 		if history != "" {
 			secret = fmt.Sprintf("bring that exclude into %s: no history goes along then", l.file())
 		}
