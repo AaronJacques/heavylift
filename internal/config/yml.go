@@ -584,7 +584,7 @@ func (p *ymlParser) job(name string, n *yaml.Node) (Job, error) {
 // ./bin/e2e is bin/e2e. It does for a bare name, which the shell looks for in
 // PATH: ./ls isn't ls.
 func Program(w string) string {
-	if short := strings.TrimPrefix(w, "./"); strings.Contains(short, "/") {
+	if short := strings.TrimPrefix(w, "./"); strings.Contains(short, "/") && short[0] != '/' {
 		return short
 	}
 	return w

@@ -283,10 +283,17 @@ func commandText(raw json.RawMessage) string {
 	}
 	var argv []string
 	if json.Unmarshal(raw, &argv) == nil {
-		if len(argv) == 3 && shells[filepath.Base(argv[0])] && strings.HasPrefix(argv[1], "-") {
-			return argv[2] // ["bash", "-lc", "script"]
+		if len(argv) == 3 && shells[filepath.Base(argv[0])] {
+			if script, ok := shellScript(argv, 1); ok {
+				return script // ["bash", "-lc", "script"]
+			}
 		}
-		return strings.Join(argv, " ")
+		// ["ls", "-l a"] isn't ls -l a, nor ["bash", "-e", "ls"] ls.
+		words := make([]string, len(argv))
+		for i, a := range argv {
+			words[i] = shellWord(a)
+		}
+		return strings.Join(words, " ")
 	}
 	return ""
 }
@@ -397,7 +404,7 @@ func jobReason(f *Finding, project string) string {
 	case f.Bare:
 		why = " The hook doesn't start it by itself: it may run without a container or VM around it, with everything the account there can reach."
 	case f.Other && f.codex:
-		why = " The hook doesn't start it by itself: it isn't the command you typed."
+		why = " The hook doesn't start it by itself: it may start something else than what you typed."
 	}
 	return "Takt: this project's takt.yml has the job " + brief(f.Job) + " for this command." + why + " " + startsLine(f) + "If that is what you want, run:\n\n" +
 		"  " + Suggest(f, project) + "\n\n" +

@@ -1035,7 +1035,7 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		}
 		why := keptOffCheckout(asked)
 		if why == "" && swapped {
-			why = "runs another command than the one typed"
+			why = "may run another command than the one typed"
 			if could {
 				why += " (takt run " + asked.NamedJob + " runs it here, if you want that)"
 			}

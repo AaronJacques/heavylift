@@ -399,8 +399,8 @@ func TestLoadYAMLJobMove(t *testing.T) {
 		t.Errorf("one: %q, warnings %q", got, cfg.Warnings)
 	}
 	// ./ls is another program than ls, and ./bin/ls the same as bin/ls.
-	cfg = load("jobs:\n  unit: { run: npm test, move: [ls -la, ./ls -la, bin/ls, ./bin/ls] }\n")
-	if got := cfg.Jobs["unit"].Move; !reflect.DeepEqual(got, []string{"ls -la", "./ls -la", "bin/ls"}) || len(cfg.Warnings) != 0 {
+	cfg = load("jobs:\n  unit: { run: npm test, move: [ls -la, ./ls -la, bin/ls, ./bin/ls, .//ls, /ls] }\n")
+	if got := cfg.Jobs["unit"].Move; !reflect.DeepEqual(got, []string{"ls -la", "./ls -la", "bin/ls", ".//ls", "/ls"}) || len(cfg.Warnings) != 0 {
 		t.Errorf("with ./: %q, warnings %q", got, cfg.Warnings)
 	}
 	// What can't be a job's command is left out and named, with its line. It

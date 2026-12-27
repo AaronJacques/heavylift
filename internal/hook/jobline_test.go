@@ -88,6 +88,20 @@ jobs:
 	if h["permissionDecision"] != "allow" || in == nil || movedCommand(t, in["command"]) != "takt run --from-hook command unit" {
 		t.Errorf("the job's own command: %v", h)
 	}
+	// Codex may send the words one by one. They are the command as they are.
+	writeFiles(t, dir, map[string]string{"takt.yml": "jobs:\n  list: { run: ls -l a, move: ls -l a }\n  look: { run: ls, move: ls }\n"})
+	for _, c := range []struct {
+		argv  []string
+		moved bool
+	}{
+		{[]string{"ls", "-l", "a"}, true}, {[]string{"bash", "-lc", "ls -l a"}, true},
+		{[]string{"ls", "-l a"}, false}, {[]string{"bash", "-e", "ls"}, false},
+	} {
+		ev, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": dir, "turn_id": "t1", "tool_input": map[string]any{"command": c.argv}})
+		if h := rewriteHook(t, string(ev), nil); (h["updatedInput"] != nil) != c.moved {
+			t.Errorf("%q: %v", c.argv, h)
+		}
+	}
 }
 
 // The notice names the job and what it runs. That text is the repository's, and

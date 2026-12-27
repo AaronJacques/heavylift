@@ -103,7 +103,7 @@ func TestAJobInPlaceOfAnotherCommandNeverRunsInTheCheckout(t *testing.T) {
 		_, err := os.Stat(ran)
 		return errOut, code, err == nil
 	}
-	if errOut, code, here := run("--from-hook", other, "look"); here || code != exitUnreachable || !strings.Contains(errOut, "runs another command than the one typed (takt run look runs it here") {
+	if errOut, code, here := run("--from-hook", other, "look"); here || code != exitUnreachable || !strings.Contains(errOut, "may run another command than the one typed (takt run look runs it here") {
 		t.Errorf("in place of another command: ran here %v, exit %d: %s", here, code, errOut)
 	}
 	// For another system, takt run look wouldn't run it here either.
@@ -114,7 +114,7 @@ func TestAJobInPlaceOfAnotherCommandNeverRunsInTheCheckout(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "takt.yml"), []byte("jobs:\n  look:\n    run: touch ran\n    runs-on: "+system+"\n    move: ls -la\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if errOut, code, here := run("--from-hook", word("ls -la"), "look"); here || code != exitUnreachable || !strings.Contains(errOut, "runs another command than the one typed, so") || strings.Contains(errOut, "runs it here") {
+		if errOut, code, here := run("--from-hook", word("ls -la"), "look"); here || code != exitUnreachable || !strings.Contains(errOut, "may run another command than the one typed, so") || strings.Contains(errOut, "runs it here") {
 			t.Errorf("for %s: ran here %v, exit %d: %s", system, here, code, errOut)
 		}
 		if errOut, code, here := run("look"); here || code != exitUnreachable {
