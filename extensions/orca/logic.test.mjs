@@ -1,6 +1,7 @@
 // The Orca panel's rules against the Herdr panel's own, on the same inputs, and
 // the list of commands its worker may run. Run with:
 //   node --experimental-vm-modules --test extensions/orca/logic.test.mjs
+// panel.test.mjs runs the panel itself.
 import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import test from "node:test";

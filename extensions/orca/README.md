@@ -56,11 +56,15 @@ Orca asks for three kinds of access:
 
 ```sh
 node --experimental-vm-modules --test extensions/orca/logic.test.mjs
+node --test extensions/orca/panel.test.mjs
 orca plugin validate extensions/orca
 ```
 
-The tests run the port's rules against the Herdr panel's own functions on
-the same inputs, so a change to one that the other does not follow fails.
+`logic.test.mjs` runs the port's rules against the Herdr panel's own functions
+on the same inputs, so a change to one that the other does not follow fails.
+`panel.test.mjs` runs the panel in headless Chromium with real mouse and key
+events and a stand-in for Orca. It is skipped without `chromium` or
+`google-chrome` on the PATH.
 
 For screenshots use a separate Orca with its own home folder, and a `takt`
 on its PATH that answers `panel --json VIEW` with `takt panel --demo --json
