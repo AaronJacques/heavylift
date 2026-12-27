@@ -554,7 +554,7 @@ func TestQuestionsSayWhatHappensToJobs(t *testing.T) {
 	if h.JobsOffAsk != "2 running jobs go back to the queue and start over." {
 		t.Fatal(h.JobsOffAsk)
 	}
-	if rows[0].Ask != "It runs on win-pc and stops now." || rows[2].Ask != "It shares the run of job a, which goes on." {
+	if rows[0].Ask != "It runs on win-pc and stops now. 1 other job shares its run and starts over: c." || rows[1].Ask != "It runs on win-pc and stops now." || rows[2].Ask != "It shares the run of job a, which goes on." {
 		t.Fatal(rows[0].Ask, rows[2].Ask)
 	}
 	h, _ = ask(pc, job("a"))
@@ -586,6 +586,27 @@ func TestQuestionsSayWhatHappensToJobs(t *testing.T) {
 	pc.Online, pc.PausedSince = true, time.Now()
 	if h, _ = ask(pc); h.SleepAsk != model.StandInWords(pc.StandIns) || h.SleepAsk == "" {
 		t.Fatal(h.SleepAsk)
+	}
+}
+
+func TestCancellingNamesTheJobsThatShareTheRun(t *testing.T) {
+	lead := model.Job{ID: "a", State: model.StateQueued}
+	b, c := model.Job{ID: "b", State: model.StateQueued, AttachedTo: "a"}, model.Job{ID: "c", State: model.StateQueued, AttachedTo: "a"}
+	for _, want := range []struct {
+		jobs []model.Job
+		ask  string
+	}{
+		{[]model.Job{lead}, "It leaves the queue."},
+		{[]model.Job{lead, b}, "It leaves the queue. 1 other job shares its place and stays: b."},
+		{[]model.Job{lead, b, c}, "It leaves the queue. 2 other jobs share its place and stay: b, c."},
+	} {
+		if got := fleet(model.StatusSummary{Queued: want.jobs}, time.Now()).Rows[0].Ask; got != want.ask {
+			t.Errorf("%q, want %q", got, want.ask)
+		}
+	}
+	lead.State, lead.Machine = model.StateRunning, "win-pc"
+	if got := fleet(model.StatusSummary{Running: []model.Job{lead}, Queued: []model.Job{b, c}}, time.Now()).Rows[0].Ask; got != "It runs on win-pc and stops now. 2 other jobs share its run and start over: b, c." {
+		t.Error(got)
 	}
 }
 

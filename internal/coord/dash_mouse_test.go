@@ -368,6 +368,20 @@ func TestTheDashboardsLogAndRows(t *testing.T) {
 	open, url := realBrowser(t), busyDashboard(t)
 	p := open(t, url, 900)
 	p.js(busyPC)
+	// Jobs that share the run are named before it is cancelled.
+	for id, want := range map[string]string{
+		"r1": "Cancel app: r1? It runs on win-pc and stops now. 1 other job shares its run and starts over: r3.",
+		"r2": "Cancel app: r2? It runs on win-pc and stops now.",
+		"r3": "Cancel app: r3? It shares the run of job r1, which goes on.",
+	} {
+		if got := p.js(`cancelQuestion(shown.running.find(j => j.id === '` + id + `'))`); got != want {
+			t.Errorf("%s: %v", id, got)
+		}
+	}
+	p.js(`show(st => { st.queued = [{ id: 'q1', kind: 'app: q1', state: 'queued', priority: 1, needs: {} }, ...['q2', 'q3'].map(id => ({ id, kind: 'app: q1', state: 'queued', priority: 1, needs: {}, attached_to: 'q1' }))]; st.recent = [st.queued[0], Object.assign({}, st.queued[0], { id: 'f1', state: 'failed', exit_code: 3 })]; })`)
+	if got := p.js(`cancelQuestion(shown.queued[0])`); got != "Cancel app: q1? It leaves the queue. 2 other jobs share its place and stay: q2, q3." {
+		t.Error(got)
+	}
 	// A log far behind is read from its end, with a pause between reads, and
 	// not while lines of it are marked.
 	p.js(`(() => {

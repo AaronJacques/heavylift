@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -423,10 +424,16 @@ func fleet(st model.StatusSummary, now time.Time) snapshot {
 		}
 		s.Rows = append(s.Rows, r)
 	}
+	shared := map[string][]string{}
+	for _, j := range slices.Concat(st.Running, st.Queued) {
+		if j.AttachedTo != "" {
+			shared[j.AttachedTo] = append(shared[j.AttachedTo], clean(j.ID))
+		}
+	}
 	for _, jobs := range [][]model.Job{st.Running, st.Queued} {
 		for _, j := range jobs {
 			r := jobRow(j, hosts[j.Machine], now)
-			r.Up, r.Down, r.Ask = clean(j.MoveUp), clean(j.MoveDown), cancelAsk(j, hosts[j.Machine])
+			r.Up, r.Down, r.Ask = clean(j.MoveUp), clean(j.MoveDown), cancelAsk(j, hosts[j.Machine])+sharedAsk(j, shared[j.ID])
 			s.Rows = append(s.Rows, r)
 		}
 	}
@@ -454,6 +461,22 @@ func cancelAsk(j model.Job, m *model.MachineStatus) string {
 		return fmt.Sprintf("Takt can't reach %s: it gives the job up now, and stops it there once %s is back.", machine, machine)
 	}
 	return "It runs on " + machine + " and stops now."
+}
+
+// sharedAsk names the jobs that share j's run: they get one of their own. The
+// words are the web dashboard's (sharedSay).
+func sharedAsk(j model.Job, ids []string) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	who, stay, start := fmt.Sprintf("%d other jobs share", len(ids)), "stay", "start"
+	if len(ids) == 1 {
+		who, stay, start = "1 other job shares", "stays", "starts"
+	}
+	if j.State == model.StateQueued {
+		return fmt.Sprintf(" %s its place and %s: %s.", who, stay, strings.Join(ids, ", "))
+	}
+	return fmt.Sprintf(" %s its run and %s over: %s.", who, start, strings.Join(ids, ", "))
 }
 
 func requester(by string) string {

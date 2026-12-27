@@ -2877,6 +2877,13 @@ function jobActs(j, inLog) {
   return `<div class="jacts"><button class="wake-btn" type="button" data-job-act="log" data-job="${esc(j.id)}" aria-pressed="${open}">Log</button>${j.state === 'queued' ? move('up', '↑', j.move_up) + move('down', '↓', j.move_down) : ''}${liveJob(j) && !asking.has(key)
     ? `<button class="wake-btn" type="button" data-job-act="cancel" data-job="${esc(j.id)}"${off}>Cancel job</button>` : ''}${noteHTML(key)}</div>${open ? '<div class="jlog-slot"></div>' : ''}`;
 }
+// sharedSay names the jobs that share j's run: they get one of their own.
+function sharedSay(j) {
+  const ids = [].concat(lastStatus.running || [], lastStatus.queued || []).filter(o => o.attached_to === j.id).map(o => o.id);
+  if (!ids.length) return '';
+  const one = ids.length === 1, who = one ? '1 other job shares' : ids.length + ' other jobs share';
+  return j.state === 'queued' ? ` ${who} its place and ${one ? 'stays' : 'stay'}: ${ids.join(', ')}.` : ` ${who} its run and ${one ? 'starts' : 'start'} over: ${ids.join(', ')}.`;
+}
 // cancelQuestion says what cancelling a job does.
 function cancelQuestion(j) {
   const m = ((lastStatus && lastStatus.machines) || []).find(m => m.name === j.machine);
@@ -2884,7 +2891,7 @@ function cancelQuestion(j) {
     : j.state === 'queued' ? 'It leaves the queue.'
     : m && !m.online ? `Takt can't reach ${j.machine}: it gives the job up now, and stops it there once ${j.machine} is back.`
     : `It runs on ${j.machine} and stops now.`;
-  return `Cancel ${cleanName(j)}? ${does}`;
+  return `Cancel ${cleanName(j)}? ${does}${sharedSay(j)}`;
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest && e.target.closest('[data-job-act]');

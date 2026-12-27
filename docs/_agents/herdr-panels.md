@@ -268,7 +268,7 @@ coordinator. Switching hosts cancels an outstanding confirmation.
 Open a job to manage it. **Log** reads its output, while it runs or after,
 and keeps the last 2,000 lines. The arrows move a waiting job past its
 neighbour in the same priority class. **Cancel job** says what happens to the
-job and asks first.
+job and to any other job that shares its run, and asks first.
 
 A question takes your answer half a second after it opens, so a double click
 can't confirm what you haven't read.
