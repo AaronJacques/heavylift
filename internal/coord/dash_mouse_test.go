@@ -221,6 +221,8 @@ const busyPC = `(() => {
   window.pc = () => shown.machines.find(m => m.name === 'win-pc');
   window.show = (change) => { window.shown = JSON.parse(JSON.stringify(window.shown || st)); if (change) change(shown); render(shown); };
   window.asked = (what) => calls.filter(c => c.includes(what)).length;
+  // sleeps is /api/sleep as the coordinator answers it: from then on its status says win-pc is asleep.
+  window.sleeps = (more) => () => { Object.assign(pc(), { state: 'asleep', asleep_since: new Date().toISOString() }); return Object.assign({ machine: 'win-pc', asleep: true, asleep_since: pc().asleep_since }, more); };
   show();
 })()`
 
@@ -339,28 +341,97 @@ func TestTheDashboardKeepsTheKeyboardsPlace(t *testing.T) {
 	}
 }
 
+// "win-pc is asleep" ends with the sleep it is about, whether or not a status
+// ever showed win-pc offline, or awake.
 func TestTheDashboardForgetsASleepThatIsOver(t *testing.T) {
+	open, url := realBrowser(t), busyDashboard(t)
+	for name, c := range map[string]struct{ during, after string }{
+		"its link dropped":           {`pc().online = false`, `pc().online = true; pc().state = 'jobs off'; delete pc().asleep_since`},
+		"its link stayed up":         {``, `pc().state = 'jobs off'; pc().asleep_since = '0001-01-01T00:00:00Z'`},
+		"it runs jobs again":         {``, `pc().state = 'ready'; delete pc().asleep_since; delete pc().paused_since`},
+		"it went offline meanwhile":  {`pc().online = false`, `pc().state = 'offline'; delete pc().asleep_since`},
+		"it sleeps again, unwatched": {`pc().online = false`, `pc().asleep_since = new Date(Date.now() + 3600000).toISOString()`},
+		"it left the fleet":          {``, `st.machines = st.machines.filter(m => m.name !== 'win-pc')`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := open(t, url, 900)
+			p.js(busyPC)
+			p.js(`answers['/api/sleep'] = sleeps({ requeued: 2, jobs_off: true })`)
+			p.click(`[data-menu="win-pc"]`)
+			p.click(`[data-sleep="win-pc"]`)
+			time.Sleep(600 * time.Millisecond)
+			p.click(`[data-answer="yes"]`)
+			note := `(said.get('m:win-pc') || { text: '' }).text`
+			p.until(`document.querySelector('.lane[data-machine="win-pc"] .note-slot').innerText.includes('win-pc is asleep. 2 jobs went back to the queue. Run jobs here is off.')`)
+			time.Sleep(100 * time.Millisecond)
+			p.js(`show(st => { st.running = []; pc().paused_since = new Date().toISOString(); })`)
+			p.js(`show(st => { ` + c.during + ` })`)
+			if got, _ := p.js(note).(string); !strings.Contains(got, "is asleep") {
+				t.Errorf("asleep, it says %q", got)
+			}
+			p.js(`show(st => { ` + c.after + ` })`)
+			if got := p.js(note); got != "" {
+				t.Errorf("once that is over, it says %q", got)
+			}
+		})
+	}
+}
+
+// A status from before the sleep can arrive after the answer to it.
+func TestAStatusFromBeforeASleepDoesNotEndIt(t *testing.T) {
 	open, url := realBrowser(t), busyDashboard(t)
 	p := open(t, url, 900)
 	p.js(busyPC)
-	p.js(`answers['/api/sleep'] = { machine: 'win-pc', asleep: true, requeued: 2, jobs_off: true }`)
+	p.js(`(() => {
+	  const ask = window.fetch;
+	  window.fetch = (path, opts) => path === '/api/status' ? new Promise(done => { window.answer = () => done(ask(path)); }) : ask(path, opts);
+	  window.before = JSON.parse(JSON.stringify(shown));
+	  answers['/api/sleep'] = sleeps({ requeued: 2, jobs_off: true });
+	  document.querySelector('[data-menu="win-pc"]').click();
+	  document.querySelector('[data-sleep="win-pc"]').click();
+	})()`)
+	time.Sleep(600 * time.Millisecond)
+	p.click(`[data-answer="yes"]`)
+	p.until(`said.has('m:win-pc') && !!window.answer`)
+	p.js(`render(before)`)
+	if p.js(`said.has('m:win-pc')`) != true {
+		t.Error("a status from before the sleep ended it")
+	}
+	p.js(`(answer(), new Promise(r => setTimeout(r, 100)))`)
+	p.js(`render(before)`)
+	if p.js(`said.has('m:win-pc')`) != false {
+		t.Error("it says asleep still, awake again")
+	}
+}
+
+// With the coordinator itself behind the page: what a sleep did names the
+// --here job it ended. win-pc then goes on answering, so the coordinator takes
+// the sleep back, and with it goes what the page said, though win-pc was
+// online all along.
+func TestTheDashboardFollowsASleepOnTheCoordinator(t *testing.T) {
+	setFor(t, &NotAsleepAfter, 4*time.Second)
+	pc := newSleepyPC(t, nil)
+	here, err := pc.c.Submit(hereDeploy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedTimes(t, pc.f, 2)
+	jobIn(t, pc.c, here.ID, model.StateRunning, 20*time.Second)
+	ts := httptest.NewServer(pc.c.WebHandler())
+	t.Cleanup(ts.Close)
+	p := realBrowser(t)(t, ts.URL, 900)
+	p.js(`(() => { const draw = render; window.offline = 0; render = (st) => { if (!st.machines.find(m => m.name === 'win-pc').online) offline++; draw(st); }; })()`)
 	p.click(`[data-menu="win-pc"]`)
 	p.click(`[data-sleep="win-pc"]`)
 	time.Sleep(600 * time.Millisecond)
 	p.click(`[data-answer="yes"]`)
 	note := `document.querySelector('.lane[data-machine="win-pc"] .note-slot').innerText`
-	p.until(note + `.includes('win-pc is asleep. 2 jobs went back to the queue. Run jobs here is off.')`)
-	p.js(`show(st => { st.running = []; pc().paused_since = new Date().toISOString(); })`)
-	if got, _ := p.js(note).(string); !strings.Contains(got, "is asleep") {
-		t.Errorf("before its link drops it says %q", got)
-	}
-	p.js(`show(st => { pc().online = false; pc().state = 'asleep'; pc().asleep_since = new Date().toISOString(); })`)
-	if got, _ := p.js(note).(string); !strings.Contains(got, "is asleep") {
-		t.Errorf("asleep, it says %q", got)
-	}
-	p.js(`show(st => { pc().online = true; pc().state = 'ready'; delete pc().asleep_since; delete pc().paused_since; })`)
-	if got := p.js(note); got != "" {
-		t.Errorf("awake again, it says %q", got)
+	p.until(note + `.includes("win-pc is asleep. 1 job went back to the queue. ` + EndedWords([]string{here.ID}) + `. Run jobs here is off.")`)
+	waitFor(t, "the coordinator to take the sleep back", 20*time.Second, func() bool { return !pc.machine().Asleep() })
+	p.until(note + `.trim() === ""`)
+	if n := p.js(`offline`); n != 0.0 {
+		t.Errorf("win-pc was offline in %v statuses: this shows nothing", n)
 	}
 }
 
@@ -372,7 +443,7 @@ func TestTheDashboardNamesTheHereJobsThatEnd(t *testing.T) {
 	p.js(busyPC)
 	p.js(`show(st => { st.running[1].here = true; })`)
 	note := `document.querySelector('.lane[data-machine="win-pc"] .note-slot').innerText`
-	p.js(`answers['/api/sleep'] = { machine: 'win-pc', asleep: true, requeued: 1, ended: ['r2'], jobs_off: true }`)
+	p.js(`answers['/api/sleep'] = sleeps({ requeued: 1, ended: ['r2'], jobs_off: true })`)
 	p.click(`[data-menu="win-pc"]`)
 	if got, _ := p.js(`document.querySelector('.lane[data-machine="win-pc"] .menu-slot').innerText`).(string); !strings.Contains(got, "to run elsewhere. --here jobs end") {
 		t.Errorf("the menu says %q", got)

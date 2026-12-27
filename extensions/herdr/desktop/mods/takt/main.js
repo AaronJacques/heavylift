@@ -764,7 +764,7 @@ export default class Takt extends View {
       if (!result || result.code !== 0) this.said.set(key, {bad: true,
         text: said(result?.stderr) || "Takt gave no answer. Check takt status on this host before trying again."});
       else if (action.wake) this.waking.set(action.wake, {since: run.since, events: action.events});
-      else if (action.tell && said(result.stdout)) this.said.set(key, {text: said(result.stdout), bad: /can't reach/.test(result.stdout), asleep: args[0] === "sleep" && "soon"});
+      else if (action.tell && said(result.stdout)) this.said.set(key, {text: said(result.stdout), bad: /can't reach/.test(result.stdout), sleep: args[0] === "sleep" && {}});
       // The Accounts tab has its own question, command and reads by now.
       if (this.view === "fleet") {
         this.token++;
@@ -779,11 +779,13 @@ export default class Takt extends View {
   // takt wake --no-wait only starts it. The machine is awake once it is
   // online, and its coordinator says so in an event when it doesn't come.
   watchWaking() {
-    // "is going to sleep" is over once the machine slept and is back.
-    for (const [key, say] of this.said) if (say.asleep) {
-      const online = this.data.rows.find(r => r.kind === "machine" && "m:"+r.title === key)?.host?.online;
-      if (!online) say.asleep = "now";
-      else if (say.asleep === "now") this.said.delete(key);
+    // "is going to sleep" is about one sleep, and over with it. The link can
+    // stay up through a short one, and one that never began ends the same way.
+    // Every read after the command is newer than the sleep.
+    for (const [key, say] of this.said) if (say.sleep) {
+      const m = this.data.rows.find(r => r.kind === "machine" && "m:"+r.title === key);
+      if (!/^asleep/i.test(m?.badge) || (say.sleep.at && say.sleep.at !== m.at)) this.said.delete(key);
+      else say.sleep.at = m.at;
     }
     for (const [name, wake] of this.waking) {
       const m = this.data.rows.find(r => r.kind === "machine" && r.title === name);

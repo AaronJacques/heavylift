@@ -326,6 +326,11 @@ func TestDashboardDetails(t *testing.T) {
 	if got := fleet(model.StatusSummary{Machines: []model.MachineStatus{m}}, now); got.Rows[0].At != now.UnixMilli() {
 		t.Fatal("missing sleep time")
 	}
+	going := m
+	going.Online = true
+	if got := fleet(model.StatusSummary{Machines: []model.MachineStatus{going}}, now); got.Rows[0].At != now.UnixMilli() || got.Rows[0].Badge != "asleep" {
+		t.Fatalf("its link still up: %+v", got.Rows[0])
+	}
 	if !machinePanelFor(m).CanWake {
 		t.Fatal("missing wake action")
 	}

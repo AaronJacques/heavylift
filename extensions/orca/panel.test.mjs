@@ -306,7 +306,8 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
   });
 
   test("a refusal is shown as one, and a success isn't", async t => {
-    const page = await open(t, { answers: { move: { code: 1, stderr: "takt: the queue changed, look again\n" }, sleep: { stdout: "takt: win-pc is going to sleep. 1 --here job was ended, and doesn't run again by itself (20260101-000000-0000000e). Run jobs here is off there now. takt wake win-pc brings it back, and takt machine set win-pc --jobs on lets it run jobs again.\n" } } });
+    const page = await open(t, { answers: { move: { code: 1, stderr: "takt: the queue changed, look again\n" }, sleep: () => { page.fleet.rows[1].badge = "asleep"; return sleeping; } } });
+    const sleeping = { stdout: "takt: win-pc is going to sleep. 1 --here job was ended, and doesn't run again by itself (20260101-000000-0000000e). Run jobs here is off there now. takt wake win-pc brings it back, and takt machine set win-pc --jobs on lets it run jobs again.\n" };
     await openJob(page, B);
     await page.click(`down-${B}`);
     await page.until(`document.querySelector('.job.open [role="status"].amber')?.innerText.includes("the queue changed, look again")`, "the refusal in amber");
@@ -315,6 +316,34 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     await wait(700);
     await page.click("confirm");
     await page.until(`document.querySelector('[data-id="lane-win-pc"] [role="status"].muted')?.innerText.includes("(20260101-000000-0000000e). Run jobs here is off there now.")`, "what sleep did, and the job it ended");
+  });
+
+  test("going to sleep is over with that sleep, whatever the panel saw of it", async t => {
+    // What each read says of win-pc after the command, as in the Herdr panel's test.
+    await Promise.all([
+      ["its link stayed up", ["asleep", 1, true], ["jobs off", 0, true]],
+      ["an older takt says since when only then", ["asleep", 0, true], ["Asleep", 1, false], ["ready", 0, true]],
+      ["it woke before the first read", ["ready", 0, true]],
+      ["it sleeps again, unwatched", ["Asleep", 1, false], ["Asleep", 2, false]],
+      ["it left the fleet", ["Asleep", 1, false], null],
+    ].map(async ([what, ...reads]) => {
+      const page = await open(t, { answers: { sleep: () => { next(reads[0]); return { stdout: "takt: win-pc is going to sleep.\n" }; } } });
+      const pc = page.fleet.rows[1];
+      const next = read => {
+        if (!read) return page.fleet.rows.splice(1, 1);
+        [pc.badge, pc.at, pc.host.online] = read;
+      };
+      await page.click("settings-win-pc");
+      await page.click("sleep");
+      await wait(700);
+      await page.click("confirm");
+      await page.until(`!document.body.innerText.includes("Putting win-pc to sleep")`);
+      await wait(300);
+      for (const [i, read] of reads.entries()) {
+        if (i) { next(read); await wait(2500); }
+        assert.equal(await page.js("document.body.innerText.includes('is going to sleep')"), i < reads.length - 1, `${what}, read ${i + 1}`);
+      }
+    }));
   });
 
   test("a Fleet command that ends leaves the Accounts tab's question alone", async t => {

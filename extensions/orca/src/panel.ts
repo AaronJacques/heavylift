@@ -184,7 +184,7 @@ async function act(action: any) {
   p.acting = null
   if (!result || result.code !== 0) p.said.set(key, { bad: true, text: said(result?.stderr) || 'Takt gave no answer. Check takt status on this host before trying again.' })
   else if (action.wake) p.waking.set(action.wake, { since: run.since, events: action.events })
-  else if (action.tell && said(result.stdout)) p.said.set(key, { text: said(result.stdout), bad: /can't reach/.test(result.stdout), asleep: args[0] === 'sleep' && 'soon' })
+  else if (action.tell && said(result.stdout)) p.said.set(key, { text: said(result.stdout), bad: /can't reach/.test(result.stdout), sleep: args[0] === 'sleep' && {} })
   // The Accounts tab has its own question, command and reads by now.
   if (p.view === 'fleet') {
     p.token++
@@ -198,11 +198,13 @@ async function act(action: any) {
 // takt wake --no-wait only starts it. The machine is awake once it is
 // online, and its coordinator says so in an event when it doesn't come.
 function watchWaking() {
-  // "is going to sleep" is over once the machine slept and is back.
-  for (const [key, say] of p.said) if (say.asleep) {
-    const online = p.data.rows.find((r: any) => r.kind === 'machine' && 'm:' + r.title === key)?.host?.online
-    if (!online) say.asleep = 'now'
-    else if (say.asleep === 'now') p.said.delete(key)
+  // "is going to sleep" is about one sleep, and over with it. The link can
+  // stay up through a short one, and one that never began ends the same way.
+  // Every read after the command is newer than the sleep.
+  for (const [key, say] of p.said) if (say.sleep) {
+    const m = p.data.rows.find((r: any) => r.kind === 'machine' && 'm:' + r.title === key)
+    if (!/^asleep/i.test(m?.badge) || (say.sleep.at && say.sleep.at !== m.at)) p.said.delete(key)
+    else say.sleep.at = m.at
   }
   for (const [name, wake] of p.waking) {
     const m = p.data.rows.find((r: any) => r.kind === 'machine' && r.title === name)

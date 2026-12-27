@@ -389,8 +389,10 @@ func fleet(st model.StatusSummary, now time.Time) snapshot {
 		}
 		r := row{Group: model.MachineGroup(state), Host: machinePanelFor(*m), Kind: "machine", Cores: m.Cores, TotalMB: m.MemTotalMB, Title: clean(m.Name), Subtitle: join(m.OS, m.Arch, count(m.RunningJobs, "job")), Badge: clean(state), Highlight: state == model.StateReady}
 		r.Host.asks(*m, busy[m.Name], here[m.Name], st.JobActions)
-		if !m.Online && !m.AsleepSince.IsZero() {
-			r.At = m.AsleepSince.UnixMilli()
+		if m.Asleep() {
+			r.At = m.AsleepSince.UnixMilli() // before its link drops, too: it tells one sleep from the next
+		}
+		if !m.Online && m.Asleep() {
 			r.Badge = "Asleep"
 			if m.LidClosed {
 				r.Badge += " (lid closed)"

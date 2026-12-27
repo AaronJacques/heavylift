@@ -678,8 +678,9 @@ test("a Fleet command that ends leaves the Accounts tab's question alone", async
 
 test("a machine sleeps under its jobs only once they are back in the queue", async () => {
   for (const [data, want, note] of [[{}, "sleep win-pc --requeue remote", "1 running job goes back."], [{job_actions:false}, "sleep win-pc remote", ""]]) {
-    const {view, cx, row, ran, confirm, host} = await managed(data);
-    host.answers.sleep = {code:0, stdout:"takt: win-pc is going to sleep. The job it ran went back to the queue. 1 --here job was ended, and doesn't run again by itself (20260101-000000-0000000e). Run jobs here is off there now. takt wake win-pc brings it back, and takt machine set win-pc --jobs on lets it run jobs again.\n"};
+    const {view, cx, row, ran, confirm, host, fleet} = await managed(data);
+    host.answers.sleep = () => { fleet.rows[0].badge = "asleep"; return sleeping; };
+    const sleeping = {code:0, stdout:"takt: win-pc is going to sleep. The job it ran went back to the queue. 1 --here job was ended, and doesn't run again by itself (20260101-000000-0000000e). Run jobs here is off there now. takt wake win-pc brings it back, and takt machine set win-pc --jobs on lets it run jobs again.\n"};
     view.sleep(row("win-pc"), cx);
     assert.equal(view.pending.title, "Put win-pc to sleep?");
     assert.equal(view.pending.note, note);
@@ -687,10 +688,38 @@ test("a machine sleeps under its jobs only once they are back in the queue", asy
     assert.deepEqual(ran(), [want]);
     const {bad, text} = view.said.get("m:win-pc");
     assert.deepEqual([bad, text], [false, "win-pc is going to sleep. The job it ran went back to the queue. 1 --here job was ended, and doesn't run again by itself (20260101-000000-0000000e). Run jobs here is off there now."]);
-    for (const [online, said] of [[true, true], [false, true], [true, false]]) {
+    for (const [online, badge, said] of [[true, "asleep", true], [false, "Asleep", true], [true, "jobs off", false]]) {
       row("win-pc").host.online = online;
+      row("win-pc").badge = badge;
       view.watchWaking();
       assert.equal(view.said.has("m:win-pc"), said, "it says so until the machine slept and is back");
+    }
+  }
+});
+
+test("going to sleep is over with that sleep, whatever the panel saw of it", async () => {
+  // What each read says of win-pc after the command: its badge, when it fell asleep, and whether its link is up.
+  for (const [what, ...reads] of [
+    ["its link stayed up", ["asleep", 1, true], ["jobs off", 0, true]],
+    ["its link dropped", ["asleep", 1, true], ["Asleep", 1, false], ["ready", 0, true]],
+    ["an older takt says since when only then", ["asleep", 0, true], ["Asleep", 1, false], ["ready", 0, true]],
+    ["it woke before the first read", ["ready", 0, true]],
+    ["it sleeps again, unwatched", ["Asleep", 1, false], ["Asleep", 2, false]],
+    ["it went offline meanwhile", ["Asleep · won't wake", 1, false], ["offline", 0, false]],
+    ["it left the fleet", ["Asleep", 1, false], null],
+  ]) {
+    const {view, cx, row, confirm, host, fleet, settle} = await managed();
+    const pc = fleet.rows[0];
+    const next = read => {
+      if (!read) return fleet.rows.shift();
+      [pc.badge, pc.at, pc.host.online] = read;
+    };
+    host.answers.sleep = () => { next(reads[0]); return {code:0, stdout:"takt: win-pc is going to sleep.\n"}; };
+    view.sleep(row("win-pc"), cx);
+    await confirm();
+    for (const [i, read] of reads.entries()) {
+      if (i) { next(read); view.fetchData(cx); await settle(); }
+      assert.equal(view.said.has("m:win-pc"), i < reads.length - 1, `${what}, read ${i + 1}`);
     }
   }
 });

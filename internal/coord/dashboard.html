@@ -1390,9 +1390,13 @@ function patchMachine(name, fields) {
 // came of it. They are kept here, as a live update redraws the rows.
 const asking = new Map(); // -> {say, yes, no, go, ready}, open for 30 seconds
 const acting = new Map(); // -> {text, since}
-const said = new Map(); // -> {text, bad, asleep}
+const said = new Map(); // -> {text, bad, asleep, settled}
 const redraw = () => { if (lastStatus) render(lastStatus); };
-const refresh = () => fetch('/api/status').then(r => r.json()).then(render).catch(() => {});
+// A status asked for from now on is newer than note, whatever came before.
+const refresh = (note) => {
+  const newer = () => { if (note) note.settled = true; };
+  return fetch('/api/status').then(r => r.json()).then(st => { newer(); render(st); }).catch(newer);
+};
 // ask takes a yes only once the question could be read, half a second after it
 // opened: the double click that opened it may end on its button.
 function ask(key, say, yes, no, go) {
@@ -1420,7 +1424,7 @@ async function act(key, text, run) {
   acting.delete(key);
   if (note) said.set(key, note);
   redraw();
-  refresh();
+  refresh(note);
 }
 function noteHTML(key) {
   const q = asking.get(key), a = acting.get(key), s = said.get(key);
@@ -1444,13 +1448,16 @@ document.addEventListener('click', (e) => {
   if (q && b.dataset.answer === 'yes') q.go();
   else redraw();
 });
-// "win-pc is asleep" is over once the machine slept and is back.
+// sleptAt is when m went to sleep, 0 for one that is awake.
+const sleptAt = (m) => (m && m.asleep_since && !m.asleep_since.startsWith('0001') && Date.parse(m.asleep_since)) || 0;
+// "win-pc is asleep" is about one sleep, and over with it. Its link can stay
+// up through a short one, and one that never began ends the same way, so only
+// what the coordinator says of the sleep counts.
 function forgetSleeps(st) {
   said.forEach((s, key) => {
-    if (!s.asleep) return;
-    const m = (st.machines || []).find(m => 'm:' + m.name === key);
-    if (!m || !m.online) s.asleep = 'now';
-    else if (s.asleep === 'now') said.delete(key);
+    if (s.asleep === undefined || !s.settled) return;
+    const at = sleptAt((st.machines || []).find(m => 'm:' + m.name === key));
+    if (!at || at !== s.asleep) said.delete(key);
   });
 }
 const jobsOf = (name) => ((lastStatus && lastStatus.running) || []).filter(j => j.machine === name && !j.attached_to);
@@ -1593,8 +1600,8 @@ document.addEventListener('click', (e) => {
   const go = () => act('m:' + name, `Putting ${name} to sleep…`, async () => {
     const { ok, out } = await postJSON('/api/sleep', { machine: name, requeue });
     if (!ok) return { text: out.error || 'Sleep failed', bad: true };
-    patchMachine(name, { asleep_since: new Date().toISOString(), state: 'asleep' });
-    return { text: [`${name} is asleep.`, jobsOffSay(name, out), out.jobs_off && 'Run jobs here is off.'].filter(Boolean).join(' '), asleep: 'soon' };
+    patchMachine(name, { asleep_since: out.asleep_since, state: 'asleep' });
+    return { text: [`${name} is asleep.`, jobsOffSay(name, out), out.jobs_off && 'Run jobs here is off.'].filter(Boolean).join(' '), asleep: sleptAt(out) };
   });
   const say = sleepQuestion(m, jobsOf(name));
   if (say) ask('m:' + name, `Put ${name} to sleep? ${say}`, 'Sleep', 'Leave it awake', go);
