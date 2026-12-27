@@ -454,7 +454,7 @@ func awayWords(j model.Job, n model.Needs, machines []model.Machine, needs strin
 	able := lastSeenFirst(sched.Able(machines, j, n, now))
 	var wontWake []model.Machine
 	for _, m := range able {
-		if m.Online || m.Linked || sched.StoppedFor(m, j) {
+		if m.Online || sched.StoppedFor(m, j) {
 			return w, false
 		}
 		if m.WontWake() {
@@ -520,9 +520,12 @@ func lastSeenFirst(machines []model.Machine) []model.Machine {
 // awayState is how machine m is away and since when.
 func awayState(m model.Machine, now time.Time) string {
 	if m.Draining() { // it takes no job once it is back either
-		since := m.DrainingSince
+		draining := "draining since " + sched.SinceClock(m.DrainingSince, now)
+		if m.Linked && !m.Asleep() {
+			return draining // it is back, and shows as offline until it answers
+		}
 		m.DrainingSince = time.Time{}
-		return awayState(m, now) + " and draining since " + sched.SinceClock(since, now)
+		return awayState(m, now) + " and " + draining
 	}
 	switch {
 	case m.Asleep() && (m.WontWake() || sched.CanWakeForWork(m)):

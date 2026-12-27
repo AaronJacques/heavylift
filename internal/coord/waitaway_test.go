@@ -91,6 +91,9 @@ func TestAWaitNamesTheMachineThatIsAway(t *testing.T) {
 		"its link failed, and it sleeps": {lostLink, wakeable, nil,
 			"waits for win-pc to reconnect, asleep since 13:40 (its link failed as the job was starting: gone)", "Waits for win-pc to reconnect", false},
 		"its link failed, since nobody knows": {lostLink, func(m *model.Machine) { m.Online = false }, nil, lostLink.Reason, "Waits for win-pc to reconnect", false},
+		// Its link is up, and it hasn't answered since: it isn't offline any more.
+		"back, and drained":         {cuda, func(m *model.Machine) { drained(m); m.Linked = true }, nil, "needs cuda: win-pc has it, draining since 13:40", "Waits for win-pc, which is draining", true},
+		"asleep, its link still up": {cuda, func(m *model.Machine) { wakeable(m); m.Linked = true }, nil, "needs cuda: win-pc has it, asleep since 13:40", "Waits for win-pc to wake", false},
 		// Nothing changes where no machine has it, or one is there.
 		"no machine has it": {rocm, offline, nil, "needs rocm: no machine has it", "Waits for a machine with rocm", false},
 		"another is there":  {cuda, offline, func(*model.Machine) {}, "needs cuda; waits for gpubox: has room; starts in a moment", "Starts on gpubox in a moment", false},

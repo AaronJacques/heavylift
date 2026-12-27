@@ -406,3 +406,24 @@ func TestAWaitForTheGPUCheckIsWordedAsOne(t *testing.T) {
 		}
 	}
 }
+
+// A PC that was shut down before its containers' GPU was ever checked is off,
+// not offline: someone has to turn it on.
+func TestAWaitForAnUncheckedGPUSaysThatTheMachineIsOff(t *testing.T) {
+	now := time.Date(2026, 12, 23, 14, 3, 0, 0, time.Local)
+	left := now.Add(-23 * time.Minute)
+	const note = ", and its Linux VM (WSL 2) gives containers no GPU: Windows blocks the GPU in WSL"
+	for want, change := range map[string]func(*model.Machine){
+		"off since 13:40":     func(m *model.Machine) { m.ShutDownAt, m.OfflineSince = left, left },
+		"offline since 13:40": func(m *model.Machine) { m.OfflineSince = left },
+		"asleep since 13:40":  func(m *model.Machine) { m.AsleepSince = left },
+	} {
+		m := sleepyWindowsGPU(model.ContainerGPUFailed + "Windows blocks the GPU in WSL; Takt checks again in 50 min, or when takt doctor runs")
+		m.Online = false
+		change(&m)
+		w := waitWordsFor(cudaContainerJob(), []model.MachineStatus{{Machine: m}}, nil, "", nil, false, now)
+		if w.why != "needs cuda; waits for win-pc: "+want+note || !w.person {
+			t.Errorf("%s: %q (person %v)", want, w.why, w.person)
+		}
+	}
+}
