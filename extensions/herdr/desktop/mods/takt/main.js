@@ -1012,9 +1012,16 @@ export default class Takt extends View {
 
   // A split in another space stops rendering. Check the target during
   // confirmation only, so returning to that split cannot revive a prompt.
+  // A question takes a yes only once it could be read, half a second after it
+  // opened: the double click that opened it may end on its button.
   watchConfirmation(action, cx) {
+    action.since ??= Date.now();
     cx.timer.after(200, cx => {
       if (this.pending !== action) return;
+      if (!action.ready && Date.now() - action.since >= 500) {
+        action.ready = true;
+        cx.notify();
+      }
       if (target() !== action.host || Date.now() >= action.expires) {
         this.pending = null;
         this.due = 0;
@@ -1034,12 +1041,15 @@ export default class Takt extends View {
       .when(!!action.impact, el => el.child(div().text_size(12).when(!!action.note, el => el.text_color(t.muted)).child(action.impact)))
       .child(h_flex().justify_end().gap(6)
         .child(button("cancel", action.no || "Cancel", cx => { this.pending = null; cx.notify(); }, t))
-        .child(button("confirm", action.yes || "Confirm", cx => {
-          if (this.pending !== action) return;
-          this.pending = null;
-          if (Date.now() < action.expires) this.fetchData(cx, action);
-          cx.notify();
-        }, t).text_color(t.accent).bg(t.background)));
+        .child(button("confirm", action.yes || "Confirm", cx => this.confirmed(action, cx), t)
+          .text_color(action.ready ? t.accent : t.muted).bg(t.background)));
+  }
+
+  confirmed(action, cx) {
+    if (this.pending !== action || !action.ready) return;
+    this.pending = null;
+    if (Date.now() < action.expires) this.fetchData(cx, action);
+    cx.notify();
   }
 
   machineAction(m, title, args, cx, more = {}) {

@@ -168,6 +168,30 @@ async function open(t, { width = 354, height = 1400, fleet = fleetOf(), accounts
   return page;
 }
 
+// Every question the panel asks: what opens it, and the command its answer runs.
+const fleetQuestions = [
+  ["cancelling a job", [`job:${A}`, `cancel-${A}`], `cancel ${A}`],
+  ["turning jobs off", ["settings-win-pc", "jobs"], "machine set win-pc --jobs off"],
+  ["sleeping", ["settings-win-pc", "sleep"], "sleep win-pc --requeue"],
+  ["the fallback switch", ["settings-win-pc", "fallback"], "machine set win-pc --fallback on"],
+  ["a value's reset", ["settings-win-pc", "interactive-cores-reset"], "machine set win-pc --interactive-cores default"],
+  ["moving a machine", ["settings-win-pc", "up"], "panel up win-pc"],
+  ["waking", ["hover:stats-laptop", "wake-laptop"], "wake laptop --no-wait"],
+  ["retrying an event", ["filter-Failed", "retry-7"], "panel retry 7"],
+];
+const accountQuestions = [
+  ["switching accounts", ["switch-1"], "accounts use claude home"],
+  ["automatic switching", ["auto-claude"], "accounts auto claude on"],
+  ["skipping permissions", ["permissions", "skip-codex"], "accounts skip-permissions codex on"],
+  ["cleaning up scratch", ["scratch"], "gc --json"],
+];
+const openTo = async (page, steps) => {
+  for (const step of steps.slice(0, -1)) {
+    if (step.startsWith("hover:")) await page.move(await page.at(step.slice(6))); // its buttons show then
+    else if (step.startsWith("job:")) await openJob(page, step.slice(4));
+    else await page.click(step);
+  }
+};
 // A job's row has no id of its own while it is closed.
 async function openJob(page, id) {
   const title = page.fleet.rows.concat(page.fleet.log).find(r => r.id === id).title;
@@ -178,6 +202,67 @@ async function openJob(page, id) {
 
 // Each in a page of its own, so they run side by side.
 describe("the Orca panel", { skip, concurrency: 4 }, () => {
+  test("a double click never answers the question it opened, at any width", async t => {
+    // Two menus' switches at different heights: wherever the answer lands.
+    for (const machine of ["coordinator", "win-pc"]) {
+      await Promise.all([280, 354, 420, 640, 800].map(async width => {
+        const page = await open(t, { width });
+        await page.click("settings-" + machine);
+        const at = await page.at("jobs");
+        await page.press(at);
+        await wait(60);
+        await page.press(at, 2);
+        await wait(100);
+        assert.deepEqual(page.ran(), [], `${machine} at ${width}`);
+        assert.ok(await page.has("confirm"), "the question stays");
+      }));
+    }
+  });
+
+  for (const [view, questions] of [["fleet", fleetQuestions], ["accounts", accountQuestions]]) {
+    test(`every question in ${view} waits to be read, then takes one click`, async t => {
+      await Promise.all(questions.map(async ([what, steps, command]) => {
+        const page = await open(t, { answers: { gc: args => ({ stdout: JSON.stringify({ dry_run: args.includes("--dry-run"), folders: [{ removed: true }] }) }) } });
+        if (view === "accounts") {
+          await page.js(`[...document.querySelectorAll(".tab")][1].click()`);
+          await page.until("!!document.querySelector('.account')");
+        }
+        await openTo(page, steps);
+        assert.equal(await page.has("confirm"), false, what);
+        page.calls.length = 0;
+        await page.click(steps.at(-1));
+        const confirm = await page.at("confirm");
+        const answered = () => page.ran().filter(c => c === command).length;
+        await page.press(confirm);
+        assert.equal(answered(), 0, what + ": answered before anyone could read it");
+        await wait(700);
+        await page.press(confirm, 2);
+        assert.equal(answered(), 0, what + ": answered by the second click of a double click");
+        assert.ok(await page.has("confirm"), what);
+        await page.press(confirm);
+        await wait(100);
+        assert.equal(answered(), 1, what + ": " + page.ran().join(", "));
+      }));
+    });
+  }
+
+  test("a question is answered from the keyboard", async t => {
+    const page = await open(t);
+    await page.click("settings-win-pc");
+    const focus = () => page.js("document.activeElement.getAttribute('data-id')");
+    const tabTo = async id => { for (let n = 0; n < 40 && await focus() !== id; n++) await page.key("Tab", 9); };
+    await tabTo("jobs");
+    await page.key("Enter", 13);
+    await page.until(`!!document.querySelector('[data-id="confirm"]')`);
+    await tabTo("confirm");
+    assert.equal(await focus(), "confirm");
+    await wait(700);
+    assert.equal(await focus(), "confirm", "the focus stays while the answer gets ready");
+    await page.key("Enter", 13);
+    await wait(100);
+    assert.deepEqual(page.ran(), ["machine set win-pc --jobs off"]);
+  });
+
   test("cancelling asks in the coordinator's words, and Keep it keeps the job", async t => {
     const page = await open(t);
     await openJob(page, A);

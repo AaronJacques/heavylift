@@ -221,6 +221,7 @@ async function run() {
   await sleep(50);
   res.kept = !row(C).querySelector('.note-say') && !calls.some(c => c.includes('/cancel'));
   btn(C, 'cancel').click();
+  await sleep(600); // no question takes a yes before it could be read
   answerBtn(row(C), 'yes').click();
   await sleep(300);
   res.cancelled = !row(C);
@@ -237,6 +238,7 @@ async function run() {
   press('menu');
   press('sleep');
   res.sleepAsks = note();
+  await sleep(600);
   answer = reply(409, { error: "win-pc didn't end r1 within 30 seconds. win-pc stays awake, with Run jobs here off" });
   calls.length = 0;
   answerBtn(lane(), 'yes').click();

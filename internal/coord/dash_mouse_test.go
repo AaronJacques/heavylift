@@ -1,0 +1,284 @@
+package coord
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"sync"
+	"testing"
+	"time"
+
+	"takt.now/takt/internal/model"
+)
+
+// realPage is the dashboard in headless Chromium under real mouse and key
+// events. A script's click() begins on no button and has no second click, so
+// it can't show what a person's does.
+type realPage struct {
+	t       *testing.T
+	session string
+	send    func(method string, params any, session string) (json.RawMessage, error)
+}
+
+// realBrowser starts Chromium with its DevTools protocol on a pipe: a JSON
+// message, then a zero byte. It returns what opens a page of url.
+func realBrowser(t *testing.T) func(t *testing.T, url string, width int) *realPage {
+	t.Helper()
+	bin := chromium(t)
+	theirIn, in, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, theirOut, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "--headless=new", "--disable-gpu", "--no-first-run", "--user-data-dir="+t.TempDir(), "--remote-debugging-pipe", "about:blank")
+	cmd.ExtraFiles = []*os.File{theirIn, theirOut}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = theirIn.Close()
+	_ = theirOut.Close()
+	type answer struct {
+		ID     int             `json:"id"`
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	var mu sync.Mutex
+	last, waiting := 0, map[int]chan answer{}
+	go func() {
+		r := bufio.NewReader(out)
+		for {
+			raw, err := r.ReadBytes(0)
+			if err != nil {
+				return
+			}
+			var a answer
+			if json.Unmarshal(raw[:len(raw)-1], &a) != nil {
+				continue
+			}
+			mu.Lock()
+			ch := waiting[a.ID]
+			delete(waiting, a.ID)
+			mu.Unlock()
+			if ch != nil {
+				ch <- a
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = in.Close()
+		_ = out.Close()
+	})
+	send := func(method string, params any, session string) (json.RawMessage, error) {
+		ch := make(chan answer, 1)
+		mu.Lock()
+		last++
+		waiting[last] = ch
+		msg := map[string]any{"id": last, "method": method, "params": params}
+		if session != "" {
+			msg["sessionId"] = session
+		}
+		raw, _ := json.Marshal(msg)
+		_, err := in.Write(append(raw, 0))
+		mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case a := <-ch:
+			if a.Error != nil {
+				return nil, fmt.Errorf("%s: %s", method, a.Error.Message)
+			}
+			return a.Result, nil
+		case <-time.After(20 * time.Second):
+			return nil, fmt.Errorf("%s: no answer", method)
+		}
+	}
+	return func(t *testing.T, url string, width int) *realPage {
+		t.Helper()
+		p := &realPage{t: t, send: send}
+		var target struct {
+			TargetID  string `json:"targetId"`
+			SessionID string `json:"sessionId"`
+		}
+		_ = json.Unmarshal(p.call("Target.createTarget", map[string]any{"url": "about:blank"}), &target)
+		id := target.TargetID
+		_ = json.Unmarshal(p.call("Target.attachToTarget", map[string]any{"targetId": id, "flatten": true}), &target)
+		p.session = target.SessionID
+		p.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": 1600, "deviceScaleFactor": 1, "mobile": false})
+		p.call("Page.navigate", map[string]any{"url": url})
+		p.until(`document.readyState === 'complete' && !!lastStatus`)
+		return p
+	}
+}
+
+func (p *realPage) call(method string, params any) json.RawMessage {
+	p.t.Helper()
+	out, err := p.send(method, params, p.session)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return out
+}
+
+// js is what expr is in the page.
+func (p *realPage) js(expr string) any {
+	p.t.Helper()
+	var out struct {
+		Result struct {
+			Value any `json:"value"`
+		} `json:"result"`
+		ExceptionDetails *struct {
+			Exception struct {
+				Description string `json:"description"`
+			} `json:"exception"`
+		} `json:"exceptionDetails"`
+	}
+	_ = json.Unmarshal(p.call("Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true, "awaitPromise": true}), &out)
+	if out.ExceptionDetails != nil {
+		p.t.Fatalf("%s: %s", expr, out.ExceptionDetails.Exception.Description)
+	}
+	return out.Result.Value
+}
+
+func (p *realPage) until(expr string) {
+	p.t.Helper()
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if p.js(`(() => { try { return !!(`+expr+`) } catch (e) { return false } })()`) == true {
+			return
+		}
+	}
+	p.t.Fatalf("never happened: %s", expr)
+}
+
+type point struct{ X, Y float64 }
+
+// at is the middle of the shown element that sel names.
+func (p *realPage) at(sel string) point {
+	p.t.Helper()
+	find := fmt.Sprintf(`[...document.querySelectorAll(%q)].find(e => e.getClientRects().length)`, sel)
+	p.until(find)
+	at := p.js(`(() => { const el = ` + find + `; el.scrollIntoView({ block: 'nearest' }); const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`).([]any)
+	return point{at[0].(float64), at[1].(float64)}
+}
+
+func (p *realPage) mouse(kind string, at point, count int) {
+	p.t.Helper()
+	params := map[string]any{"type": kind, "x": at.X, "y": at.Y, "button": "left", "clickCount": count}
+	if kind == "mouseMoved" {
+		delete(params, "button")
+	}
+	p.call("Input.dispatchMouseEvent", params)
+}
+
+// press is one click there, the second of a double click when count is 2.
+func (p *realPage) press(at point, count int) {
+	p.t.Helper()
+	p.mouse("mouseMoved", at, 0)
+	p.mouse("mousePressed", at, count)
+	time.Sleep(20 * time.Millisecond)
+	p.mouse("mouseReleased", at, count)
+}
+
+func (p *realPage) click(sel string) { p.t.Helper(); p.press(p.at(sel), 1) }
+
+func (p *realPage) key(name string, code int) {
+	p.t.Helper()
+	down := map[string]any{"type": "keyDown", "key": name, "code": name, "windowsVirtualKeyCode": code}
+	if name == "Enter" {
+		down["text"] = "\r"
+	}
+	p.call("Input.dispatchKeyEvent", down)
+	p.call("Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": name, "code": name, "windowsVirtualKeyCode": code})
+}
+
+// busyPC shows win-pc with two jobs, one of them with another attached, next
+// to the coordinator, and keeps what the page asks for in calls instead of
+// asking the coordinator. show(change) draws a later status.
+const busyPC = `(() => {
+  const job = (id, more) => Object.assign({ id, kind: 'app: ' + id, machine: 'win-pc', state: 'running', priority: 1, needs: { cores: 1, mem_mb: 512 }, started_at: new Date().toISOString() }, more);
+  const st = Object.assign({}, lastStatus, { queued: [], recent: [], running: [job('r1'), job('r2'), job('r3', { attached_to: 'r1' })] });
+  st.machines = lastStatus.machines.filter(m => m.name !== 'win-pc').concat({ name: 'win-pc', os: 'windows', online: true, state: 'ready', cores: 16, mem_total_mb: 32768, mem_avail_mb: 20000, power: { wakeable: true, can_suspend: true, mac: 'x' } });
+  window.calls = [];
+  window.answers = {};
+  const real = window.fetch.bind(window);
+  window.fetch = (url, opts) => {
+    if (url === '/api/status') return Promise.resolve(new Response(JSON.stringify(window.shown)));
+    calls.push(url + (opts && opts.body ? ' ' + opts.body : ''));
+    const say = Object.entries(answers).find(([path]) => url.includes(path));
+    return Promise.resolve(new Response(JSON.stringify(say ? (typeof say[1] === 'function' ? say[1](url) : say[1]) : {})));
+  };
+  window.pc = () => shown.machines.find(m => m.name === 'win-pc');
+  window.show = (change) => { window.shown = JSON.parse(JSON.stringify(window.shown || st)); if (change) change(shown); render(shown); };
+  window.asked = (what) => calls.filter(c => c.includes(what)).length;
+  show();
+})()`
+
+func busyDashboard(t *testing.T) string {
+	t.Helper()
+	c := dashQueue(t)
+	if err := c.store.UpsertMachine(model.Machine{Name: "coordinator", Coordinator: true, OS: "linux", Online: true, Cores: 8, MemTotalMB: 16384, MemAvailMB: 12000}); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(c.WebHandler())
+	t.Cleanup(ts.Close)
+	return ts.URL + "/?nosse=1"
+}
+
+// A question takes a yes only once it could be read: never from the double
+// click that opened it, wherever its button lands, and still from the keyboard.
+func TestADoubleClickNeverAnswersTheDashboard(t *testing.T) {
+	open, url := realBrowser(t), busyDashboard(t)
+	for _, width := range []int{280, 354, 420, 640, 800} {
+		for _, q := range []struct {
+			what, call string
+			steps      []string
+		}{
+			{"sleep", "/api/sleep", []string{`[data-menu="win-pc"]`, `[data-sleep="win-pc"]`}},
+			{"cancel", "/cancel", []string{`[data-job-id="r1"] .jrow-name`, `[data-job-act="cancel"][data-job="r1"]`}},
+		} {
+			t.Run(fmt.Sprintf("%s at %d", q.what, width), func(t *testing.T) {
+				t.Parallel()
+				p := open(t, url, width)
+				p.js(busyPC)
+				p.click(q.steps[0])
+				at := p.at(q.steps[1])
+				asked := func(want float64, why string) {
+					t.Helper()
+					time.Sleep(60 * time.Millisecond)
+					if got := p.js(`asked('` + q.call + `')`); got != want {
+						t.Fatalf("%s: asked %v times, want %v", why, got, want)
+					}
+				}
+				p.press(at, 1)
+				time.Sleep(60 * time.Millisecond)
+				p.press(at, 2)
+				asked(0, "the second click of the double click that opened it")
+				yes := p.at(`[data-answer="yes"]`)
+				p.press(yes, 1)
+				asked(0, "a click before anyone could read it")
+				time.Sleep(600 * time.Millisecond)
+				yes = p.at(`[data-answer="yes"]`)
+				p.press(yes, 2)
+				asked(0, "the second click of a slow double click")
+				if width != 354 {
+					p.press(yes, 1)
+				} else {
+					p.js(`document.querySelector('[data-answer="yes"]').focus()`)
+					p.js(`show(st => { pc().cpu_use_pct = 77; st.running[0].started_at = new Date(Date.now() - 90000).toISOString(); })`)
+					p.key("Enter", 13)
+				}
+				asked(1, "one click, or Enter")
+			})
+		}
+	}
+}

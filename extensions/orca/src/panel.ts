@@ -45,8 +45,8 @@ const icons: Record<string, string> = {
 
 const label = (text: Child, cls = '', props: Props = {}) => h('div', { ...props, class: 'label ' + cls }, text)
 const mono = (text: Child, cls = '', props: Props = {}) => label(text, 'mono ' + cls, props)
-function button(id: string, text: Child, click: () => void, cls = '', props: Props = {}) {
-  return h('button', { type: 'button', 'data-id': id, class: 'b ' + cls, onclick: (e: Event) => { e.stopPropagation(); click() }, ...props }, text)
+function button(id: string, text: Child, click: (e: MouseEvent) => void, cls = '', props: Props = {}) {
+  return h('button', { type: 'button', 'data-id': id, class: 'b ' + cls, onclick: (e: MouseEvent) => { e.stopPropagation(); click(e) }, ...props }, text)
 }
 
 const dark = () => document.documentElement.classList.contains('dark')
@@ -406,10 +406,17 @@ function ask(r: any, auto: boolean) {
   render()
 }
 
-// A question left unanswered for 30 seconds goes away.
+// A question takes a yes only once it could be read, half a second after it
+// opened: the double click that opened it may end on its button. Left
+// unanswered for 30 seconds it goes away.
 function watchConfirmation(action: any) {
+  action.since ??= Date.now()
   setTimeout(() => {
     if (p.pending !== action) return
+    if (!action.ready && Date.now() - action.since >= 500) {
+      action.ready = true
+      render()
+    }
     if (Date.now() >= action.expires) {
       p.pending = null
       p.due = 0
@@ -429,12 +436,13 @@ function confirmation() {
     action.impact && h('div', { class: 'small any' + (action.note ? ' muted' : '') }, action.impact),
     h('div', { class: 'row end gap6' },
       button('cancel', action.no || 'Cancel', () => { p.pending = null; render() }),
-      button('confirm', action.yes || 'Confirm', () => {
-        if (p.pending !== action) return
+      button('confirm', action.yes || 'Confirm', e => {
+        // detail counts the clicks of a double click, and is 0 for a key.
+        if (p.pending !== action || !action.ready || e.detail > 1) return
         p.pending = null
         if (Date.now() < action.expires) fetchData(action)
         render()
-      }, 'accent on-bg')))
+      }, 'on-bg ' + (action.ready ? 'accent' : 'muted'), { 'aria-disabled': !action.ready && 'true' })))
 }
 
 function machineAction(m: any, title: string, args: string[], more: any = {}) {
@@ -1071,6 +1079,7 @@ function render() {
   if (html === drawn) return
   drawn = html
   const active = document.activeElement as HTMLInputElement | null
+  const id = active?.getAttribute?.('data-id')
   const key = active?.getAttribute?.('data-key'), start = active?.selectionStart, end = active?.selectionEnd
   const scroll = root.querySelector('.content')?.scrollTop || 0
   drawing = true
@@ -1079,6 +1088,8 @@ function render() {
   const list = root.querySelector('.content')
   if (list) list.scrollTop = scroll
   mountLog()
+  // A button is a new one now.
+  if (id) (root.querySelector('[data-id="' + CSS.escape(id) + '"]') as HTMLElement | null)?.focus({ preventScroll: true })
   if (key) {
     const again = root.querySelector('[data-key="' + key + '"]') as HTMLInputElement | null
     if (again) {

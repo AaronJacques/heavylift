@@ -1012,6 +1012,7 @@ header {
 .note-line .note-say { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .note-line .note-act { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .note-line .note-act .wake-btn { padding: 5px 9px; }
+.note-line .note-act .wake-btn[aria-disabled="true"] { color: var(--muted); cursor: default; }
 .note-line.ask { color: var(--text); }
 .note-line.bad { color: var(--amber); }
 .note-line.said { flex-wrap: nowrap; align-items: flex-start; }
@@ -1387,15 +1388,18 @@ function patchMachine(name, fields) {
 // What a person asked of a machine ("m:" and its name) or a job ("j:" and
 // its ID): the question it needs answered first, what is on its way, and what
 // came of it. They are kept here, as a live update redraws the rows.
-const asking = new Map(); // -> {say, yes, no, go}, open for 30 seconds
+const asking = new Map(); // -> {say, yes, no, go, ready}, open for 30 seconds
 const acting = new Map(); // -> {text, since}
 const said = new Map(); // -> {text, bad}
 const redraw = () => { if (lastStatus) render(lastStatus); };
 const refresh = () => fetch('/api/status').then(r => r.json()).then(render).catch(() => {});
+// ask takes a yes only once the question could be read, half a second after it
+// opened: the double click that opened it may end on its button.
 function ask(key, say, yes, no, go) {
   const q = { say, yes, no, go };
   said.delete(key);
   asking.set(key, q);
+  setTimeout(() => { q.ready = true; redraw(); }, 500);
   setTimeout(() => { if (asking.get(key) === q) { asking.delete(key); redraw(); } }, 30000);
   redraw();
 }
@@ -1421,7 +1425,7 @@ async function act(key, text, run) {
 function noteHTML(key) {
   const q = asking.get(key), a = acting.get(key), s = said.get(key);
   if (a) return `<div class="note-line" role="status"><span class="note-say">${esc(a.text)} ${fmtDur((Date.now() - a.since) / 1000)}</span></div>`;
-  if (q) return `<div class="note-line ask" role="group"><span class="note-say">${esc(q.say)}</span><span class="note-act"><button class="wake-btn" type="button" data-answer="yes" data-key="${esc(key)}">${esc(q.yes)}</button><button class="wake-btn" type="button" data-answer="no" data-key="${esc(key)}">${esc(q.no)}</button></span></div>`;
+  if (q) return `<div class="note-line ask" role="group"><span class="note-say">${esc(q.say)}</span><span class="note-act"><button class="wake-btn" type="button" data-answer="yes" data-key="${esc(key)}"${q.ready ? '' : ' aria-disabled="true"'}>${esc(q.yes)}</button><button class="wake-btn" type="button" data-answer="no" data-key="${esc(key)}">${esc(q.no)}</button></span></div>`;
   if (s) return `<div class="note-line said${s.bad ? ' bad' : ''}" role="status"><span class="note-say">${esc(s.text)}</span><button class="ev-x" type="button" data-said="${esc(key)}" aria-label="Dismiss" title="Dismiss">×</button></div>`;
   return '';
 }
@@ -1434,6 +1438,8 @@ document.addEventListener('click', (e) => {
     return;
   }
   const q = asking.get(b.dataset.key);
+  // detail counts the clicks of a double click, and is 0 for a key.
+  if (q && b.dataset.answer === 'yes' && (!q.ready || e.detail > 1)) return;
   asking.delete(b.dataset.key);
   if (q && b.dataset.answer === 'yes') q.go();
   else redraw();
@@ -3368,8 +3374,13 @@ function setHTML(el, html) {
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed && sel.rangeCount && el.contains(sel.getRangeAt(0).commonAncestorContainer)) return;
   if (pickingValue && el.contains(document.activeElement)) return; // a value's list is open in it
+  // Who uses the keyboard stays on the button they are on.
+  const at = el.contains(document.activeElement) ? document.activeElement : null;
+  const button = at && at.matches('button') && [...at.attributes].filter(a => a.name.startsWith('data-')).map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join('');
   el.innerHTML = html;
   el.dataset.html = html;
+  const again = button && el.querySelector('button' + button);
+  if (again) again.focus({ preventScroll: true });
 }
 
 // Machine order. Machines come in groups, top to bottom: working or ready;

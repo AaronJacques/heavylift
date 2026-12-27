@@ -269,6 +269,9 @@ and keeps the last 2,000 lines. The arrows move a waiting job past its
 neighbour in the same priority class. **Cancel job** says what happens to the
 job and asks first.
 
+A question takes your answer half a second after it opens, so a double click
+can't confirm what you haven't read.
+
 **Sleep now** in the machine's menu works under running jobs too. The question
 says how many go back to the queue and start over, and which
 fallback machine may take over. **Run jobs here** then stays off until you turn

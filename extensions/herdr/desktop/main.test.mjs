@@ -614,6 +614,42 @@ test("cancelling a job asks first, and the question expires", async () => {
   assert.deepEqual(ran(), [`cancel ${A} remote`]);
 });
 
+test("a question takes a yes only once it could be read", async () => {
+  const fleet = async open => { const all = await managed(); open(all); return all; };
+  const account = async open => { const all = await setup({view:"accounts"}); all.commands.length = all.timers.length = 0; await open(all); return all; };
+  for (const [what, all] of [
+    ["cancelling a job", await fleet(({view, cx, row}) => view.jobAction(row(A), "cancel", cx))],
+    ["sleeping", await fleet(({view, cx, row}) => view.sleep(row("win-pc"), cx))],
+    ["turning jobs off", await fleet(({view, cx, row}) => view.machineAction(row("win-pc"), "", ["machine","set","win-pc","--jobs","off"], cx))],
+    ["waking", await fleet(({view, cx, row}) => view.wake(row("win-pc"), cx))],
+    ["switching accounts", await account(({view, cx}) => view.ask(view.data.rows[0], false, cx))],
+    ["skipping permissions", await account(({view, cx}) => {
+      const p = {id:"codex", name:"Codex", skip:false, supported:true};
+      view.data.permissions = [p];
+      view.askPermission(p, cx);
+    })],
+    ["cleaning up scratch", await account(async ({view, cx, host, tasks}) => {
+      host.answers = {gc: argv => ({code:0, stdout:JSON.stringify({dry_run:argv.includes("--dry-run"), folders:[{removed:true}]})})};
+      view.reviewScratch(cx);
+      await Promise.all(tasks);
+    })],
+  ]) {
+    const {view, cx, commands, timers} = all, action = view.pending;
+    assert.ok(action, what);
+    commands.length = 0;
+    view.confirmed(action, cx);
+    timers.pop()();
+    view.confirmed(action, cx);
+    assert.equal(view.pending, action, what + ": the question stays");
+    assert.deepEqual(commands, [], what);
+    action.since -= 500;
+    timers.pop()();
+    view.confirmed(action, cx);
+    assert.equal(view.pending, null, what);
+    assert.deepEqual(commands[0], ["takt", ...action.args, "remote"], what);
+  }
+});
+
 test("a machine sleeps under its jobs only once they are back in the queue", async () => {
   for (const [data, want, note] of [[{}, "sleep win-pc --requeue remote", "1 running job goes back."], [{job_actions:false}, "sleep win-pc remote", ""]]) {
     const {view, cx, row, ran, confirm, host} = await managed(data);
