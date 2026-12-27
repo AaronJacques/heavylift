@@ -26,7 +26,8 @@ import (
 const Usage = `script/simfleet runs a simulated fleet: a coordinator, a Windows PC (win-pc)
 and a Mac laptop (laptop), each with its own home, all on this computer.
 
-  up                        start it
+  up [--fallback]           start it; with --fallback the laptop takes container
+                            jobs, too, as the PC's fallback machine
   status                    takt status, as the coordinator has it
   takt MACHINE ARGS...      run takt on a machine ("" is the coordinator's)
   sleep | wake MACHINE      put it to sleep; wake it by hand, as its power button does
@@ -70,10 +71,14 @@ func Command(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	switch cmd := args[0]; cmd {
-	case "up":
-		return up(dir, out)
-	case "run": // what up leaves behind
-		return serveFleet(ctx, dir, out)
+	case "up", "run": // run is what up leaves behind
+		if len(args) > 2 || len(args) == 2 && args[1] != "--fallback" {
+			return fmt.Errorf("%s takes --fallback, not %q", cmd, strings.Join(args[1:], " "))
+		}
+		if cmd == "up" {
+			return up(dir, args[1:], out)
+		}
+		return serveFleet(ctx, dir, len(args) == 2, out)
 	case "down":
 		return down(dir, out)
 	case "status":
@@ -93,12 +98,12 @@ func Command(ctx context.Context, args []string, out io.Writer) error {
 	}
 }
 
-func up(dir string, out io.Writer) error {
+func up(dir string, flags []string, out io.Writer) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(self, "run")
+	cmd := exec.Command(self, append([]string{"run"}, flags...)...)
 	cmd.Env = append(os.Environ(), "SIMFLEET_DIR="+dir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // it outlives this terminal
 	answer, err := cmd.StdoutPipe()
@@ -122,7 +127,7 @@ func up(dir string, out io.Writer) error {
 
 // serveFleet runs a fleet until "down" or a signal. It says once on out how
 // the start went, and nothing after.
-func serveFleet(ctx context.Context, dir string, out io.Writer) error {
+func serveFleet(ctx context.Context, dir string, fallback bool, out io.Writer) error {
 	say := func(r reply) error {
 		err := json.NewEncoder(out).Encode(r)
 		if c, ok := out.(io.Closer); ok {
@@ -130,7 +135,7 @@ func serveFleet(ctx context.Context, dir string, out io.Writer) error {
 		}
 		return err
 	}
-	f, ln, err := startServing(ctx, dir)
+	f, ln, err := startServing(ctx, dir, fallback)
 	if err != nil {
 		return errors.Join(say(reply{Err: err.Error()}), err)
 	}
@@ -162,7 +167,7 @@ func serveFleet(ctx context.Context, dir string, out io.Writer) error {
 	}
 }
 
-func startServing(ctx context.Context, dir string) (*Fleet, net.Listener, error) {
+func startServing(ctx context.Context, dir string, fallback bool) (*Fleet, net.Listener, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, err
@@ -171,7 +176,16 @@ func startServing(ctx context.Context, dir string) (*Fleet, net.Listener, error)
 	if err != nil {
 		return nil, nil, err
 	}
-	f, err := Run(ctx, Config{Dir: dir, Takt: filepath.Join(filepath.Dir(self), "takt"), Sim: self, Web: web}, WinPC(), Laptop())
+	laptop := Laptop()
+	if fallback {
+		laptop = ContainerLaptop()
+	}
+	f, err := Run(ctx, Config{Dir: dir, Takt: filepath.Join(filepath.Dir(self), "takt"), Sim: self, Web: web}, WinPC(), laptop)
+	if err == nil && fallback {
+		if err = f.standIn("laptop"); err != nil {
+			err = errors.Join(err, f.Close())
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -180,6 +194,17 @@ func startServing(ctx context.Context, dir string) (*Fleet, net.Listener, error)
 		return nil, nil, errors.Join(err, f.Close())
 	}
 	return f, ln, nil
+}
+
+// standIn makes machine a fallback machine. Nobody is at it: it would throttle
+// its jobs.
+func (f *Fleet) standIn(machine string) error {
+	for _, set := range [][]string{{"--fallback", "on"}, {"--interactive", "off"}} {
+		if out, err := f.takt("", append([]string{"machine", "set", machine}, set...)...); err != nil {
+			return fmt.Errorf("takt machine set %s: %w %s", machine, err, out)
+		}
+	}
+	return nil
 }
 
 func answerOf(out string, err error) reply {

@@ -16,16 +16,11 @@ import (
 const pastTheWaits = 7 * time.Second
 
 // fallbackFleet is a PC and a laptop that is its fallback machine and runs
-// container jobs, too. Nobody is at the laptop: it would throttle its jobs.
+// container jobs, too.
 func fallbackFleet(t *testing.T) *Fleet {
 	t.Helper()
-	l := Laptop()
-	l.LinuxVM = true
-	l.Probe.Features = append(l.Probe.Features, "linux-vm", "linux", "docker")
-	l.Probe.Docker = &model.DockerEngine{Platform: "linux/arm64", CPUs: 8, MemMB: 18 << 10, Compose: true}
-	f := Start(t, WinPC(), l)
-	set(t, f, "laptop", "--fallback", "on")
-	set(t, f, "laptop", "--interactive", "off")
+	f := Start(t, WinPC(), ContainerLaptop())
+	must(t, f.standIn("laptop"))
 	return f
 }
 

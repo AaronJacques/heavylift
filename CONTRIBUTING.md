@@ -31,6 +31,7 @@ cd ~/webapp              # a git repository with a Dockerfile
 script/simfleet sleep win-pc                   # the next job wakes it
 script/simfleet cut win-pc                     # restore brings its network back
 script/simfleet set win-pc gpu=95 vram=9000 temp=83
+script/simfleet up --fallback                  # the laptop stands in for a PC that is off
 script/simfleet help     # the rest
 script/simfleet down
 ```

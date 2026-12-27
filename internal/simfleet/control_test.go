@@ -4,6 +4,7 @@ package simfleet
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,18 @@ func TestParseChanges(t *testing.T) {
 	for _, bad := range [][]string{nil, {"gpu"}, {"gpu=hot"}, {"gpu=-1"}, {"fan=3"}, {"wakes=1"}} {
 		if _, err := parseChanges(bad); err == nil {
 			t.Errorf("%q was understood", bad)
+		}
+	}
+}
+
+// A misspelled option doesn't start a fleet without what it asks for.
+func TestUpKnowsItsOption(t *testing.T) {
+	t.Setenv("SIMFLEET_DIR", t.TempDir())
+	for _, cmd := range []string{"up", "run"} {
+		for _, args := range [][]string{{cmd, "--falback"}, {cmd, "--fallback", "off"}} {
+			if err := Command(t.Context(), args, io.Discard); err == nil || !strings.Contains(err.Error(), cmd+" takes --fallback, not ") {
+				t.Errorf("%q: %v", args, err)
+			}
 		}
 	}
 }

@@ -57,6 +57,16 @@ func Laptop() Machine {
 	}}
 }
 
+// ContainerLaptop is Laptop with its Linux VM on, so that it can stand in for
+// the PC with container jobs (Fleet.standIn).
+func ContainerLaptop() Machine {
+	l := Laptop()
+	l.LinuxVM = true
+	l.Probe.Features = append(l.Probe.Features, "linux-vm", "linux", "docker")
+	l.Probe.Docker = &model.DockerEngine{Platform: "linux/arm64", CPUs: 8, MemMB: 18 << 10, Compose: true}
+	return l
+}
+
 func disk(freeGB, sizeGB uint64) *model.VMDisk {
 	return &model.VMDisk{Name: "disk", FreeBytes: freeGB << 30, SizeBytes: sizeGB << 30}
 }
