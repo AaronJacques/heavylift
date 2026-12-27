@@ -18,7 +18,13 @@ type Finding struct {
 	// More says the command has words that Job's move doesn't: the job would
 	// run without them, so it is named and not started.
 	More bool
-	Over string // the host when it ran over ssh
+	// JobRun is what that job runs, from takt.yml. Other says it isn't the
+	// command as typed, or that the job gives it variables; Bare that the job
+	// may run outside a container or VM.
+	JobRun      string
+	Other, Bare bool
+	codex       bool   // Codex sent it
+	Over        string // the host when it ran over ssh
 	// Exported are the variables the line set before it (export A=x;
 	// A=x;), by name: the suggestion passes them with --env NAME, so their
 	// values (a token) never show in it.
@@ -85,16 +91,18 @@ type projectRules struct {
 
 // jobRule is one command under a job's move.
 type jobRule struct {
-	job   string
-	words []string
+	job         string
+	words       []string
+	run         string
+	other, bare bool // Finding.Other and Finding.Bare
 }
 
 // job is the takt.yml job that words, a command from its program on, start,
-// "" for none.
-func (k *checker) job(words, env []string) string {
+// nil for none.
+func (k *checker) job(words, env []string) *jobRule {
 	// A cd that couldn't be followed may have led to another project.
 	if k.project == nil || k.cdTyped != "" && k.cdAt == "" {
-		return ""
+		return nil
 	}
 	for _, r := range k.project(k.dir).jobs {
 		n := len(r.words)
@@ -105,15 +113,15 @@ func (k *checker) job(words, env []string) string {
 		case !k.more:
 			// What it writes would stay behind in the job's own checkout.
 			if len(words) == n && !writesBack("", nil, env) {
-				return r.job
+				return &r
 			}
 		case len(words) > n && n == 1 && !strings.Contains(words[0], "/"):
 			// make is a job, and make lint another command.
 		case !asksForHelp(words[n:]) && !writesBack(progName(words[0]), words[1:], env):
-			return r.job
+			return &r
 		}
 	}
-	return ""
+	return nil
 }
 
 func (k *checker) check(src string, over string, depth int) *Finding {
@@ -191,11 +199,12 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 			start = i
 		}
 		if start >= 0 && over == "" && (alone || k.more) {
-			if job := k.job(w[i:], env); job != "" {
+			if job := k.job(w[i:], env); job != nil {
 				if allowedLocally(w[i:], k.local) || allowedLocally(w[start:], k.local) {
 					return nil
 				}
-				f := &Finding{Kind: "a project command", Run: c.raw(start), Env: env, What: job, Job: job, More: k.more}
+				f := &Finding{Kind: "a project command", Run: c.raw(start), Env: env, What: job.job, Job: job.job, More: k.more,
+					JobRun: job.run, Other: job.other, Bare: job.bare}
 				if !k.more {
 					k.placed(f, c, start, depth)
 				}

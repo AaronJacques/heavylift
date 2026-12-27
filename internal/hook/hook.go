@@ -14,12 +14,15 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"takt.now/takt/internal/agentscope"
 	"takt.now/takt/internal/config"
 	"takt.now/takt/internal/container"
+	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/scratch"
 )
 
@@ -131,6 +134,9 @@ func PreTool(r io.Reader, w io.Writer, getenv func(string) string) {
 		mode = modeDeny
 	}
 	var out hookOutput
+	if f != nil {
+		f.codex = in.TurnID != ""
+	}
 	if f != nil && mode != modeDeny && in.rewrites() {
 		if line, ok := Rewrite(command, f, project); ok {
 			updated := make(map[string]json.RawMessage, len(in.ToolInput))
@@ -252,11 +258,29 @@ func rulesAt(dir string) (r projectRules) {
 	for _, name := range cfg.JobNames() {
 		for _, typed := range cfg.Jobs[name].Move {
 			if cmds := parse(typed); len(cmds) == 1 {
-				r.jobs = append(r.jobs, jobRule{name, cmds[0].texts()})
+				j := cfg.Jobs[name]
+				other := strings.TrimPrefix(strings.TrimSpace(j.Run), "./") != strings.TrimPrefix(strings.TrimSpace(typed), "./") || len(j.Env) > 0
+				r.jobs = append(r.jobs, jobRule{name, cmds[0].texts(), j.Run, other, runsBare(j, other)})
 			}
 		}
 	}
 	return r
+}
+
+// runsBare says whether j may run outside a container or VM: takt.yml sends it
+// to the checkout or to a machine itself. A macOS job runs on the Mac itself
+// where its owner allows that, so there only one that runs another command
+// than the one typed counts.
+func runsBare(j config.Job, other bool) bool {
+	feats, _ := model.CanonicalFeatures(j.RunsOn)
+	n := model.Needs{Features: feats}
+	for _, f := range []string{"linux-native", "macos-native", model.WindowsNative} {
+		if slices.Contains(feats, f) {
+			return true
+		}
+	}
+	walled := j.Isolation == "isolated" || j.Isolation == "sandbox" || slices.Contains(feats, "macos-vm")
+	return j.Here || j.Isolation == "native" || n.Mac() && other && !walled
 }
 
 // commandText takes the command as a string, or as Codex's argv list.
@@ -330,6 +354,9 @@ func Reason(f *Finding, project string) string {
 	if f.More {
 		return moreReason(f, project)
 	}
+	if f.Job != "" {
+		return jobReason(f, project)
+	}
 	var b strings.Builder
 	if f.Over != "" {
 		b.WriteString("Takt: this starts " + f.Kind + " on " + f.Over + " over ssh, where the scheduler can't see it. ")
@@ -339,40 +366,102 @@ func Reason(f *Finding, project string) string {
 		b.WriteString("since one test file can start a browser or a database per parallel worker. Run it as:\n\n")
 	}
 	b.WriteString("  " + Suggest(f, project) + "\n\n")
-	if len(f.Exported) > 0 {
-		b.WriteString("Keep setting " + strings.Join(f.Exported, ", ") + " before takt run, as your command did: --env NAME passes the value from your shell, so it never shows in the line. ")
-	}
+	b.WriteString(keepSetting(f))
 	if f.Over != "" {
 		b.WriteString("If it needs something that machine has, ask for it (--feature darwin, cuda, nvenc...); never ssh to build or test. ")
 	}
 	b.WriteString("If it may run longer than your shell tool's timeout, start it as a background command and wait for its notification, never a sleep loop. ")
-	b.WriteString("If this project keeps such a command local on purpose, it lists it under local: in takt.yml.")
+	b.WriteString(keepsLocal)
 	return b.String()
+}
+
+const keepsLocal = "If this project keeps such a command local on purpose, it lists it under local: in takt.yml."
+
+// keepSetting reminds of the variables that the suggestion passes by name.
+func keepSetting(f *Finding) string {
+	if len(f.Exported) == 0 {
+		return ""
+	}
+	return "Keep setting " + strings.Join(f.Exported, ", ") + " before takt run, as your command did: --env NAME passes the value from your shell, so it never shows in the line. "
+}
+
+// jobReason is what the agent reads when the command it typed has a job that
+// the hook names and doesn't start in its place.
+func jobReason(f *Finding, project string) string {
+	why := ""
+	switch {
+	case f.Bare:
+		why = " The hook doesn't start it by itself: it may run without a container or VM around it, with everything the account there can reach."
+	case f.Other && f.codex:
+		why = " The hook doesn't start it by itself: it isn't the command you typed."
+	}
+	return "Takt: this project's takt.yml has the job " + f.Job + " for this command." + why + " " + startsLine(f) + "If that is what you want, run:\n\n" +
+		"  " + Suggest(f, project) + "\n\n" +
+		keepSetting(f) + hereLine(f, project) + keepsLocal
+}
+
+// startsLine says what f's job runs, on a line of its own.
+func startsLine(f *Finding) string {
+	return "The job starts, from takt.yml:\n\n  " + shown(f.JobRun) + "\n\n"
+}
+
+// hereLine is how to run f's command as typed, in the checkout.
+func hereLine(f *Finding, project string) string {
+	typed := *f
+	typed.Job, typed.Writes = "", false
+	return "To run your own command instead, in this checkout, on this machine:\n\n" +
+		"  " + strings.Replace(Suggest(&typed, project), "takt run ", "takt run --here ", 1) + "\n\n"
 }
 
 // moreReason is what the agent reads when it typed a job's command with more
 // words: the job, and both ways to run the command with those words.
 func moreReason(f *Finding, project string) string {
-	whole, typed := *f, *f
+	whole := *f
 	whole.Env, whole.Exported = nil, nil
-	typed.Job = ""
-	return "Takt: this is the command of the project's job " + f.Job + " with something added, and the job runs without that. The whole job is:\n\n" +
+	return "Takt: this is the command of the project's job " + f.Job + " with something added, and the job runs without that. " + startsLine(f) + "The whole job is:\n\n" +
 		"  " + Suggest(&whole, project) + "\n\n" +
-		"To run it with your own arguments, leave takt.yml as it is: take the command under run: of jobs." + f.Job + " there, add them, and start it with takt run --, before the -- a flag for each thing the job asks for (--feature for runs-on, --gpu-mem, --env, --artifact). " +
-		"If it has to run in this checkout, on this machine:\n\n" +
-		"  " + strings.Replace(Suggest(&typed, project), "takt run ", "takt run --here ", 1) + "\n\n" +
-		"If this project keeps such a command local on purpose, it lists it under local: in takt.yml."
+		"To run it with what you added, leave takt.yml as it is: take the command under run: of jobs." + f.Job + " there, add it, and start it with takt run --, before the -- a flag for each thing the job asks for (--feature for runs-on, --gpu-mem, --env, --artifact). " +
+		hereLine(f, project) + keepsLocal
+}
+
+// shown is text from a takt.yml, which may be anybody's, made safe to print: one
+// line, cut short, with nothing a terminal or echo would act on.
+func shown(s string) string {
+	const most = 160
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case r == '\\' || r == unicode.ReplacementChar || !unicode.IsPrint(r):
+			return '?'
+		}
+		return r
+	}, s)
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) > most {
+		return strings.TrimSpace(string(r[:most])) + "... (cut, takt.yml has all of it)"
+	}
+	return string(r)
 }
 
 // Rewrite is the agent's command line with its heavy command run as a
 // Takt job in place, the rest of the line as it was: its pipes and
 // redirections still act here, and its exit code is the job's. A git
-// command runs in the checkout so Git can invoke all its own hooks.
+// command runs in the checkout so Git can invoke all its own hooks. A job
+// that may run without walls isn't started for
+// the agent; nor, in Codex, one that runs another command, since Codex takes a
+// new line only together with an allow.
 func Rewrite(command string, f *Finding, project string) (string, bool) {
-	if f.Poll || f.Over != "" || f.End <= f.Start || f.End > len(command) || f.RunAt < f.Start || f.RunAt > f.End {
+	if f.Poll || f.Over != "" || f.Bare || f.Other && f.codex || f.End <= f.Start || f.End > len(command) || f.RunAt < f.Start || f.RunAt > f.End {
 		return "", false
 	}
-	return command[:f.RunAt] + takeLine(f, project, true, "command") + command[f.End:], true
+	// takt run --from-hook job never falls back to this checkout: what it
+	// runs isn't what the agent typed.
+	fromHook := "command"
+	if f.Other {
+		fromHook = "job"
+	}
+	return command[:f.RunAt] + takeLine(f, project, true, fromHook) + command[f.End:], true
 }
 
 // MovedNotice opens a rewritten line: it tells the agent, on stderr and
@@ -382,15 +471,22 @@ func Rewrite(command string, f *Finding, project string) (string, bool) {
 // its project's image prints nothing for minutes: an agent that sees
 // nothing takes it for stuck, stops it and runs it again.
 func MovedNotice(f *Finding) string {
-	what := "this command"
-	return "echo " + shellWord("takt: the Takt hook moved "+what+" into a Takt job, which runs the working tree as it is now, uncommitted changes included. Its output and exit code come back here when it ends (a first run may take a few minutes to build the project image). Wait for it, do not stop or rerun it: takt status lists it.") + " >&2; "
+	return "echo " + shellWord("takt: the Takt hook moved this command into "+jobNamed(f)+", which runs the working tree as it is now, uncommitted changes included. Its output and exit code come back here when it ends (a first run may take a few minutes to build the project image). Wait for it, do not stop or rerun it: takt status lists it.") + " >&2; "
 }
 
 // movedContext is the same notice for the agent's context, where the
 // harness supports it.
 func movedContext(f *Finding) string {
-	what := "your command"
-	return "Takt: the Takt hook moved " + what + " into a Takt job, which runs on whichever machine has room, on the working tree as it is now, uncommitted changes included. Its output and exit code come back as usual when it ends; output piped through tail or head shows nothing until then, and a first run may spend a few minutes building the project's image. It isn't stuck: wait for it, and don't stop it or run it again. `takt status` lists it, and `takt logs <id>` shows its log so far."
+	return "Takt: the Takt hook moved your command into " + jobNamed(f) + ", which runs on whichever machine has room, on the working tree as it is now, uncommitted changes included. Its output and exit code come back as usual when it ends; output piped through tail or head shows nothing until then, and a first run may spend a few minutes building the project's image. It isn't stuck: wait for it, and don't stop it or run it again. `takt status` lists it, and `takt logs <id>` shows its log so far."
+}
+
+// jobNamed is the job a command became, for the notice: a job of takt.yml
+// with what it starts, which may be another command.
+func jobNamed(f *Finding) string {
+	if f.Job == "" {
+		return "a Takt job"
+	}
+	return "the Takt job " + f.Job + " (takt.yml: " + shown(f.JobRun) + ")"
 }
 
 // Suggest is the takt run line for f.

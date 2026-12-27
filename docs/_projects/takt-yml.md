@@ -297,17 +297,18 @@ jobs:
     move: npm run test:e2e       # one or a list
 ```
 
-An agent that types `npm run test:e2e` now gets `takt run e2e`. A `cd` into the project, variables, pipes and redirections around the command stay as they were typed.
+An agent that types `npm run test:e2e` now gets `takt run e2e`. A `cd` into the project, variables, pipes and redirections around the command stay as they were typed. The agent is told the job's name and its `run`.
 
 | Typed | What the hook does |
 | :--- | :--- |
 | Exactly the command, in `takt.yml`'s own folder | Starts the job. `nohup` and `time` in front stay, and `timeout` goes: the job has its own. |
 | The command with more words (`npm run test:e2e -- login.spec.js`), or behind `sudo` or `env` | Refuses it, unless the hook moves it anyway (`npm test -- a.test.js`). The agent reads the job's name and how to run the command with its own arguments, as a job or here. |
+| The command of a job with `here: true` or `isolation: native`, or that otherwise may run outside a container or VM | Refuses it, and names the job and what it runs. The agent can start it with `takt run <job>`. In Codex so too when `run` is another command than the one typed, or the job has `env`. |
 | The command with `--help`, or with something that updates snapshots | As without the job's `move`. |
 | Anything under `local` | Runs it in the session. List single test files and the like there. |
 | The command from another folder, or over `ssh` | As without the job's `move`. |
 
-Write each command out as it is typed, without `*`, `cd`, variables or pipes. A command belongs to one job. A program's bare name, such as `make`, stands for that command alone: `make lint` still runs in the session. Without a coordinator to reach, `takt run` runs the job's `run` command in the checkout, outside the image, unless the job uses a GPU, or asks for isolation or another system.
+Write each command out as it is typed, without `*`, `cd`, variables or pipes. A command belongs to one job. A program's bare name, such as `make`, stands for that command alone: `make lint` still runs in the session. Without a coordinator to reach, a job whose `run` is the command typed runs in the checkout, outside the image, unless it uses a GPU, or asks for isolation or another system. One that runs another command stops with exit code 4 instead, and says how to run it here.
 
 ## Windows jobs
 

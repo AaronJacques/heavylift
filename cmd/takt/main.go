@@ -1014,11 +1014,18 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		if !asked.Here {
 			asked.Container = coord.ProjectImage(*cwd)
 		}
-		if block && runHereWithoutCoordinator(err, asked, thisMachineNames()) {
+		// The hook put this job in place of another command: whoever typed that
+		// didn't ask for takt.yml's to run here, outside an image.
+		swapped := *fromHook == "job"
+		if block && !swapped && runHereWithoutCoordinator(err, asked, thisMachineNames()) {
 			runInPlace(err)
 			return
 		}
-		if why := keptOffCheckout(asked); block && why != "" && coord.Unreachable(err) {
+		why := keptOffCheckout(asked)
+		if why == "" && swapped {
+			why = "runs another command than the one typed (takt run " + asked.NamedJob + " runs it here, if you want that)"
+		}
+		if block && why != "" && coord.Unreachable(err) {
 			err = notHereError{error: err, why: why}
 		}
 		fatal(err)

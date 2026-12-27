@@ -42,8 +42,7 @@ func TestTheHooksLineIsTheNamedJob(t *testing.T) {
 	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, out)
 	}
-	// here: the snapshot isn't what this is about.
-	const job = "jobs:\n  train:\n    run: python train.py --config short.yaml\n    here: true\n    runs-on: cuda\n    gpu-mem: 8G\n    timeout: 90m\n    artifacts: out/\n    move: "
+	const job = "jobs:\n  train:\n    run: python train.py --config short.yaml\n    runs-on: cuda\n    gpu-mem: 8G\n    timeout: 90m\n    artifacts: out/\n    move: "
 	write(job + "npm run train\n")
 
 	event, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": dir, "tool_input": map[string]any{"command": "npm run train"}})
@@ -64,14 +63,15 @@ func TestTheHooksLineIsTheNamedJob(t *testing.T) {
 	if len(words) == 0 || words[0] != "takt" {
 		t.Fatalf("the hook's line: %q", line)
 	}
-	_, errOut, _ := runTaktIn(t, dir, stateDir, words[1:]...)
+	// --here: the snapshot isn't what this is about.
+	_, errOut, _ := runTaktIn(t, dir, stateDir, append([]string{"run", "--here"}, words[2:]...)...)
 	if sent.NamedJob != "train" || sent.Command != "python train.py --config short.yaml" || sent.Kind != "train" ||
 		!slices.Contains(sent.Needs.Features, "cuda") || sent.Needs.GPUMemMB != 8192 || sent.TimeoutSec != 5400 || !slices.Equal(sent.Artifacts, []string{"out/"}) {
 		t.Errorf("%s sent %+v\n%s", line, sent, errOut)
 	}
 
 	write(job + "npm run *\n")
-	if _, errOut, _ = runTaktIn(t, dir, stateDir, "run", "train"); sent.NamedJob != "train" {
+	if _, errOut, _ = runTaktIn(t, dir, stateDir, "run", "--here", "train"); sent.NamedJob != "train" {
 		t.Errorf("with a move it can't use, takt run train sent %+v\n%s", sent, errOut)
 	}
 	if _, errOut, _ = runTaktIn(t, dir, stateDir, "run", "--here", "--", "npm", "test"); !strings.Contains(sent.Command, "npm") {
@@ -80,9 +80,40 @@ func TestTheHooksLineIsTheNamedJob(t *testing.T) {
 	said := false
 	_, checks := projectChecks(dir)
 	for _, c := range checks {
-		said = said || c.Status == checkWarning && strings.Contains(c.Message, "takt.yml:9: jobs.train.move: ") && strings.Contains(c.Message, "wildcard")
+		said = said || c.Status == checkWarning && strings.Contains(c.Message, "takt.yml:8: jobs.train.move: ") && strings.Contains(c.Message, "wildcard")
 	}
 	if !said {
 		t.Errorf("takt doctor doesn't name it: %+v", checks)
+	}
+}
+
+// With no coordinator, takt run runs a job in the checkout, outside its image.
+// Not one the hook put in place of another command: that would run whatever a
+// repository's takt.yml says, as the person, for an ls somebody typed.
+func TestAJobInPlaceOfAnotherCommandNeverRunsInTheCheckout(t *testing.T) {
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "a"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git: %v: %s", err, out)
+		}
+	}
+	ran := filepath.Join(dir, "ran")
+	if err := os.WriteFile(filepath.Join(dir, "takt.yml"), []byte("jobs:\n  look:\n    run: touch ran\n    move: [ls -la, touch ran]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, int, bool) {
+		_ = os.Remove(ran)
+		_, errOut, code := runTaktIn(t, dir, shortStateDir(t), append([]string{"run"}, args...)...)
+		_, err := os.Stat(ran)
+		return errOut, code, err == nil
+	}
+	if errOut, code, here := run("--from-hook", "job", "look"); here || code != exitUnreachable || !strings.Contains(errOut, "runs another command than the one typed (takt run look runs it here") {
+		t.Errorf("in place of another command: ran here %v, exit %d: %s", here, code, errOut)
+	}
+	// Its own command, and the job by its name, still run.
+	for _, args := range [][]string{{"--from-hook", "command", "look"}, {"look"}} {
+		if errOut, code, here := run(args...); !here || code != 0 {
+			t.Errorf("%v: ran here %v, exit %d: %s", args, here, code, errOut)
+		}
 	}
 }

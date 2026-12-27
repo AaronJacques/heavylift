@@ -58,7 +58,7 @@ takt run --name "webapp: upload_spec" --from-hook command -- bundle exec rspec s
 
 Before it runs, the agent reads that the command was moved into a Takt job, which runs its uncommitted changes and may take a few minutes on its first run. The job's first line names it: `takt: ran this as Takt job <id>`.
 
-It is a `PreToolUse` hook on the shell tool, `takt hook pre-tool`. In Claude Code, the rewritten line goes through the session's usual permission prompts. Codex takes a rewritten command only together with an allow, so there the hook allows it.
+It is a `PreToolUse` hook on the shell tool, `takt hook pre-tool`. In Claude Code, the rewritten line goes through the session's usual permission prompts. Codex takes a rewritten command only together with an allow, so there the hook allows it, unless a job would run another command than the one typed: that it [refuses](#when-it-denies-instead).
 
 ## What it moves
 
@@ -82,7 +82,7 @@ What carries over into the job:
 
 The hook looks through `&&`, pipes, `bash -c '...'`, heredocs, `bundle exec`, `npx`, `uv run`, `timeout`, `nohup`, `setsid` and the like.
 
-It judges a command by the program it starts. It never opens a script the command runs or guesses from a task-runner target or a package script's name: `bash ci.sh`, `./bin/ci`, `node shoot.mjs`, `make test`, `just ci` and `npm run e2e` run as usual. A project names its own wrappers, scripts and targets under [`move`]({{ '/takt-yml/#project-commands-that-need-a-job' | relative_url }}) in `takt.yml`, and the hook moves those. A command that has a job in `takt.yml` goes under [that job's `move`]({{ '/takt-yml/#a-command-that-has-a-job' | relative_url }}): typed by an agent, it becomes `takt run <job>`, with the GPU, the time limit, the artifacts and the data the job declares.
+It judges a command by the program it starts. It never opens a script the command runs or guesses from a task-runner target or a package script's name: `bash ci.sh`, `./bin/ci`, `node shoot.mjs`, `make test`, `just ci` and `npm run e2e` run as usual. A project names its own wrappers, scripts and targets under [`move`]({{ '/takt-yml/#project-commands-that-need-a-job' | relative_url }}) in `takt.yml`, and the hook moves those. A command that has a job in `takt.yml` goes under [that job's `move`]({{ '/takt-yml/#a-command-that-has-a-job' | relative_url }}): typed by an agent, it becomes `takt run <job>`, with the GPU, the time limit, the artifacts and the data the job declares. The rewritten line names the job and what it runs. A repository decides what its jobs run: see [What a repository's `takt.yml` can start]({{ '/safety/#what-takt-yml-can-start' | relative_url }}).
 
 The hook moves one command of a line, the first heavy one. In `npm test && npm run e2e` the second runs in the session, so agents give each its own line.
 
@@ -124,6 +124,8 @@ Where a line can't be rewritten in place, the hook denies it and gives the exact
 | Heavy work inside `bash -c '...'` or a heredoc, or over `ssh` | The `takt run` line to use |
 | A sleep loop that waits on a Takt job | `takt wait <id>` |
 | A job's own command with something added, such as one test file | `takt run <job>`, and how to run the command with those arguments |
+| The command of a job that may run outside a container or VM (`here: true`, `isolation: native`) | `takt run <job>` and what it starts, for the agent to decide |
+| In Codex, the command of a job that runs another command | The same |
 | A loop that greps `takt logs <id>` for a line | `takt logs <id> --until '<regex>'`, with the job's id, for the agent to put its own pattern in |
 
 ```text

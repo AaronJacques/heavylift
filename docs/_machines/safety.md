@@ -41,6 +41,19 @@ A container job on Windows that asks for `cuda` also gets WSL's GPU device (`/de
 
 Use `--here` and native jobs only for code you would run yourself. They have no sandbox. Automatic macOS jobs require MXC or a configured VM. See [Mac execution modes](/windows-and-macos/#macos).
 
+## What a repository's `takt.yml` can start {#what-takt-yml-can-start}
+
+Whoever writes a repository's `takt.yml` decides what its jobs run. Read it, as you would a `Makefile`, before you or an agent work in a repository you don't know.
+
+With [the hook](/hook/), a command under a job's `move` becomes that job, and any command can stand there, `ls` too. So the hook keeps to this:
+
+- It names the job and the start of its `run` in the line it writes, which goes through Claude Code's usual permission prompts.
+- It never starts a job for an agent that may run outside a container or VM: `here: true`, `isolation: native`, a `-native` feature in `runs-on`, or a macOS job that runs another command than the one typed. It refuses the command, and says what the job starts and how.
+- In Codex, where a rewritten line skips the question, it refuses every job that runs another command than the one typed.
+- When no coordinator answers, a job that runs another command than the one typed doesn't run in the checkout instead.
+
+**What remains:** `secrets` are read on this computer, as you, before the job is sent. A value with `$(command)` runs that command here, outside any container, and `NAME:` or `from_env` takes a variable from your environment and gives it to the job, which has network access. This happens on every `takt run` in the project, also on one the hook put in place of a test or of a command under `move`, and the notice doesn't mention it. So look at `secrets` first. To keep the hook out of a session in such a repository, start the agent there with `TAKT_HOOK=deny`: it then refuses the command, and starts nothing.
+
 ## Execution choices
 
 Use `takt run --isolation MODE`, the named job’s `isolation` key, or the MCP
