@@ -310,7 +310,7 @@ func refuseStatic(m model.Machine, j model.Job, n model.Needs, now time.Time) Re
 	case m.Off():
 		return Refusal{State: OffState(m, now)}
 	case !m.Online:
-		return Refusal{State: "offline"}
+		return Refusal{State: OfflineState(m, now)}
 	}
 	if triedRecently(j, m, now) {
 		return Refusal{State: "already tried after infra failure"}

@@ -64,6 +64,11 @@ func waitWordsFor(j model.Job, machines []model.MachineStatus, used map[string]s
 		if !strings.HasPrefix(why, short) {
 			why = short
 		}
+		for _, m := range plain {
+			if m.Name == j.LinkWait && !m.OfflineSince.IsZero() {
+				why = short + ", " + sched.OfflineState(m, now) + strings.TrimPrefix(why, short)
+			}
+		}
 		return waitWords{why: why, short: capFirst(short), n: n}
 	}
 	w, said := lostDataWords(j, plain, now)
@@ -208,6 +213,11 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 		}
 		return waitWords{why: why, short: short}
 	}
+	// The machine that is only away comes before a setting that would have
+	// another one stand in for it. With data folders, more is to say (below).
+	if w, ok := awayWords(j, n, all, needs, now); ok && len(j.Data) == 0 {
+		return w
+	}
 	if why, ok := settingWait(all, j, n); ok {
 		return waitWords{why: why, short: "Waits for machine setup", person: true}
 	}
@@ -256,8 +266,12 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 	// Stopped machines come last: what keeps the others busy says more.
 	if len(could) == 0 && len(stopped) > 0 {
 		names := make([]string, len(stopped))
+		var since []string
 		for i, m := range stopped {
 			names[i] = machineLabelFor(m.Machine)
+			if at := sched.SinceClock(m.PausedSince, now); !slices.Contains(since, at) {
+				since = append(since, at)
+			}
 		}
 		// Run jobs here off holds a --here job too (a machine joined
 		// --not-used, or one its person stopped): say what turns
@@ -267,7 +281,7 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 			target, its = names[0], "its"
 		}
 		return waitWords{
-			why:    "waits for " + joinOr(names) + " to run jobs again (" + its + " Run jobs here is off; takt machine set " + target + " --jobs on turns it on)",
+			why:    "waits for " + joinOr(names) + " to run jobs again (" + its + " Run jobs here is off since " + joinAnd(since) + "; takt machine set " + target + " --jobs on turns it on)",
 			short:  "Waits for " + joinOr(names) + " to run jobs again",
 			person: true,
 		}
@@ -299,24 +313,14 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 		}
 		// Only a machine Takt gave up waking could run it: say that, not
 		// "waking" it or "no online machine".
-		var wontWake, names []string
+		var wontWake []model.Machine
 		for _, m := range machines {
 			if m.WontWake() && !m.Online && sched.FeaturesFit(m.Machine, j, n) {
-				wontWake = append(wontWake, machineLabelFor(m.Machine))
-				names = append(names, m.Name)
+				wontWake = append(wontWake, m.Machine)
 			}
 		}
 		if len(wontWake) > 0 {
-			why := "can't be woken by Wake-on-LAN (it didn't come back after " + fmt.Sprint(model.MaxWakeTries) + " tries). Ask the owner to turn it on"
-			if len(wontWake) > 1 {
-				why = "can't be woken by Wake-on-LAN (none came back after " + fmt.Sprint(model.MaxWakeTries) + " tries). Ask the owner to turn one on"
-			}
-			return waitWords{
-				why:      withNeeds("waits for "+joinOr(wontWake)+": "+why, "; "),
-				short:    "Waits for " + joinOr(wontWake) + ", which won't wake",
-				wontWake: names,
-				person:   true,
-			}
+			return wontWakeWords(wontWake, needs, now)
 		}
 		short := "Waits for a machine to come online"
 		if needs != "" {
@@ -402,6 +406,96 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 	return w
 }
 
+// awayWords says which machines could run j, sized n, and since when each is
+// away: "needs cuda: win-pc has it, offline since 13:40". needs is what j asked
+// for ("needs cuda"), or "". said is false when none ever could, for a job sent
+// to one, and when the other reasons say it better: a machine that could run it
+// is there, if only with its jobs off, or would be with its secrets sealed anew.
+func awayWords(j model.Job, n model.Needs, machines []model.Machine, needs string, now time.Time) (w waitWords, said bool) {
+	asked := askedFeatures(n.Features)
+	if len(asked) != len(n.Features) {
+		return w, false
+	}
+	machines = slices.Clone(machines)
+	for i := range machines {
+		machines[i].Fallback = false // those that may not take j are left out already
+	}
+	able := sched.Able(machines, j, n, now)
+	var wontWake []model.Machine
+	for _, m := range able {
+		if m.Online || m.Linked || sched.StoppedFor(m, j) {
+			return w, false
+		}
+		if m.WontWake() {
+			wontWake = append(wontWake, m)
+		}
+	}
+	for _, m := range machines {
+		if m.Online && sched.IsUnsealed(sched.Refuse(m, sched.Usage{}, j, n, now).State) {
+			return w, false
+		}
+	}
+	if on, _, _ := sched.AwayGPUWait(machines, j, n, now); on != "" || len(able) == 0 {
+		return w, false // what its containers' GPU lacks says more
+	}
+	if len(wontWake) > 0 {
+		return wontWakeWords(wontWake, needs, now), true
+	}
+	it := "it"
+	if len(asked) > 1 {
+		it = "them"
+	}
+	has, waits := make([]string, len(able)), make([]string, len(able))
+	w.person = true
+	for i, m := range able {
+		label, state := machineLabelFor(m), awayState(m, now)
+		has[i], waits[i] = label+" has "+it+", "+state, label+", "+state
+		w.person = w.person && !sched.WakesForWork(m)
+	}
+	w.why, w.short = "waits for "+strings.Join(waits, ", or "), "Waits for "+joinOr(labelsOf(able))
+	if needs != "" {
+		w.why = needs + ": " + strings.Join(has, "; ")
+	}
+	if len(able) == 1 {
+		w.short = awaySentence(machineLabelFor(able[0]), sched.Refuse(able[0], sched.Usage{}, j, n, now))
+	}
+	return w, true
+}
+
+// awayState is how machine m is away and since when.
+func awayState(m model.Machine, now time.Time) string {
+	switch {
+	case m.Draining():
+		return "draining since " + sched.SinceClock(m.DrainingSince, now)
+	case m.Asleep() && (m.WontWake() || sched.WakesForWork(m)):
+		return "asleep since " + sched.SinceClock(m.AsleepSince, now)
+	case m.Off():
+		return sched.OffState(m, now)
+	case !m.Asleep() && !m.WaitingForLogin():
+		return sched.OfflineState(m, now)
+	}
+	return strings.TrimPrefix(sched.AwayWords(m, now), "is ")
+}
+
+// wontWakeWords says that a job waits for machines that Takt gave up waking.
+func wontWakeWords(machines []model.Machine, needs string, now time.Time) waitWords {
+	w := waitWords{short: "Waits for " + joinOr(labelsOf(machines)) + ", which won't wake", person: true}
+	var away []string
+	for _, m := range machines {
+		w.wontWake = append(w.wontWake, m.Name)
+		away = append(away, machineLabelFor(m)+", "+awayState(m, now))
+	}
+	why := "can't be woken by Wake-on-LAN (it didn't come back after " + fmt.Sprint(model.MaxWakeTries) + " tries). Ask the owner to turn it on"
+	if len(machines) > 1 {
+		why = "can't be woken by Wake-on-LAN (none came back after " + fmt.Sprint(model.MaxWakeTries) + " tries). Ask the owner to turn one on"
+	}
+	w.why = "waits for " + strings.Join(away, ", or ") + ": " + why
+	if needs != "" {
+		w.why = needs + "; " + w.why
+	}
+	return w
+}
+
 // shortState is a machine's refusal in a word or two: "full", "asleep",
 // "off", "jobs off", "draining".
 func shortState(r sched.Refusal) string {
@@ -415,7 +509,7 @@ func shortState(r sched.Refusal) string {
 		return "jobs off"
 	case strings.HasPrefix(s, "draining"):
 		return "draining"
-	case s == "offline":
+	case strings.HasPrefix(s, "offline"):
 		return "offline"
 	case strings.HasPrefix(s, "off since"):
 		return "off"

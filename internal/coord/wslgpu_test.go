@@ -43,13 +43,13 @@ func TestAnOpenGPUCheckWakesAndKeepsAWindowsMachineAwake(t *testing.T) {
 		why, short string // while it is asleep and nobody wakes it
 	}{
 		{"checking", "checking with NVIDIA's sample image that a container computes with CUDA (once, a few minutes)", true,
-			"needs cuda; waits for win-pc: asleep, and its Linux VM (WSL 2) gives containers no GPU yet: checking with NVIDIA's sample image that a container computes with CUDA (once, a few minutes)",
+			"needs cuda; waits for win-pc: asleep since SINCE, and its Linux VM (WSL 2) gives containers no GPU yet: checking with NVIDIA's sample image that a container computes with CUDA (once, a few minutes)",
 			"Waits for win-pc to wake"},
 		{"older worker", "", true,
-			"needs cuda; waits for win-pc: asleep, and its Linux VM (WSL 2) gives containers no GPU: its worker is older than the coordinator and can't check it",
+			"needs cuda; waits for win-pc: asleep since SINCE, and its Linux VM (WSL 2) gives containers no GPU: its worker is older than the coordinator and can't check it",
 			"Waits for win-pc to wake"},
 		{"failed", model.ContainerGPUFailed + "Windows blocks the GPU in WSL; Takt checks again in 50 min, or when takt doctor runs", false,
-			"needs cuda; waits for win-pc: asleep, and its Linux VM (WSL 2) gives containers no GPU: Windows blocks the GPU in WSL",
+			"needs cuda; waits for win-pc: asleep since SINCE, and its Linux VM (WSL 2) gives containers no GPU: Windows blocks the GPU in WSL",
 			"Waits for win-pc"},
 	} {
 		now := time.Now()
@@ -77,6 +77,7 @@ func TestAnOpenGPUCheckWakesAndKeepsAWindowsMachineAwake(t *testing.T) {
 			t.Errorf("%s: %+v", tc.name, acts)
 		}
 		w := waitWordsFor(job, []model.MachineStatus{{Machine: m}}, map[string]sched.Usage{}, "", nil, false, now)
+		tc.why = strings.ReplaceAll(tc.why, "SINCE", sched.SinceClock(m.AsleepSince, now))
 		if w.why != tc.why || w.short != tc.short || w.person == tc.worth {
 			t.Errorf("%s:\n %q\n %q (person %v), want\n %q\n %q", tc.name, w.why, w.short, w.person, tc.why, tc.short)
 		}
@@ -200,7 +201,7 @@ func TestAGPUCheckThatRunsAgainNeedsNoPerson(t *testing.T) {
 		t.Errorf("awake: %+v", w)
 	}
 	m.Online, m.AsleepSince = false, now
-	if w := words(); w.person || w.short != "Waits for win-pc to wake" || !strings.HasSuffix(w.why, "asleep, and its Linux VM (WSL 2) gives containers no GPU yet: exit status 1") {
+	if w := words(); w.person || w.short != "Waits for win-pc to wake" || !strings.HasSuffix(w.why, "asleep since "+sched.SinceClock(now, now)+", and its Linux VM (WSL 2) gives containers no GPU yet: exit status 1") {
 		t.Errorf("asleep: %+v", w)
 	}
 }

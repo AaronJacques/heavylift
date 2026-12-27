@@ -52,10 +52,10 @@ func FallbackFor(machines []model.Machine, gaveUp map[string]bool, j model.Job, 
 	if j.PinMachine != "" {
 		return !why.GPU, why
 	}
-	why.Able = ableFor(machines, j, n, now)
+	why.Able = Able(machines, j, n, now)
 	if len(why.Able) == 0 && len(j.Data) > 0 {
 		j.Data = nil
-		why.NoData = ableFor(machines, j, n, now)
+		why.NoData = Able(machines, j, n, now)
 		return !why.GPU && len(why.NoData) > 0, why
 	}
 	soon := true
@@ -94,9 +94,10 @@ func UsesGPU(j model.Job, n model.Needs) bool {
 	return n.GPUMemMB > 0 || asksGPUCap(n.Features) || j.Container != nil && j.Container.GPU
 }
 
-// ableFor are the regular machines that could run j, sized n. When none is
-// big enough, they are those it would run on with less (ClampNeeds).
-func ableFor(machines []model.Machine, j model.Job, n model.Needs, now time.Time) []model.Machine {
+// Able are the regular machines that could run j, sized n, once awake, idle
+// and used again. When none is big enough, they are those it would run on
+// with less (ClampNeeds).
+func Able(machines []model.Machine, j model.Job, n model.Needs, now time.Time) []model.Machine {
 	for _, n := range []model.Needs{n, leastOf(n)} {
 		var able []model.Machine
 		for _, m := range machines {
@@ -213,10 +214,17 @@ func AwayWords(m model.Machine, now time.Time) string {
 		return "didn't wake"
 	case m.Asleep():
 		return "is asleep since " + SinceClock(m.AsleepSince, now) + " and Takt can't wake it"
-	case m.OfflineSince.IsZero():
-		return "is offline"
 	}
-	return "is offline since " + SinceClock(m.OfflineSince, now)
+	return "is " + OfflineState(m, now)
+}
+
+// OfflineState is "offline since 14:02", or "offline" for a machine that
+// hasn't been there since Takt keeps the time.
+func OfflineState(m model.Machine, now time.Time) string {
+	if m.OfflineSince.IsZero() {
+		return "offline"
+	}
+	return "offline since " + SinceClock(m.OfflineSince, now)
 }
 
 // fallbackNote says why a job runs on fallback machine m, "" when a person

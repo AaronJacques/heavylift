@@ -376,9 +376,9 @@ func withContainerCuda(m model.Machine) model.Machine {
 // AwayGPUWait names the Windows machine that container job j, sized n,
 // waits for when every machine that could run it is away and what keeps it
 // from that one is its containers' GPU, not proven yet or failed its
-// check; and why: "asleep, and its Linux VM (WSL 2) gives containers no GPU
-// yet: ...". open says Takt wakes it for that by itself, now or once its next
-// try is due. on is "" without such a machine.
+// check; and why: "asleep since 14:02, and its Linux VM (WSL 2) gives
+// containers no GPU yet: ...". open says Takt wakes it for that by itself,
+// now or once its next try is due. on is "" without such a machine.
 func AwayGPUWait(machines []model.Machine, j model.Job, n model.Needs, now time.Time) (on, why string, open bool) {
 	for _, m := range machines {
 		if m.Online && !m.Asleep() || StoppedFor(m, j) || !FeaturesFit(m, j, n) {
@@ -395,9 +395,12 @@ func AwayGPUWait(machines []model.Machine, j model.Job, n model.Needs, now time.
 		if on != "" && !worth {
 			continue
 		}
-		away := "offline"
-		if m.Asleep() {
-			away = "asleep"
+		away := OfflineState(m, now)
+		switch {
+		case m.Asleep():
+			away = "asleep since " + SinceClock(m.AsleepSince, now)
+		case m.Off():
+			away = OffState(m, now)
 		}
 		// Without when it checks again, or updates: not while it is away.
 		state, _, _ := strings.Cut(refusal.State, "; ")

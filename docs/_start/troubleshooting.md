@@ -64,6 +64,15 @@ macOS may keep apps off the local network until you allow them. The installer an
 
 The coordinator's machine is off, asleep or out of reach. A blocking `takt run` runs the job in your checkout instead, under its memory limit and outside its project's image, so a Git hook doesn't hold up a commit. These don't run there and end with exit code 4: a job that uses a GPU, one with `--isolation isolated` or `sandbox`, one for another operating system or machine, and a detached one. A failed snapshot also stops the job before execution. Use `takt -v run` for details. Turn the coordinator's machine on, or check the network between the two.
 
+## A job waits and no machine takes it
+
+`takt status`, the dashboard and the panels name the machine that could run the job, how it is away and since when:
+
+- *needs cuda: win-pc has it, offline since 13:40*, or *off since 13:40*: turn that machine on, or check its network.
+- *waits for win-pc, asleep since 13:40 and Takt can't wake it*: wake it by hand. [Sleep and wake](/sleep-and-wake/) says what Wake-on-LAN needs.
+- *waits for win-pc to run jobs again (its Run jobs here is off since 13:40; ...)*: someone turned its jobs off. The command that turns them on stands beside it.
+- *needs cuda (no online machine)* or *needs rocm: no machine has it*: no machine Takt knows could run it. `takt capabilities` lists what each one has.
+
 ## A job waits although my laptop is idle
 
 A [fallback machine](/add-machines/#a-laptop-you-work-on) takes a job only while every other machine that could run it is away. `takt status` says which it waits for:
