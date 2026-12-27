@@ -283,6 +283,28 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     assert.deepEqual(page.ran(), [`move ${B} down --past ${C}`, `move ${C} up --past ${B}`]);
   });
 
+  test("a refresh never takes a pressed button, however busy the page is", async t => {
+    const page = await open(t);
+    await page.click("settings-win-pc");
+    const at = await page.at("jobs"), mouse = { ...at, button: "left", clickCount: 1 };
+    const held = () => page.js("held.isConnected");
+    // The theme is drawn anew at once.
+    const redraw = async () => { await page.js("document.documentElement.classList.toggle('dark')"); await wait(50); };
+    await page.move(at);
+    await wait(50);
+    await page.js(`window.held = document.querySelector('[data-id="jobs"]')`);
+    await page.call("Input.dispatchMouseEvent", { ...mouse, type: "mousePressed" });
+    await redraw();
+    assert.ok(await held(), "while it is pressed");
+    // The next press begins before the release was handled.
+    await page.js(`["pointerup", "pointerdown"].forEach(kind => held.dispatchEvent(new PointerEvent(kind, { bubbles: true })))`);
+    await wait(50);
+    await redraw();
+    assert.ok(await held(), "the release before is not this press's");
+    await page.call("Input.dispatchMouseEvent", { ...mouse, type: "mouseReleased" });
+    await page.until(`!!document.querySelector('[data-id="confirm"]')`, "the question");
+  });
+
   test("a refusal is shown as one, and a success isn't", async t => {
     const page = await open(t, { answers: { move: { code: 1, stderr: "takt: the queue changed, look again\n" }, sleep: { stdout: "takt: win-pc is going to sleep.\n" } } });
     await openJob(page, B);

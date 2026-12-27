@@ -3364,13 +3364,21 @@ document.addEventListener('keydown', (e) => {
 // setHTML redraws el only when its content changed, and never while someone
 // has text selected inside it: live updates come several times a second, and
 // rewriting a section drops the selection, so nothing could be copied.
-// Nor under a pressed button: a click counts only where it began.
-let pressed = null;
-document.addEventListener('pointerdown', (e) => { pressed = e.target.closest('button'); }, true);
-['pointerup', 'pointercancel'].forEach(k => window.addEventListener(k, () => setTimeout(() => { pressed = null; }), true));
+// Nor under a pressed button: a click counts only where it began, and what
+// it does is drawn once the button is released. On a busy page the next press
+// can begin before that, so a release ends only the press it belongs to.
+let pressed = null; // -> {button}
+document.addEventListener('pointerdown', (e) => { const button = e.target.closest('button'); pressed = button && { button }; }, true);
+['pointerup', 'pointercancel'].forEach(k => window.addEventListener(k, () => {
+  const press = pressed;
+  if (press) setTimeout(() => {
+    if (pressed === press) pressed = null;
+    redraw();
+  });
+}, true));
 function setHTML(el, html) {
   if (!el || el.dataset.html === html) return;
-  if (pressed && el.contains(pressed)) return;
+  if (pressed && el.contains(pressed.button)) return;
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed && sel.rangeCount && el.contains(sel.getRangeAt(0).commonAncestorContainer)) return;
   if (pickingValue && el.contains(document.activeElement)) return; // a value's list is open in it

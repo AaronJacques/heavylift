@@ -282,3 +282,38 @@ func TestADoubleClickNeverAnswersTheDashboard(t *testing.T) {
 		}
 	}
 }
+
+// What a click does shows at once, not with the next live update, and an
+// update never takes the button from under it.
+func TestTheDashboardAnswersAClickAtOnce(t *testing.T) {
+	open, url := realBrowser(t), busyDashboard(t)
+	p := open(t, url, 900)
+	p.js(busyPC)
+	p.js(`answers['/log'] = { offset: 0, next: 4, size: 4, state: 'done', text: 'one\n' }`)
+	p.click(`[data-job-id="r1"] .jrow-name`)
+	at := p.at(`[data-job-act="log"][data-job="r1"]`)
+	p.js(`(() => { const draw = render; window.draws = 0; render = (st) => { draws++; draw(st); }; window.at0 = 0;
+	  addEventListener('click', () => { window.at0 = performance.now(); }, true);
+	  new MutationObserver(() => { if (at0 && !window.shownAt && document.querySelector('.jlog')) window.shownAt = performance.now(); }).observe(document.body, { childList: true, subtree: true }); })()`)
+	p.mouse("mouseMoved", at, 0)
+	p.mouse("mousePressed", at, 1)
+	p.js(`(window.held = document.querySelector('[data-job-act="log"][data-job="r1"]'), show(st => { st.running[0].started_at = new Date(Date.now() - 90000).toISOString(); }))`)
+	if p.js(`held.isConnected`) != true {
+		t.Error("an update replaced the pressed button")
+	}
+	// On a busy page the next press begins before the release was handled.
+	p.js(`['pointerup', 'pointerdown'].forEach(k => held.dispatchEvent(new PointerEvent(k, { bubbles: true })))`)
+	time.Sleep(50 * time.Millisecond)
+	p.js(`show(st => { st.running[0].started_at = new Date(Date.now() - 180000).toISOString(); })`)
+	if p.js(`held.isConnected`) != true {
+		t.Error("the release before took the next press's button")
+	}
+	p.mouse("mouseReleased", at, 1)
+	time.Sleep(200 * time.Millisecond)
+	if ms, _ := p.js(`window.shownAt ? shownAt - at0 : -1`).(float64); ms < 0 || ms > 150 {
+		t.Errorf("the log showed %.0f ms after the click", ms)
+	}
+	if got := p.js(`document.querySelector('[data-job-act="log"][data-job="r1"]').getAttribute('aria-pressed')`); got != "true" {
+		t.Errorf("the Log button is pressed: %v", got)
+	}
+}

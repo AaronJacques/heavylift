@@ -1017,14 +1017,18 @@ function permissions(content: HTMLElement) {
 const root = h('div', { class: 'takt' })
 let drawn = ''
 // A click counts only on the button it began on, so nothing is redrawn while
-// one is pressed.
-let pressed = false
-document.addEventListener('pointerdown', e => { pressed = !!(e.target as Element).closest?.('button') }, true)
-for (const kind of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(kind, () => setTimeout(() => {
-  if (!pressed) return
-  pressed = false
-  render()
-}), true)
+// one is pressed. On a busy page the next press can begin before the last
+// one's click is drawn, so a release ends only the press it belongs to.
+let pressed: object | null = null
+document.addEventListener('pointerdown', e => { pressed = (e.target as Element).closest?.('button') ? {} : null }, true)
+for (const kind of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(kind, e => {
+  const press = pressed
+  // A press takes the focus from another button, which is a blur too.
+  if (press && (kind !== 'blur' || e.target === window)) setTimeout(() => {
+    if (pressed === press) pressed = null
+    render()
+  })
+}, true)
 
 function render() {
   if (pressed) return
