@@ -363,3 +363,58 @@ func TestTheDashboardForgetsASleepThatIsOver(t *testing.T) {
 		t.Errorf("awake again, it says %q", got)
 	}
 }
+
+func TestTheDashboardsLogAndRows(t *testing.T) {
+	open, url := realBrowser(t), busyDashboard(t)
+	p := open(t, url, 900)
+	p.js(busyPC)
+	// A log far behind is read from its end, with a pause between reads, and
+	// not while lines of it are marked.
+	p.js(`(() => {
+	  const born = Date.now(), line = 'x'.repeat(127) + '\n';
+	  answers['/log'] = (url) => {
+	    const size = Math.floor((Date.now() - born + 1000) * 900 / 128) * 128, at = url.includes('offset') ? Number(url.split('=')[1]) : Math.max(0, size - 65536);
+	    const text = line.repeat(Math.min(65536, size - at) / 128);
+	    return { offset: at, next: at + text.length, size, state: 'running', text };
+	  };
+	})()`)
+	p.click(`[data-job-id="r2"] .jrow-name`)
+	p.click(`[data-job-act="log"][data-job="r2"]`)
+	time.Sleep(4500 * time.Millisecond)
+	if n, _ := p.js(`asked('/log')`).(float64); n < 3 || n > 7 {
+		t.Errorf("%v reads in 4.5 seconds: %v", n, p.js(`calls`))
+	}
+	p.js(`(getSelection().setBaseAndExtent(logView.text.firstChild, 0, logView.text.firstChild, 20), window.before = asked('/log'))`)
+	time.Sleep(2600 * time.Millisecond)
+	if got := p.js(`[String(getSelection()).length, asked('/log') - before]`); fmt.Sprint(got) != "[20 0]" {
+		t.Errorf("marked and read: %v", got)
+	}
+}
+
+// What a log is behind by, up to what is shown of it, comes in parts of
+// 64 KB, with a pause between the reads.
+func TestTheDashboardPausesBetweenTheReadsOfALog(t *testing.T) {
+	open, url := realBrowser(t), busyDashboard(t)
+	p := open(t, url, 900)
+	p.js(busyPC)
+	p.js(`(() => {
+	  const line = 'x'.repeat(127) + '\n';
+	  let size = 128;
+	  window.reads = [];
+	  answers['/log'] = (url) => {
+	    const at = url.includes('offset') ? Number(url.split('=')[1]) : 0, all = size, text = line.repeat(Math.min(65536, all - at) / 128);
+	    reads.push([at, performance.now()]);
+	    size = 128 * 1601; // 200 KB come at once after the first read
+	    return { offset: at, next: at + text.length, size: all, state: 'running', text };
+	  };
+	})()`)
+	p.click(`[data-job-id="r2"] .jrow-name`)
+	p.click(`[data-job-act="log"][data-job="r2"]`)
+	p.until(`reads.length > 4`)
+	if got := p.js(`reads.slice(0, 5).map(r => r[0]).join(' ')`); got != "0 128 65664 131200 196736" {
+		t.Errorf("read from %v", got)
+	}
+	if got, _ := p.js(`Math.min(...[2, 3, 4].map(i => reads[i][1] - reads[i - 1][1]))`).(float64); got < 240 {
+		t.Errorf("only %.0f ms between two reads", got)
+	}
+}

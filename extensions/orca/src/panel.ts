@@ -257,7 +257,7 @@ async function readLog(view: any) {
   const again = (ms: number) => setTimeout(() => readLog(view), ms)
   // New lines can push the marked ones out.
   if (view.log && (document.hidden || marking())) return again(2000)
-  const result = await exec(['logs', view.id, '--json', ...(view.log ? ['--offset', String(view.log.next)] : [])]).catch(() => null)
+  const result = await exec(['logs', view.id, '--json', ...(view.log && !view.log.behind ? ['--offset', String(view.log.next)] : [])]).catch(() => null)
   if (p.log !== view) return
   let part: any = null
   try {
@@ -278,7 +278,7 @@ async function readLog(view: any) {
   view.box.hidden = !view.log.text && !view.log.open
   showHint(view, logHint(view.id, view.log))
   if (view.end) view.box.scrollTop = view.box.scrollHeight
-  if (!view.log.over) again(view.log.more ? 1 : 2000)
+  if (!view.log.over) again(view.log.more ? 250 : 2000)
 }
 
 // Text marked in the open log, null for none.

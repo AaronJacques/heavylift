@@ -361,4 +361,40 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     await page.until(`!!document.querySelector('[data-id="confirm"]')`, "the question beside marked text");
   });
 
+  test("a log far behind is read from its end, with a pause between reads", async t => {
+    // A job that writes 0.9 MB a second, and a takt that hands out 64 KB.
+    const started = Date.now(), line = "x".repeat(127) + "\n", most = 65536;
+    const page = await open(t, { answers: { logs: args => {
+      const size = Math.floor((Date.now() - started) * 900 / 128) * 128, asked = args[4] === undefined ? Math.max(0, size - most) : Number(args[4]);
+      const text = line.repeat(Math.min(most, size - asked) / 128);
+      return part(asked, text, { size });
+    } } });
+    await openJob(page, A);
+    await wait(1000);
+    await page.click(`log-${A}`);
+    await wait(6000);
+    const reads = page.calls.filter(c => c.args[0] === "logs");
+    assert.ok(reads.length >= 3 && reads.length <= 9, reads.length + " reads in 6 seconds");
+    const last = reads.at(-1).args;
+    const behind = Math.floor((Date.now() - started) * 900) - (last[4] === undefined ? 0 : Number(last[4]));
+    assert.ok(last[4] === undefined || behind < 5e6, "it stays near the end: " + behind);
+    assert.match(await page.text(".joblog-slot"), new RegExp("Earlier lines: takt logs " + A));
+  });
+
+  test("what a log is behind by is read with a pause between the reads", async t => {
+    // 200 KB come at once, and a takt hands out 64 KB.
+    const line = "x".repeat(127) + "\n", most = 65536;
+    let size = 128;
+    const page = await open(t, { answers: { logs: args => {
+      const asked = Number(args[4] ?? 0), text = line.repeat(Math.min(most, size - asked) / 128), all = size;
+      size = 128 * 1601;
+      return part(asked, text, { size: all });
+    } } });
+    await openJob(page, A);
+    await page.click(`log-${A}`);
+    await wait(4000);
+    const reads = page.calls.filter(c => c.args[0] === "logs").slice(1, 5);
+    assert.deepEqual(reads.map(c => c.args[4]), [128, 65664, 131200, 196736].map(String));
+    for (let i = 1; i < reads.length; i++) assert.ok(reads[i].at - reads[i - 1].at >= 240, `read ${i}: ${reads[i].at - reads[i - 1].at} ms after the last`);
+  });
 });

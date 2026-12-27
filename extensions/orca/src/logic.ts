@@ -27,7 +27,8 @@ export function said(text: any): string {
 // mergeLog adds a part of a log to what is shown of it, the last 2000 lines
 // or 256 KB. A part from elsewhere than asked for is another log's: it
 // replaces what is there. The line the job is in the middle of (open) comes
-// with every part, and is never added to the text.
+// with every part, and is never added to the text. A log behind by more than
+// is shown is read from its end next.
 export function mergeLog(log: any, part: any) {
   const same = !!log && part.offset === log.next
   let text: string = (same ? log.text : '') + part.text, cut: boolean = same ? log.cut : part.offset > 0
@@ -42,7 +43,7 @@ export function mergeLog(log: any, part: any) {
     cut = true
   }
   const more = part.next > part.offset && part.next < part.size
-  return { text, open: part.open || '', next: part.next, cut, more, over: !more && part.state !== 'queued' && part.state !== 'running' }
+  return { text, open: part.open || '', next: part.next, cut, more, behind: part.size - part.next > 262144, over: !more && part.state !== 'queued' && part.state !== 'running' }
 }
 
 // The line above an open log, "" for none.

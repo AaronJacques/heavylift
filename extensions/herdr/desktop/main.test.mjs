@@ -781,6 +781,25 @@ test("a log is read once someone opens it, as text, from where it stopped", asyn
   assert.equal(view.log, null, "the button closes it too");
 });
 
+test("a log far behind is read from its end, with a pause between reads", async () => {
+  const {view, cx, row, ran, settle, host, timers} = await managed();
+  const delays = [], after = cx.timer.after;
+  cx.timer.after = (ms, callback) => { delays.push(ms); after(ms, callback); };
+  const parts = [
+    {offset:0, next:65536, size:327680, state:"running", text:"one\n"},
+    {offset:65536, next:131072, size:900000, state:"running", text:"two\n"},
+    {offset:834464, next:900000, size:900000, state:"running", text:"end\n"},
+    {offset:900000, next:900004, size:900004, state:"running", text:"new\n"},
+  ];
+  host.answers.logs = () => ({code:0, stdout:JSON.stringify(parts.shift())});
+  view.jobAction(row(A), "log", cx);
+  for (let n = 0; n < 4; n++) { if (n) timers.pop()(); await settle(); }
+  assert.deepEqual(ran(), [`logs ${A} --json remote`, `logs ${A} --json --offset 65536 remote`, `logs ${A} --json remote`, `logs ${A} --json --offset 900000 remote`]);
+  assert.equal(view.log.log.text, "end\nnew\n");
+  assert.equal(view.log.hint, "Earlier lines: takt logs " + A);
+  assert.deepEqual(delays, [250, 250, 2000, 2000]);
+});
+
 test("a log ends with its host and says why it can't be read", async () => {
   const {view, cx, row, ran, settle, host, timers} = await managed();
   host.answers.logs = {code:0, stdout:JSON.stringify({offset:0, next:2, size:2, state:"running", text:"a\n"})};
@@ -813,6 +832,7 @@ test("logs merge as on the web dashboard", async () => {
     [null, {offset:90,next:94,size:94,state:"done",text:"end\n"}],
     [before, {offset:4,next:8,size:8,state:"running",text:"two\n",open:"50%"}],
     [before, {offset:0,next:2,size:2,state:"queued",text:"a\n"}],
+    [before, {offset:4,next:8,size:900000,state:"running",text:"two\n"}],
     [before, {offset:4,next:9000,size:9000,state:"done",text:"x\n".repeat(3000)}],
     [before, {offset:4,next:300004,size:300004,state:"done",text:"y".repeat(299000)+"\nlast\n"}],
   ]) assert.deepEqual({...helpers.mergeLog(log,part)}, {...web(log,part)});

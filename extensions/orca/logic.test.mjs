@@ -190,6 +190,7 @@ test("jobs are managed with the Herdr panel's buttons, words and log", () => {
     [null, { offset: 0, next: 4, size: 9, state: "running", text: "<img src=x onerror=alert(1)>\n", open: "50%" }],
     [before, { offset: 4, next: 8, size: 8, state: "running", text: "two\n", open: "51%" }],
     [before, { offset: 0, next: 2, size: 2, state: "queued", text: "a\n" }],
+    [before, { offset: 4, next: 8, size: 900000, state: "running", text: "two\n" }],
     [before, { offset: 4, next: 9000, size: 9000, state: "done", text: "x\n".repeat(3000) }],
     [before, { offset: 4, next: 300004, size: 300004, state: "failed", text: "y".repeat(299000) + "\nlast\n" }],
     [null, { offset: 0, next: 0, size: 0, state: "done", text: "" }],

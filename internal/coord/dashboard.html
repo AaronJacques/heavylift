@@ -2913,7 +2913,8 @@ let logView = null;
 // mergeLog adds a part of a log to what is shown of it, the last 2000 lines
 // or 256 KB. A part from elsewhere than asked for is another log's: it
 // replaces what is there. The line the job is in the middle of (open) comes
-// with every part, and is never added to the text.
+// with every part, and is never added to the text. A log behind by more than
+// is shown is read from its end next.
 function mergeLog(log, part) {
   const same = !!log && part.offset === log.next;
   let text = (same ? log.text : '') + part.text, cut = same ? log.cut : part.offset > 0;
@@ -2928,7 +2929,7 @@ function mergeLog(log, part) {
     cut = true;
   }
   const more = part.next > part.offset && part.next < part.size;
-  return { text, open: part.open || '', next: part.next, cut, more, over: !more && part.state !== 'queued' && part.state !== 'running' };
+  return { text, open: part.open || '', next: part.next, cut, more, behind: part.size - part.next > 262144, over: !more && part.state !== 'queued' && part.state !== 'running' };
 }
 function openLog(id) {
   closeLog();
@@ -2967,7 +2968,7 @@ async function readLog(v) {
   const marked = window.getSelection();
   if (!v.log || (v.el.isConnected && !document.hidden && (marked.isCollapsed || !v.box.contains(marked.anchorNode)))) {
     try {
-      const res = await fetch(`/api/jobs/${encodeURIComponent(v.id)}/log${v.log ? '?offset=' + v.log.next : ''}`, { headers: { 'X-Takt': '1' } });
+      const res = await fetch(`/api/jobs/${encodeURIComponent(v.id)}/log${v.log && !v.log.behind ? '?offset=' + v.log.next : ''}`, { headers: { 'X-Takt': '1' } });
       const out = await res.json();
       if (logView !== v) return;
       if (!res.ok) {
@@ -2983,7 +2984,7 @@ async function readLog(v) {
       v.hint.textContent = v.box.hidden ? (v.log.over ? 'It wrote no output' : 'No output yet') : v.log.cut ? `Earlier lines: takt logs ${v.id}` : '';
       if (v.end) v.box.scrollTop = v.box.scrollHeight;
       if (v.log.over) return;
-      if (v.log.more) wait = 0;
+      if (v.log.more) wait = 250;
     } catch (err) {
       if (logView !== v) return;
       v.hint.textContent = "Can't read the log now. Trying again…";

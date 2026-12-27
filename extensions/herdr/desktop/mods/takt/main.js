@@ -72,7 +72,8 @@ function said(text) {
 // mergeLog adds a part of a log to what is shown of it, the last 2000 lines
 // or 256 KB. A part from elsewhere than asked for is another log's: it
 // replaces what is there. The line the job is in the middle of (open) comes
-// with every part, and is never added to the text.
+// with every part, and is never added to the text. A log behind by more than
+// is shown is read from its end next.
 function mergeLog(log, part) {
   const same = !!log && part.offset === log.next;
   let text = (same ? log.text : "") + part.text, cut = same ? log.cut : part.offset > 0;
@@ -87,7 +88,7 @@ function mergeLog(log, part) {
     cut = true;
   }
   const more = part.next > part.offset && part.next < part.size;
-  return { text, open: part.open || "", next: part.next, cut, more, over: !more && part.state !== "queued" && part.state !== "running" };
+  return { text, open: part.open || "", next: part.next, cut, more, behind: part.size - part.next > 262144, over: !more && part.state !== "queued" && part.state !== "running" };
 }
 
 // The line above an open log, "" for none.
@@ -835,7 +836,7 @@ export default class Takt extends View {
       let part = null, failure = "";
       try {
         const args = ["logs", view.id, "--json"];
-        if (view.log) args.push("--offset", String(view.log.next));
+        if (view.log && !view.log.behind) args.push("--offset", String(view.log.next));
         const result = await exec("takt", args, { on: view.host, timeout: 30000 });
         if (result.code === 0) part = JSON.parse(result.stdout);
         else failure = said(result.stderr);
@@ -852,7 +853,7 @@ export default class Takt extends View {
         view.log = mergeLog(view.log, part);
         view.hint = logHint(view.id, view.log);
         if (end) s.scroll_to_item(2);
-        if (!view.log.over) again(view.log.more ? 1 : 2000);
+        if (!view.log.over) again(view.log.more ? 250 : 2000);
       }
       cx.notify();
     });
