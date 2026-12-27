@@ -212,7 +212,8 @@ func TestACommandThatReadsInputIsntMovedWithoutIt(t *testing.T) {
 		"python3 imp.py <<EOF\nx\nEOF":                 imp + "sh -c 'python3 imp.py < INPUT'",
 		"cat <<EOF | python3 imp.py\nx\nEOF":           imp + "sh -c 'python3 imp.py < INPUT'",
 		"python3 imp.py <<< text":                      imp + "bash -c 'python3 imp.py <<< text'",
-		"python3 imp.py <(ls)":                         imp + "bash -c 'python3 imp.py <(ls)'",
+		"python3 imp.py <(sort in.txt)":                imp + "bash -c 'python3 imp.py <(sort in.txt)'",
+		"python3 imp.py <(ls)":                         imp + "sh -c 'python3 imp.py INPUT'", // it lists what git ignores too
 		"cat in.txt | (cd a; cd ..; python3 imp.py)":   `denied: takt run --here --name "webapp: imp" --cwd ` + dir + ` -- sh -c 'python3 imp.py < INPUT'`,
 		"cat in.txt | { python3 imp.py; }":             imp + "sh -c 'cat in.txt | python3 imp.py'",
 		"cat in.txt | { echo; python3 imp.py; }":       imp + "sh -c 'python3 imp.py < INPUT'",

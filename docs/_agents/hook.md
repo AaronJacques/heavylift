@@ -123,7 +123,7 @@ Where a line can't be rewritten in place, the hook denies it and gives the exact
 | :--- | :--- |
 | Heavy work inside `bash -c '...'` or a heredoc, or over `ssh` | The `takt run` line to use |
 | A sleep loop that waits on a Takt job | `takt wait <id>` |
-| A command that reads a pipe or a redirection: `cat list \| npx jest`, `bin/import < data.csv` | The same command with its input inside the job, `takt run -- sh -c '...'`, since a job gets no input from the line. `< /dev/null` is no input. Where the job can't make the same input itself (a loop's variable, `git diff`, a file that git ignores), the line has `INPUT` for a file to write first |
+| A command that reads a pipe or a redirection: `cat list \| npx jest`, `bin/import < data.csv` | The same command with its input inside the job, `takt run -- sh -c '...'`, since a job gets no input from the line. `< /dev/null` is no input. Where the job can't make the same input itself (a loop's variable, `git diff`, a folder, a file that git ignores or `exclude` keeps here), or Takt can't tell, the line has `INPUT` for a file to write first |
 | A job's own command with something added, such as one test file | `takt run <job>`, and how to run the command with those arguments |
 | The command of a job that may run outside a container or VM (`here: true`, `isolation: native`) | `takt run <job>` and what it starts, for the agent to decide |
 | In Codex, the command of a job that runs another command | The same |

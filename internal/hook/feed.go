@@ -2,13 +2,19 @@ package hook
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"takt.now/takt/internal/config"
+	"takt.now/takt/internal/gitship"
 )
 
 // A job gets no input from the line, so a command that reads some is refused
@@ -87,6 +93,9 @@ func (k *checker) feed(c command, run string) string {
 	return shell + flags + shellWord(line)
 }
 
+// wholeFolder are grep's options to read all that is in a folder.
+var wholeFolder = regexp.MustCompile(`^(-[A-Za-z]*[rRd]|--(recursive|dereference-recursive|directories))`)
+
 // same says whether src prints in the job what it prints here.
 func (k *checker) same(src string) bool {
 	if len(k.lacking(src)) > 0 {
@@ -95,11 +104,26 @@ func (k *checker) same(src string) bool {
 	cmds := parse(src)
 	for _, c := range cmds {
 		w := c.texts()
-		if len(w) == 0 || !printers[w[0]] || k.stays(w[1:]) || !k.sameInputs(c.inputs) {
+		if len(w) == 0 || !printers[w[0]] || !k.sameInputs(c.inputs) {
 			return false
 		}
-		if w[0] == "ls" && slices.ContainsFunc(w[1:], func(a string) bool { return strings.HasPrefix(a, "-") }) {
-			return false // by time or size: a checkout's files are all new
+		args := c.words[1:]
+		switch w[0] {
+		case "ls": // a folder's, or by time or size: a checkout's files are all new
+			if len(w) == 1 || slices.ContainsFunc(w[1:], func(a string) bool { return strings.HasPrefix(a, "-") }) {
+				return false
+			}
+		case "grep", "egrep", "fgrep":
+			if slices.ContainsFunc(w[1:], wholeFolder.MatchString) {
+				return false
+			}
+		case "echo", "printf", "yes", "seq": // only text, but for what the shell finds
+			args = slices.DeleteFunc(slices.Clone(args), func(a word) bool {
+				return !strings.ContainsAny(quotedPart.ReplaceAllString(src[a.start:a.end], ""), "*?[{~$")
+			})
+		}
+		if k.stays(src, args) {
+			return false
 		}
 	}
 	return len(cmds) > 0
@@ -118,42 +142,110 @@ func (k *checker) sameInputs(inputs []string) bool {
 			if !k.same(strings.TrimSuffix(from[1:], ")")) {
 				return false
 			}
-		case k.stays([]string{w.text}):
+		case k.stays(from, []word{w}):
 			return false
 		}
 	}
 	return true
 }
 
-// stays says whether one of args names what a job doesn't get: a file that may
-// be outside the checkout, or one that git ignores.
-func (k *checker) stays(args []string) bool {
-	var here []string
-	for _, a := range args {
-		if a == "/dev/null" {
+// quotedPart is what stands in quotes or behind a backslash: the shell expands
+// no pattern in it.
+var quotedPart = regexp.MustCompile(`'[^']*'|"(?:\\.|[^"\\])*"|\\.`)
+
+// stays says whether one of args, words of src, may name what a job doesn't
+// get: a file outside the checkout, or one that git ignores or exclude keeps
+// here. Only a clear no from git counts as one.
+func (k *checker) stays(src string, args []word) bool {
+	var files []string
+	for _, w := range args {
+		a, raw := w.text, src[w.start:w.end]
+		bare := quotedPart.ReplaceAllString(raw, "")
+		if refs := references(raw); len(refs) > 0 {
+			for _, pwd := range []string{"$PWD/", "${PWD}/"} {
+				a = strings.TrimPrefix(a, pwd)
+			}
+			value, ok := k.expand(a)
+			if !ok || strings.ContainsAny(value, "*?[{~ ") {
+				return true
+			}
+			a = value
+		}
+		if strings.HasPrefix(a, "-") { // --file=list, -flist
+			_, value, long := strings.Cut(a, "=")
+			if !long && !strings.HasPrefix(a, "--") && len(a) > 2 {
+				value = a[2:]
+			}
+			if a = value; a == "/" {
+				continue // cut -d/
+			}
+		}
+		if a == "" || a == "/dev/null" {
 			continue
 		}
-		if strings.HasPrefix(a, "/") || strings.HasPrefix(a, "~") || slices.Contains(strings.Split(a, "/"), "..") {
+		if strings.HasPrefix(a, "/") || strings.HasPrefix(a, "~") || slices.Contains(strings.Split(a, "/"), "..") ||
+			strings.ContainsAny(bare, "{[") || strings.Contains(bare, "**") { // a shell may find more there than Glob
 			return true
 		}
-		if k.dir == "" || strings.HasPrefix(a, "-") {
-			continue
-		}
-		// Most arguments are no file: a pattern, a number, a text.
-		if _, err := os.Lstat(filepath.Join(k.dir, a)); err == nil {
-			here = append(here, a)
-		} else if strings.ContainsAny(a, "*?[") {
-			found, _ := fs.Glob(os.DirFS(k.dir), a)
-			here = append(here, found[:min(len(found), 100)]...)
+		files = append(files, path.Clean(a))
+		if strings.ContainsAny(bare, "*?") {
+			found, err := fs.Glob(os.DirFS(k.dir), path.Clean(a))
+			if err != nil {
+				return true
+			}
+			files = append(files, found...)
 		}
 	}
-	if len(here) == 0 {
+	if len(files) == 0 {
 		return false
+	}
+	if k.dir == "" {
+		return true
+	}
+	for _, f := range files {
+		// Most are no file: a pattern, a number, a text. What a folder holds or
+		// a link leads to may be ignored, whatever git says of itself.
+		if st, err := os.Lstat(filepath.Join(k.dir, f)); err == nil && !st.Mode().IsRegular() {
+			return true
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	git := exec.CommandContext(ctx, "git", append([]string{"-C", k.dir, "-c", "core.fsmonitor=false", "check-ignore", "-q", "--"}, here...)...)
-	return git.Run() == nil
+	git := exec.CommandContext(ctx, "git", "-C", k.dir, "-c", "core.fsmonitor=false", "check-ignore", "-z", "--stdin")
+	git.Env, git.Stdin = gitship.OwnEnv(), strings.NewReader("./"+strings.Join(files, "\x00./")+"\x00") // :x is a file's name too
+	// It ends with 0 when one is ignored, 1 when none is, and else it can't tell.
+	var exit *exec.ExitError
+	if err := git.Run(); !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		return true
+	}
+	return k.excluded(files)
+}
+
+// excluded says whether an exclude in takt.yml may keep one of files, from the
+// line's folder, on this computer.
+func (k *checker) excluded(files []string) bool {
+	root, err := gitship.RepoRoot(k.dir)
+	if err != nil {
+		return true
+	}
+	lists, err := config.Excludes(root)
+	if err != nil || len(lists) == 0 {
+		return err != nil
+	}
+	dir, err := filepath.EvalSymlinks(k.dir)
+	if err != nil {
+		return true
+	}
+	below, err := filepath.Rel(root, dir)
+	if err != nil || !filepath.IsLocal(below) {
+		return true
+	}
+	var paths []string
+	for _, f := range files {
+		paths = append(paths, path.Join(filepath.ToSlash(below), f))
+	}
+	kept, _, err := lists.Match(paths)
+	return err != nil || len(kept) > 0
 }
 
 // lacking are the references in src that the job has no value for, or one of

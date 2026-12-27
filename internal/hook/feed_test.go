@@ -1,6 +1,8 @@
 package hook
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -159,6 +161,79 @@ func TestALineToRunInsteadSaysWhatTheJobLacks(t *testing.T) {
 		if !strings.Contains(got, "\n  "+run+"\n") && !strings.Contains(got, w.run[strings.Index(w.run, " -- "):]+"\n") || w.lacks != "" && !strings.HasPrefix(after, w.lacks+" in it as it is") || w.lacks == "" && after != "" {
 			t.Errorf("%s\n got %s\nwant %s, %q", cmd, got, w.run, w.lacks)
 		}
+	}
+}
+
+// git check-ignore -q takes one path. Asked about two it failed, the hook read
+// that as "not ignored", and the job found no input and ended well. Now only a
+// clear no from git lets a line repeat its input.
+func TestOnlyWhatGitClearlySendsIsRepeated(t *testing.T) {
+	files := map[string]string{
+		"takt.yml": "move: bin/import\nexclude: [/kept.csv, private/]\n", ".gitignore": "inbox/*.csv\nnew.csv\n",
+		"in.txt": "", "more.txt": "", "kept.csv": "", "private/a.csv": "", "a b.txt": "", ":x": "",
+		"inbox/a.csv": "", "inbox/b.csv": "", "inbox/readme": "", "sub/in.txt": "", "sub/private/a.csv": "", "deep/er/a.csv": "",
+	}
+	dir := gitRepo(t, "webapp", files)
+	if err := os.Symlink("inbox/a.csv", filepath.Join(dir, "link.csv")); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink("inbox", filepath.Join(dir, "box")); err != nil {
+		t.Fatal(err)
+	}
+	// repeats says whether the refusal of cmd, typed in dir, has its input.
+	repeats := func(cmd, dir string) bool {
+		t.Helper()
+		got := answerTo(t, cmd, dir)
+		if !strings.HasPrefix(got, "denied: ") {
+			t.Errorf("%s: %s", cmd, got)
+		}
+		return !strings.Contains(got, "INPUT")
+	}
+	for _, cmd := range []string{
+		"cat inbox/*.csv | bin/import", "cat inbox/a.csv inbox/b.csv | bin/import", "cat in.txt inbox/a.csv | bin/import", "cat inbox/a.csv | bin/import",
+		"cat ./inbox/*.csv | bin/import", "cat inbox//*.csv | bin/import", "cat in*/?.csv | bin/import", "cat in.txt | cat - inbox/a.csv | bin/import",
+		"cat inbox/{a,b}.csv | bin/import", "cat {inbox,sub}/a.csv | bin/import", "cat inbox/[ab].csv | bin/import", "cat **/*.csv | bin/import",
+		"bin/import < inbox/a.csv", "bin/import <(sort inbox/a.csv inbox/b.csv)", "bin/import < <(cat inbox/*.csv)", "echo inbox/*.csv | bin/import",
+		"export f=inbox/a.csv; cat \"$f\" in.txt | bin/import", "export f='inbox/*.csv'; cat $f | bin/import", "cat \"$PWD/inbox/a.csv\" in.txt | bin/import",
+		"grep -f inbox/a.csv in.txt | bin/import", "grep -finbox/a.csv in.txt | bin/import", "grep --file=inbox/a.csv in.txt | bin/import",
+		// A folder, with whatever is in it.
+		"ls inbox | bin/import", "ls | bin/import", "ls . | bin/import", "grep -rl x inbox | bin/import", "grep -rl x | bin/import", "grep --recursive x | bin/import",
+		// It isn't there yet, and would be ignored.
+		"cat new.csv | bin/import", "cat new.csv in.txt | bin/import",
+		// A link says nothing of what it leads to.
+		"cat link.csv | bin/import", "cat box/a.csv | bin/import", "cat box/readme | bin/import",
+		// exclude keeps it here.
+		"cat kept.csv | bin/import", "cat in.txt kept.csv | bin/import", "cat *.csv | bin/import", "cat private/a.csv | bin/import", "cat sub/private/a.csv | bin/import",
+	} {
+		if repeats(cmd, dir) {
+			t.Errorf("%s: the line repeats input that the job doesn't have", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		"cat in.txt | bin/import", "cat in.txt more.txt | bin/import", "cat *.txt | bin/import", "cat ./*.txt sub/in.txt | bin/import", "cat 'a b.txt' :x | bin/import",
+		"cat inbox/readme deep/er/a.csv | bin/import", "bin/import < in.txt", "echo inbox/a.csv | bin/import", "printf '%s\\n' 'a*' /x ../y | bin/import",
+		"awk '{print $1}' in.txt | bin/import", "grep -n '[a-z]*' in.txt | bin/import", "cut -d/ -f1 in.txt | bin/import", "head -n 5 in.txt more.txt | bin/import",
+		"export f=in.txt; cat \"$f\" | bin/import", "cat \"$PWD/in.txt\" more.txt | bin/import", "grep -i x in.txt | sort -r | bin/import",
+	} {
+		if !repeats(cmd, dir) {
+			t.Errorf("%s: the job has all of it", cmd)
+		}
+	}
+	// From a folder below, the names are that folder's.
+	sub := filepath.Join(dir, "sub")
+	if repeats("cat private/a.csv | bin/import", sub) || !repeats("cat in.txt kept.csv | bin/import", sub) {
+		t.Error("from a folder below")
+	}
+	// Where git can't say, nobody knows.
+	if err := os.Rename(filepath.Join(dir, ".git"), filepath.Join(dir, "git")); err != nil {
+		t.Fatal(err)
+	}
+	if repeats("cat in.txt | bin/import", dir) {
+		t.Error("without a repository")
+	}
+	writeFiles(t, dir, map[string]string{".git": "gitdir: nowhere\n"})
+	if repeats("cat in.txt more.txt | bin/import", dir) {
+		t.Error("with a broken repository")
 	}
 }
 
