@@ -293,3 +293,14 @@ func TestLookingForAProgramStartsNothing(t *testing.T) {
 		"command -v pytest && cargo t": `command -v pytest && takt run --name "webapp: cargo t" --from-hook command -- cargo t`,
 	})
 }
+
+// A job's move counts in takt.yml's own folder. For a command typed in one
+// below, the guide sends people to move at the top, without the cd.
+func TestMoveAtTheTopCountsInFoldersBelow(t *testing.T) {
+	dir := gitRepo(t, "webapp", map[string]string{"api/x": "", "takt.yml": "move: make check\njobs:\n  api: { run: bash scripts/check-api.sh, move: bash scripts/check-api.sh }\n"})
+	answers(t, dir, map[string]string{
+		"cd api && make check":      `cd api && takt run --name "webapp: make" --from-hook command -- make check`,
+		"bash scripts/check-api.sh": "takt run --from-hook command api",
+	})
+	answers(t, filepath.Join(dir, "api"), map[string]string{"make check": `takt run --name "webapp: make" --from-hook command -- make check`})
+}

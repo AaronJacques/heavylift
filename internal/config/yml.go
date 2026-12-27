@@ -604,7 +604,11 @@ func (p *ymlParser) move(n *yaml.Node, key, job string) []string {
 		case strings.ContainsAny(c, "*?"):
 			p.note(p.errf(n, key, "%q has a wildcard, and a job runs one command: write each command out", c))
 		case strings.ContainsAny(c, "&|;<>()$`\n") || strings.Contains(words[0], "="):
-			p.note(p.errf(n, key, "%q is more than one plain command: leave out variables, cd, pipes and redirections, which may stand around it when it is typed", c))
+			hint := ""
+			if words[0] == "cd" {
+				hint = ". What is typed in a folder below goes under move at the top of takt.yml, without the cd"
+			}
+			p.note(p.errf(n, key, "%q is more than one plain command: leave out variables, cd, pipes and redirections, which may stand around it when it is typed%s", c, hint))
 		case words[0] == "takt" || words[0] == "git":
 			p.note(p.errf(n, key, "%q: the hook never moves a %s command", c, words[0]))
 		case taken && other != job:

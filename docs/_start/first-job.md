@@ -57,14 +57,15 @@ takt run test
 
 This is the whole way from a project Takt has never seen to one whose tests, builds and trainings run on another machine by themselves. Follow it in order, as a person or as an agent. It works without a second machine up to [the first run](#run-each-job-once).
 
-You end up with four things to commit, on a branch of their own:
+You end up with these files to commit, on a branch of their own:
 
 | File | Says |
 | :--- | :--- |
 | `.devcontainer/` | The image the project's Linux jobs run in |
 | `takt.yml` | The jobs, what they need, and what must never leave this machine |
 | `.claude/settings.json` | The hook that turns typed commands into jobs |
-| `AGENTS.md` | The job names, for people and agents |
+| `AGENTS.md`, `.claude/skills/takt/SKILL.md` | The job names, and how to use Takt, for people and agents |
+| `.gitignore` | Which new files are never sent |
 
 ```sh
 git switch -c takt
@@ -207,7 +208,7 @@ jobs:
 
 | Key | Write |
 | :--- | :--- |
-| `run` | The command as in CI. It runs in `takt.yml`'s folder. |
+| `run` | The command as in CI. It runs in the folder you start it from, so start jobs in `takt.yml`'s folder. |
 | `runs-on` | What it needs (`browser`, `cuda`, `amd64`, `windows`), never a machine. `takt capabilities` lists what your fleet has. |
 | `timeout` | One hour if you leave it out. The first build of the image counts, so be generous. |
 | `mem`, `cores` | Nothing at first. Takt learns them from the job's runs. |
@@ -221,6 +222,11 @@ All keys are in [`takt.yml`](/takt-yml/).
 ### Move typed commands into jobs
 
 The hook knows test runners and builds by name (`npm test`, `pytest`, `cargo build`). It never reads a script, so `npm run test:e2e`, `make test` and `bash ci.sh` run here unless they are under [`move`](/takt-yml/#a-command-that-has-a-job). List every spelling that `AGENTS.md`, the README and the package scripts use. `local` keeps the light ones here, and wins. On one line only the first heavy command is moved, so `npm test && npm run test:e2e` belongs on two.
+
+A job's `move` counts in `takt.yml`'s own folder only, and takes no `cd`. For a command that belongs in a folder below, such as `cd api && make check`:
+
+- If it needs nothing a job declares, put it under `move` at the top of `takt.yml`, without the `cd`: `move: make check`. That counts in every folder of the project. The command runs in the folder it is typed in, with the project's image and secrets, for one hour at most.
+- If it needs a job's `timeout`, `runs-on`, `env` or `artifacts`, give it a script at the top, such as `scripts/check-api.sh` with `cd api && make check` in it. The job has `bash scripts/check-api.sh` as both `run` and `move`, and `AGENTS.md` names this command instead of the other.
 
 If `takt hook check` says Claude Code has the hooks, they are there for all your projects, and this step is done. Otherwise give this project the hook, in `.claude/settings.json`. Add it to the file if there is one:
 
@@ -315,7 +321,7 @@ Then:
 - Look for the artifacts in your checkout.
 - Run one job a second time: the image and the packages are cached now, and Takt knows its size.
 - In an agent session in this folder, type a light and a heavy command, such as `npm run lint` and `npm test`. The first runs here. The second says `takt: ran this as Takt job <id>`.
-- Commit the four things and `.gitignore`.
+- Commit the files from [the table at the start](#connect-a-project). `git status --short` shows what is left.
 
 An agent whose shell gives up on a command after some minutes starts a long job with `takt run --detach unit`. That prints the job's ID at once, and `takt wait <id>`, as a background command, brings the result and the artifacts.
 
@@ -328,7 +334,9 @@ An agent whose shell gives up on a command after some minutes starts a long job 
 | A test looks for `origin/main`, a tag or an older commit | With `exclude` there is no history. Pass the value with `--env`. |
 | The job waits | `takt status` says for what. |
 | It passes here and fails there | Read `takt logs <id>`. Often it is a file git ignores, a time zone, or a service that only runs here. |
-| A command ran here though it has a job | It was typed in another way: add that to `move`. Or in another folder than `takt.yml`'s, or behind another heavy command on the same line. |
+| A command ran here though it has a job | It was typed in another way: add that to `move`. Or behind another heavy command on the same line, or in [a folder below](#move-typed-commands-into-jobs). |
+| `Executable doesn't exist`, for a browser | The image has another version than the lockfile, or has it [in root's home](#no-image-yet). |
+| `can't reach the coordinator, and this job runs another command` | The job wasn't started in your checkout instead. `takt run <job>` does that, if you want it. |
 
 ### Take it back
 

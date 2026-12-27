@@ -68,7 +68,7 @@ Over MCP, `run` takes `job` instead of `command`: `{"job": "test", "work_dir": "
 
 | Key | Description |
 | :--- | :--- |
-| `run` | The command, run with `sh -c`. Required. |
+| `run` | The command, run with `sh -c` in the folder `takt run` starts from. Required. |
 | `runs-on` | What the job needs, one or a list: `darwin`, `xcode`, `ios-simulator`, `windows`, `arm64`, `amd64`, or a GPU capability (`cuda`, `nvenc`, `vaapi`, `vulkan`, `opengl`, `rocm`, `metal`). Never a machine. |
 | `cores`, `mem` | Cores and memory (`512M`, `6G`). Leave them out to size from history. `cores` says how many workers the job's tools start, and fences nothing. |
 | `gpu-mem` | GPU memory (`8G`). |
@@ -307,7 +307,7 @@ An agent that types `npm run test:e2e` now gets `takt run e2e`. A `cd` into the 
 | The command of a job with `here: true` or `isolation: native`, or that otherwise may run outside a container or VM | Refuses it, and names the job and what it runs. The agent can start it with `takt run <job>`. In Codex so too when `run` is another command than the one typed, or the job has `env`. |
 | The command with `--help`, or with something that updates snapshots | As without the job's `move`. |
 | Anything under `local` | Runs it in the session. List single test files and the like there. |
-| The command from another folder, or over `ssh` | As without the job's `move`. |
+| The command from another folder, or over `ssh` | As without the job's `move`. The [`move` at the top](#project-commands-that-need-a-job) counts in the folders below too. |
 
 Write each command out as it is typed, without `*`, `cd`, variables or pipes. A command belongs to one job. A program's bare name, such as `make`, stands for that command alone: `make lint` still runs in the session. Without a coordinator to reach, a job whose `run` is the command typed runs in the checkout, outside the image, unless it uses a GPU, or asks for isolation or another system. One that runs another command stops with exit code 4 instead, and says how to run it here.
 

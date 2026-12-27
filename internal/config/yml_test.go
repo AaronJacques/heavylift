@@ -408,7 +408,7 @@ func TestLoadYAMLJobMove(t *testing.T) {
 		`true`:                         "expected the command to move",
 		`{ run: npm run e2e }`:         "expected a value or a list",
 		`[[npm run e2e]]`:              "expected a list of values",
-		`cd web && npm run e2e`:        "is more than one plain command",
+		`cd web && npm run e2e`:        "typed. What is typed in a folder below goes under move at the top of takt.yml",
 		`npm run e2e | tail`:           "is more than one plain command",
 		`CI=1 npm run e2e`:             "is more than one plain command",
 		`takt run e2e`:                 "the hook never moves a takt command",
