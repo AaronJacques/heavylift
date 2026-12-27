@@ -66,7 +66,7 @@ func stopVMJob(job string, attempt int) error {
 		return err
 	}
 	StopContainers(job, attempt) // the job itself first, with its grace
-	left := treeTargets(listProcs(), 0, 0).stopWith(nil, key).err()
+	left := treeTargets(listProcs(), 0, 0).stopWith(kinNote{}, key).err()
 	return errors.Join(left, vmContainersGone(job, attempt))
 }
 

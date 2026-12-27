@@ -41,7 +41,8 @@ func apart(t *testing.T, pid, runner int) {
 func noted(t *testing.T, run string, pid int) kinProc {
 	t.Helper()
 	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		for _, k := range kinIn(run) {
+		note, _ := kinIn(run)
+		for _, k := range note.Procs {
 			if k.PID == pid {
 				return k
 			}
@@ -49,6 +50,36 @@ func noted(t *testing.T, run string, pid int) kinProc {
 	}
 	t.Fatalf("the runner never wrote down %d", pid)
 	return kinProc{}
+}
+
+// stopSays stops the first attempt of job and returns what that says.
+func stopSays(job string) string {
+	if err := StopAttempt(job, 0); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// unlooked makes the runner stand still, as if it hadn't looked since its job
+// began.
+func unlooked(t *testing.T, run string, runner int) {
+	t.Helper()
+	if err := syscall.Kill(runner, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	note, noted := kinIn(run)
+	if !noted || note.Runner == 0 {
+		t.Fatal("the runner never wrote anything down")
+	}
+	writeNote(t, run, kinNote{Runner: note.Runner})
+}
+
+func writeNote(t *testing.T, run string, note kinNote) {
+	t.Helper()
+	raw, _ := json.Marshal(note)
+	if err := os.WriteFile(filepath.Join(run, kinFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // takt cancel ends a daemon of the job, and none that someone else started
@@ -107,11 +138,7 @@ func TestStopFindsADaemonByItsEnvironment(t *testing.T) {
 	server := jobPID(t, dir, "server")
 	apart(t, server, runner)
 	noted(t, run, server) // so it isn't writing that down now
-	// As if the runner had never looked while its parent lived.
-	if err := syscall.Kill(runner, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Remove(filepath.Join(run, kinFile))
+	unlooked(t, run, runner)
 	if err := StopAttempt(ownJob("stop-marked"), 0); err != nil {
 		t.Errorf("the stop says %v", err)
 	}
@@ -141,10 +168,7 @@ func TestStopNamesWhatItCantTell(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := slices.IndexFunc(procs, func(b darwinproc.Birth) bool { return b.PID == pid })
-	raw, _ := json.Marshal([]kinProc{{PID: pid, Start: procs[i].Start, ID: procs[i].ID, Unsure: true}})
-	if err := os.WriteFile(filepath.Join(run, kinFile), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeNote(t, run, kinNote{Procs: []kinProc{{PID: pid, Start: procs[i].Start, ID: procs[i].ID, Unsure: true}}})
 	err = StopAttempt(ownJob("stop-unsure"), 0)
 	_ = syscall.Kill(runner, syscall.SIGCONT)
 	if want := fmt.Sprintf("(process %d)", pid); err == nil || !strings.Contains(err.Error(), "can't tell") || !strings.Contains(err.Error(), want) {
@@ -156,8 +180,7 @@ func TestStopNamesWhatItCantTell(t *testing.T) {
 	ended(t, runner)
 
 	// The same number from before a restart of the Mac is nobody's.
-	raw, _ = json.Marshal([]kinProc{{PID: pid, Start: procs[i].Start - 60, ID: procs[i].ID}})
-	_ = os.WriteFile(filepath.Join(run, kinFile), raw, 0o600)
+	writeNote(t, run, kinNote{Procs: []kinProc{{PID: pid, Start: procs[i].Start - 60, ID: procs[i].ID}}})
 	if err := StopAttempt(ownJob("stop-unsure"), 0); err != nil || !processRunning(pid) {
 		t.Fatalf("a record of another start: %v, running %v", err, processRunning(pid))
 	}
@@ -224,7 +247,7 @@ func TestKinWatchSortsProcesses(t *testing.T) {
 	procs = append(procs, darwinproc.Birth{PID: none + 9, ID: 109, Parent: 104})
 	want := map[int]bool{none + 1: false, none + 5: false, none + 6: true, none + 9: false}
 	got := map[int]bool{}
-	for _, p := range k.now() {
+	for _, p := range k.now().Procs {
 		got[p.PID] = p.Unsure
 	}
 	if len(got) != len(want) {
@@ -313,11 +336,11 @@ func TestAStrayWithAnotherEnvironmentIsNamed(t *testing.T) {
 	k := &kinWatch{root: 1 << 30, key: "j-r0"}
 	k.look()
 	procs = append(procs, darwinproc.Birth{PID: bare, ID: 106, Parent: 105}, darwinproc.Birth{PID: others, ID: 108, Parent: 107}, darwinproc.Birth{PID: ours, ID: 110, Parent: 109})
-	found := k.now()
+	found := k.now().Procs
 	if len(found) != 2 || found[0].PID != bare || !found[0].Unsure || found[1].PID != ours || found[1].Unsure {
 		t.Errorf("found %+v, want %d unsure and %d", found, bare, ours)
 	}
-	stop, name := sortKin(found, "j-r0")
+	stop, name := sortKin(kinNote{Procs: found}, "j-r0")
 	if len(stop) != 1 || stop[0].PID != ours || len(name) != 1 || name[0].PID != bare {
 		t.Errorf("stops %+v, names %+v", stop, name)
 	}

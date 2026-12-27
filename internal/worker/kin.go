@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -25,8 +26,8 @@ import (
 // ended, as every daemon does, is told by its parents, group and session to
 // be nobody's. Two things still say whose it is:
 //
-//   - On a Mac the kernel names the process that started another for as long
-//     as the other lives, by a number nobody gets again. The runner looks at
+//   - On a Mac the kernel names the process that started another, by numbers
+//     nobody gets again, after that one has ended too. The runner looks at
 //     the machine's processes many times a second (kinWatch), so it knows
 //     every parent that lived for a moment, and writes down what the job has
 //     running where a stop wouldn't find it.
@@ -36,19 +37,34 @@ import (
 //     job may start one with another.
 //
 // An app that the job has the system open (`open` on a Mac, xdg-open on some
-// Linux desktops) gets that environment too. It is the person's all the same,
-// who goes on using it: the system started it, not the job (opened).
+// Linux desktops) gets that environment too, and so does what is started
+// from it. That is the person's all the same, who goes on using it. The
+// system started the app, not the job, and the kernel says so. But once such
+// an app was open, the environment alone no longer tells the job's daemon
+// from the app's.
 //
-// A process that neither tells apart is never stopped: the stop names it.
+// Only what is known to be the job's is stopped. What may be is left alone,
+// and the stop names it.
 
 // births lists this machine's processes with who started them, where the
-// kernel says so; tests replace it.
-var births = systemBirths
+// kernel says so. envOf is the environment a process started with, pathOf its
+// program and sessionOf its session. Tests replace them.
+var (
+	births    = systemBirths
+	envOf     = procEnv
+	pathOf    = procPath
+	sessionOf = func(pid int) int { // 0: it has ended
+		sid, err := unix.Getsid(pid)
+		if err != nil {
+			return 0
+		}
+		return sid
+	}
+)
 
 // kinProc is a process outside the runner's session that is the job's, or,
-// with Unsure, one that came while the job ran from a parent nobody saw, or,
-// with Theirs, one that only looks like the job's: an app the job had the
-// system open started it, and has ended.
+// with Unsure, one that may be, or, with Theirs, one that only looks like
+// the job's: an app the job had the system open started it, and has ended.
 type kinProc struct {
 	PID    int    `json:"pid"`
 	Start  int64  `json:"start"`
@@ -57,15 +73,91 @@ type kinProc struct {
 	Theirs bool   `json:"theirs,omitempty"`
 }
 
+// kinNote is what a runner writes down for whoever stops its job.
+type kinNote struct {
+	Runner uint64    `json:"runner"`           // the kernel's number for it
+	Opened uint64    `json:"opened,omitempty"` // and for the first app the job may have had the system open
+	Procs  []kinProc `json:"procs,omitempty"`  // those that run
+}
+
 type kinship int
 
 const (
 	notKin kinship = iota
 	ofJob
 	maybeKin
+	unmarked // of an environment: it is there to see, and names no job
 )
 
-// kinFile is in an attempt's runtime directory: the kinProcs that run.
+// launchdID is launchd, the first process on a Mac, by its own number and by the
+// kernel's, and leads the first session.
+const launchdID = 1
+
+// family is this machine's processes, by who started them.
+type family struct {
+	procs   []darwinproc.Birth // by ID: a parent comes before its children
+	byPID   map[int]darwinproc.Birth
+	byID    map[uint64]darwinproc.Birth
+	launchd int32 // its version
+}
+
+// readFamily is empty where the kernel doesn't say.
+func readFamily() (family, error) {
+	procs, err := births()
+	if err != nil {
+		return family{}, err
+	}
+	slices.SortFunc(procs, func(a, b darwinproc.Birth) int { return cmp.Compare(a.ID, b.ID) })
+	f := family{procs: procs, byPID: make(map[int]darwinproc.Birth, len(procs)), byID: make(map[uint64]darwinproc.Birth, len(procs))}
+	for _, p := range procs {
+		f.byPID[p.PID], f.byID[p.ID] = p, p
+	}
+	f.launchd = f.byID[launchdID].Version
+	return f, nil
+}
+
+// launched says whether launchd itself started p, as it does the system's
+// services and every app that is opened, but nothing of a job. The parent
+// alone doesn't tell: the kernel names launchd as that of an orphan too, once
+// that runs another program (`nohup server &`, and the shell ends).
+func (f family) launched(p darwinproc.Birth) bool {
+	if p.Parent != launchdID {
+		return false
+	}
+	if p.ParentVersion != 0 {
+		return p.ParentVersion == f.launchd
+	}
+	// This macOS doesn't tell the two apart. Apps are in launchd's session,
+	// which nothing else can enter. Services may have one of their own, as
+	// daemons do, but show nothing.
+	sid := sessionOf(p.PID)
+	return sid <= launchdID || sid == p.PID && markSays(p.PID, "") == maybeKin
+}
+
+// openedApp says whether p, which launchd started, may be an app that the
+// job attempt key had the system open. Such an app carries the job's mark.
+// Some hide that, Apple's own among them, so one that shows nothing may be
+// one too.
+func openedApp(p darwinproc.Birth, key string) bool {
+	switch markSays(p.PID, key) {
+	case ofJob:
+		return true
+	case maybeKin:
+		return isApp(pathOf(p.PID))
+	}
+	return false
+}
+
+// isApp says whether the program at path is an app's own, not a service or an
+// extension that comes with one, nor one of the many that macOS keeps for
+// itself and starts whenever it likes. Nobody starts a server from those.
+func isApp(path string) bool {
+	app := strings.LastIndex(path, ".app/")
+	return app >= 0 && app > strings.LastIndex(path, ".xpc/") && app > strings.LastIndex(path, ".appex/") &&
+		!strings.HasPrefix(path, "/System/Library/")
+}
+
+// kinFile is in an attempt's runtime directory: its kinNote.
 const kinFile = "kin.json"
 
 // kinWatch follows the processes of the job whose first one is root.
@@ -75,13 +167,20 @@ type kinWatch struct {
 	dir  string // its runtime directory, "" when it has none
 
 	mu    sync.Mutex
-	last  map[uint64]kinship // the processes there were at the last look
-	found []kinProc
+	last  map[uint64]kinSeen // the processes there were at the last look
+	apps  map[uint64]bool    // the apps the job may have had the system open, those that have ended too
+	wrote kinNote
 	done  chan struct{}
 }
 
-// kinEvery is how often a job's processes are looked at: about a millisecond
-// of one core each time.
+// kinSeen is what the last look knew of a process.
+type kinSeen struct {
+	is       kinship
+	version  int32
+	launched bool
+}
+
+// kinEvery is how often a job's processes are looked at.
 const kinEvery = 100 * time.Millisecond
 
 func watchKin(root int, key, dir string) *kinWatch {
@@ -106,86 +205,71 @@ func watchKin(root int, key, dir string) *kinWatch {
 	return k
 }
 
-func (k *kinWatch) stop() { close(k.done) }
+// stop ends the watch, with a last look at what the job leaves.
+func (k *kinWatch) stop() {
+	close(k.done)
+	k.look()
+}
 
 // look sorts the processes that came since the last look, and writes down
 // what changed. It says whether this machine can tell.
 func (k *kinWatch) look() bool {
-	procs, err := births()
-	if err != nil || len(procs) == 0 {
-		return false
-	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	// A process has a higher number than its parent, so parents come first.
-	slices.SortFunc(procs, func(a, b darwinproc.Birth) int {
-		switch {
-		case a.ID < b.ID:
-			return -1
-		case a.ID > b.ID:
-			return 1
-		}
-		return 0
-	})
-	now := make(map[uint64]kinship, len(procs))
-	var runner uint64
-	for _, p := range procs {
-		if p.PID == os.Getpid() {
-			runner = p.ID
-		}
+	f, err := readFamily()
+	runner := f.byPID[os.Getpid()].ID
+	if err != nil || runner == 0 {
+		return false
 	}
+	now := make(map[uint64]kinSeen, len(f.procs))
 	var found []kinProc
-	for _, p := range procs {
-		is, seen := k.last[p.ID]
-		orphan, daemon := p.ID > runner && adopted(p), false
-		if !seen {
-			var known bool
-			if is, known = now[p.Parent]; !known {
-				is, known = k.last[p.Parent]
-			}
-			if orphan {
-				known = false
-				// launchd's own services lead a session too, and most of them
-				// show nothing: naming every one of those helps nobody.
-				sid, _ := unix.Getsid(p.PID)
-				daemon = sid == p.PID
-			}
-			switch {
-			case p.ID <= runner:
-				is = notKin // there before the job
-			case p.Parent == runner:
-				is = notKin // a helper of the runner's
-				if p.PID == k.root {
-					is = ofJob
+	for _, p := range f.procs {
+		s, seen := k.last[p.ID]
+		launched := p.ID > runner && f.launched(p)
+		if !seen || s.launched && !launched {
+			s.is = k.born(p, runner, launched, now)
+		}
+		s.version, s.launched = p.Version, launched
+		if launched {
+			// Looked at again each time: launchd's helper runs first, and
+			// becomes the app.
+			delete(k.apps, p.ID)
+			if openedApp(p, k.key) {
+				if k.apps == nil {
+					k.apps = map[uint64]bool{}
 				}
-			case !known:
-				is = maybeKin
+				k.apps[p.ID] = true
 			}
 		}
-		if is == maybeKin { // looked at again each time: a new program may show it
-			is = strayKin(p.PID, k.key)
-			if daemon && is == maybeKin {
-				is = notKin
-			}
+		app := k.openedBefore(p.ID)
+		if s.is == maybeKin { // looked at again too: a new program may show it
+			s.is = strayKin(markSays(p.PID, k.key), app)
 		}
-		now[p.ID] = is
+		now[p.ID] = s
 		theirs := false
-		if _, alive := now[p.Parent]; is == notKin && p.ID > runner && (orphan || !alive) {
-			theirs = markedKin(p.PID, k.key) == ofJob
+		if s.is == notKin && app && !launched {
+			_, alive := f.byID[p.Parent]
+			theirs = (!alive || p.Parent == launchdID) && markSays(p.PID, k.key) == ofJob
 		}
-		if theirs || is == maybeKin || is == ofJob && !inSession(p.PID, int(jobSession.Load())) {
-			found = append(found, kinProc{PID: p.PID, Start: p.Start, ID: p.ID, Unsure: is == maybeKin, Theirs: theirs})
+		if theirs || s.is == maybeKin || s.is == ofJob && !inSession(p.PID, int(jobSession.Load())) {
+			found = append(found, kinProc{PID: p.PID, Start: p.Start, ID: p.ID, Unsure: s.is == maybeKin, Theirs: theirs})
 		}
 	}
 	k.last = now
-	if slices.Equal(found, k.found) {
+	note := kinNote{Runner: runner, Procs: found}
+	for id := range k.apps {
+		if note.Opened == 0 || id < note.Opened {
+			note.Opened = id
+		}
+	}
+	if note.Runner == k.wrote.Runner && note.Opened == k.wrote.Opened && slices.Equal(note.Procs, k.wrote.Procs) {
 		return true
 	}
-	k.found = found
+	k.wrote = note
 	if k.dir == "" {
 		return true
 	}
-	raw, _ := json.Marshal(found)
+	raw, _ := json.Marshal(note)
 	file := filepath.Join(k.dir, kinFile)
 	if os.WriteFile(file+".tmp", raw, 0o600) == nil {
 		_ = os.Rename(file+".tmp", file)
@@ -193,55 +277,104 @@ func (k *kinWatch) look() bool {
 	return true
 }
 
-// now is what the job has running outside the runner's session.
-func (k *kinWatch) now() []kinProc {
+// born says whose p is, which wasn't there at the last look, by who started
+// it. now is what this look has sorted so far.
+func (k *kinWatch) born(p darwinproc.Birth, runner uint64, launched bool, now map[uint64]kinSeen) kinship {
+	switch {
+	case p.ID <= runner:
+		return notKin // there before the job
+	case p.Parent == runner && p.PID == k.root:
+		return ofJob
+	case p.Parent == runner: // a helper of the runner's
+		return notKin
+	case launched:
+		return notKin
+	}
+	for _, seen := range []map[uint64]kinSeen{now, k.last} {
+		if p.Parent != launchdID {
+			if s, ok := seen[p.Parent]; ok {
+				return s.is
+			}
+			continue
+		}
+		for _, s := range seen { // an orphan that runs another program by now
+			if s.version != 0 && s.version == p.ParentVersion {
+				return s.is
+			}
+		}
+	}
+	// A session is entered by being born in it, so it tells as much.
+	if session := int(jobSession.Load()); session != 0 {
+		switch sessionOf(p.PID) {
+		case session:
+			return ofJob
+		case launchdID: // an app's
+			return notKin
+		}
+	}
+	return maybeKin
+}
+
+// openedBefore says whether the job may have had an app opened before the
+// process id came, which that one may be from.
+func (k *kinWatch) openedBefore(id uint64) bool {
+	for app := range k.apps {
+		if app < id {
+			return true
+		}
+	}
+	return false
+}
+
+// now is what a stop is to know of the job.
+func (k *kinWatch) now() kinNote {
 	if k == nil {
-		return nil
+		return kinNote{}
 	}
 	k.look()
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return slices.Clone(k.found)
+	return k.wrote
 }
 
 func inSession(pid, session int) bool {
-	if session == 0 {
-		return false
-	}
-	sid, err := unix.Getsid(pid)
-	return err == nil && sid == session
+	return session != 0 && sessionOf(pid) == session
 }
 
-// kinIn is what the attempt whose runtime directory is dir left running, of
-// what its runner wrote down.
-func kinIn(dir string) []kinProc {
+// kinIn is what the runner of the attempt whose runtime directory is dir
+// wrote down, of its processes those that still run. It says false when
+// there is nothing.
+func kinIn(dir string) (kinNote, bool) {
 	raw, err := os.ReadFile(filepath.Join(dir, kinFile))
-	var wrote []kinProc
-	if err != nil || json.Unmarshal(raw, &wrote) != nil || len(wrote) == 0 {
-		return nil
+	var note kinNote
+	if err != nil || json.Unmarshal(raw, &note) != nil {
+		return kinNote{}, false
 	}
-	procs, err := births()
-	if err != nil {
-		return nil
+	if len(note.Procs) == 0 {
+		return note, true
 	}
-	return slices.DeleteFunc(wrote, func(w kinProc) bool {
-		return !slices.ContainsFunc(procs, func(p darwinproc.Birth) bool {
-			// The numbers start again with the machine, the time doesn't.
-			return p.ID == w.ID && p.PID == w.PID && p.Start == w.Start
-		})
+	f, err := readFamily()
+	note.Procs = slices.DeleteFunc(note.Procs, func(w kinProc) bool {
+		// The numbers start again with the machine, the time doesn't.
+		p, ok := f.byID[w.ID]
+		return err != nil || !ok || p.PID != w.PID || p.Start != w.Start
 	})
+	return note, true
 }
 
-// sortKin splits found into the job's processes and those nobody can tell,
-// after one more look at their environment.
-func sortKin(found []kinProc, key string) (ours, unsure []kinProc) {
-	for _, p := range found {
+// sortKin splits what the runner noted into the job's processes and those
+// that may be, after one more look at their environment.
+func sortKin(note kinNote, key string) (ours, unsure []kinProc) {
+	whose := func(p kinProc, mark kinship) kinship {
+		return strayKin(mark, note.Opened != 0 && note.Opened < p.ID)
+	}
+	for _, p := range note.Procs {
 		if p.Theirs {
 			continue
 		}
 		is := ofJob
 		if p.Unsure {
-			is = strayKin(p.PID, key)
+			is = whose(p, markSays(p.PID, key))
 		}
 		switch is {
 		case ofJob:
@@ -250,88 +383,101 @@ func sortKin(found []kinProc, key string) (ours, unsure []kinProc) {
 			unsure = append(unsure, p)
 		}
 	}
-	marked := marksAsOwners(unsure, key)
+	marks := marksAsOwners(unsure, key)
 	unsure = slices.DeleteFunc(unsure, func(p kinProc) bool {
-		is, ok := marked[p.PID]
-		if ok && is == ofJob {
+		mark, ok := marks[p.PID]
+		if !ok {
+			return false
+		}
+		is := whose(p, mark)
+		if is == ofJob {
 			ours = append(ours, p)
 		}
-		return ok && is != maybeKin
+		return is != maybeKin
 	})
 	return ours, unsure
 }
 
-// markOf is the job attempt that the environment of pid names, "" for none,
-// and shown whether macOS or its owner lets it be seen. A program started
-// with an emptied one has no PATH either.
-func markOf(pid int) (mark string, shown bool) {
-	for _, kv := range procEnv(pid) {
-		switch k, v, _ := strings.Cut(string(kv), "="); k {
-		case runMarkEnv:
-			return v, true
-		case "PATH":
-			shown = true
+// markSays is what the environment of pid tells: that it is of the job
+// attempt key, that it is of another, that it names none (unmarked), or
+// nothing (maybeKin), as macOS hides it or its owner isn't us. A program
+// started with an emptied one has no PATH either.
+func markSays(pid int, key string) kinship {
+	says := maybeKin
+	for _, kv := range envOf(pid) {
+		switch k, v, _ := strings.Cut(string(kv), "="); {
+		case k == runMarkEnv && v == key:
+			return ofJob
+		case k == runMarkEnv && v != "":
+			return notKin
+		case k == "PATH":
+			says = unmarked
 		}
 	}
-	return "", shown
+	return says
 }
 
-// markedKin says what the environment of pid tells: that it is of the job
-// attempt key, that it isn't, or nothing.
+// markedKin is markSays of a process that has the mark if it is the job's.
 func markedKin(pid int, key string) kinship {
-	switch mark, shown := markOf(pid); {
-	case mark == key && shown:
-		return ofJob
-	case shown:
-		return notKin
+	if says := markSays(pid, key); says != unmarked {
+		return says
 	}
-	return maybeKin
+	return notKin
 }
 
-// strayKin is markedKin for a process that came while the job ran, from a
-// parent nobody saw. That it carries no mark proves nothing then: the job may
-// have started it with an environment of its own (`env -i PATH=... server`).
-func strayKin(pid int, key string) kinship {
-	if mark, _ := markOf(pid); mark == "" {
+// strayKin says whose a process is that came while the job ran, from a parent
+// nobody saw, and whose environment says mark. That it names no job proves
+// nothing then: the job may have started it with an environment of its own
+// (`env -i PATH=... server`). Nor does the job's name, with app: the job may
+// have had an app opened before, which passes the same on.
+func strayKin(mark kinship, app bool) kinship {
+	if mark == unmarked || mark == ofJob && app {
 		return maybeKin
 	}
-	return markedKin(pid, key)
+	return mark
 }
 
-// launchdID is launchd, the first process on a Mac, by its own number and by the
-// kernel's, and leads the first session.
-const launchdID = 1
-
-// adopted says whether launchd is p's parent only since p's own ended. The
-// kernel then names launchd as the one that started p once p runs another
-// program (`nohup server &`, and the shell ends). What launchd starts for a
-// person is in its session, which nothing else can enter.
-func adopted(p darwinproc.Birth) bool {
-	sid, err := unix.Getsid(p.PID)
-	return p.Parent == launchdID && err == nil && sid != launchdID
-}
-
-// opened says whether pid, which carries the job's mark, is an app that the
-// system opened for the job, or came of one. started is what births says, by
-// a process's number and by the kernel's.
-func (t *stopTargets) opened(pid int, byPID map[int]darwinproc.Birth, byID map[uint64]darwinproc.Birth) bool {
+// whose says whose p is, which carries the job's mark, and which neither the
+// job's tree nor what the runner noted has.
+func (t *stopTargets) whose(pid int, f family) kinship {
 	if ownUnit(pid, t.mark) {
-		return true
+		return notKin
 	}
-	for p, ok := byPID[pid]; ok; p, ok = byID[p.Parent] {
-		if _, ours := t.known[p.PID]; ours || p.PID == os.Getpid() {
-			return false
+	p, ok := f.byPID[pid]
+	if !ok { // Linux, where every app is in a unit of its own or a child of the job's
+		return ofJob
+	}
+	for top, ok := p, true; ok; top, ok = f.byID[top.Parent] {
+		if _, ours := t.known[top.PID]; ours || top.PID == os.Getpid() {
+			return ofJob
 		}
-		if t.theirs[p.ID] {
-			return true
+		if t.theirs[top.ID] {
+			return notKin
 		}
-		if p.Parent == launchdID {
+		if f.launched(top) {
 			// Takt's own service, which launchd starts too, shows that it
-			// has no mark. Apple's apps show nothing.
-			return !adopted(p) && markedKin(p.PID, t.mark) != notKin
+			// has no mark: the job's runner is below it.
+			if markedKin(top.PID, t.mark) == notKin {
+				return ofJob
+			}
+			return notKin
+		}
+		if top.Parent == launchdID {
+			break // adopted
 		}
 	}
-	return false
+	switch {
+	case t.session != 0 && sessionOf(pid) == launchdID:
+		return notKin // the job is in another, and an app's child stays there
+	case t.unwatched || t.opened != 0 && t.opened < p.ID:
+		return maybeKin
+	}
+	for _, app := range f.procs { // since the runner's last look
+		if app.ID > t.runner && app.ID < p.ID && t.runner != 0 && f.launched(app) && openedApp(app, t.mark) {
+			return maybeKin
+		}
+	}
+	return ofJob
 }
 
 // procRoot is /proc; tests replace it.
@@ -359,7 +505,7 @@ func ownUnit(pid int, key string) bool {
 	return is != "" && is != unit("self") && is != "takt-"+key+".scope" && is != "takt-runner-"+key+".service"
 }
 
-// marksAsOwners is strayKin for processes whose environment only their
+// marksAsOwners is markSays for processes whose environment only their
 // owners may read: a --here job of a system install runs as a person.
 func marksAsOwners(procs []kinProc, key string) map[int]kinship {
 	sys, ok := paths.SystemInstall()
@@ -395,7 +541,7 @@ func runMarks(args []string) int {
 	}
 	for _, a := range args[1:] {
 		if pid, err := strconv.Atoi(a); err == nil {
-			fmt.Println(pid, int(strayKin(pid, args[0])))
+			fmt.Println(pid, int(markSays(pid, args[0])))
 		}
 	}
 	return 0

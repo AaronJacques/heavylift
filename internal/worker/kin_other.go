@@ -18,3 +18,6 @@ func procEnv(pid int) [][]byte {
 	raw, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
 	return bytes.Split(raw, []byte{0})
 }
+
+// procPath is only asked where systemBirths says something.
+func procPath(int) string { return "" }

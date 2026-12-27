@@ -18,8 +18,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-
-	"takt.now/takt/internal/darwinproc"
 )
 
 // Stopping a job must take everything it started with it, including
@@ -146,7 +144,10 @@ func stopRuntimeDirProcesses(dir string) leftovers {
 	if runner == 0 {
 		session = leftSession(dir, procs)
 	}
-	return treeTargets(procs, runner, session).stopWith(kinIn(dir), filepath.Base(dir))
+	note, noted := kinIn(dir)
+	t := treeTargets(procs, runner, session)
+	t.unwatched = runner == 0 || !noted
+	return t.stopWith(note, filepath.Base(dir))
 }
 
 // stopGrace is StopGrace; tests shorten it.
@@ -162,15 +163,20 @@ type stopTargets struct {
 	grouped map[int]bool     // groups
 	session int              // the runner's, 0 when there is none to look in
 	mark    string           // the attempt's, in its processes' environment (kin.go)
-	unsure  []int            // may be the job's
-	theirs  map[uint64]bool  // kinProcs that carry the mark and aren't (kin.go)
+	unsure  map[int]bool     // may be the job's
+
+	// What the job's runner noted, by the kernel's numbers (kin.go).
+	runner    uint64
+	opened    uint64          // the first app the job may have had the system open
+	theirs    map[uint64]bool // what carries the mark and isn't the job's
+	unwatched bool            // no runner looks, so there may be more of these
 }
 
 // treeTargets are root, its descendants, the process groups they lead and
 // all that is in session, or in root's when it leads one. root is 0 when
 // only the session is left.
 func treeTargets(procs map[int]procInfo, root, session int) *stopTargets {
-	t := &stopTargets{known: map[int]procInfo{}, grouped: map[int]bool{}, theirs: map[uint64]bool{}, session: session}
+	t := &stopTargets{known: map[int]procInfo{}, grouped: map[int]bool{}, unsure: map[int]bool{}, theirs: map[uint64]bool{}, session: session}
 	if p, ok := procs[root]; ok && root > 0 {
 		if sid, err := unix.Getsid(root); err == nil && sid == root {
 			t.session = sid
@@ -181,24 +187,28 @@ func treeTargets(procs map[int]procInfo, root, session int) *stopTargets {
 	return t
 }
 
-// stopWith stops the targets, what of found is the job's, and what the job
-// attempt key marked, and says what is left.
-func (t *stopTargets) stopWith(found []kinProc, key string) leftovers {
+// stopWith stops the targets, what of the runner's note is the job's, and what
+// the job attempt key marked, and says what is left.
+func (t *stopTargets) stopWith(note kinNote, key string) leftovers {
 	t.mark = key
-	t.join(found)
+	t.join(note)
 	t.stop(stopGrace)
-	return leftovers{running: namedProcs(t.pids), unsure: namedProcs(t.unsure)}
+	for pid := range t.known {
+		delete(t.unsure, pid) // told after all
+	}
+	return leftovers{running: namedProcs(t.pids), unsure: namedProcs(slices.Sorted(maps.Keys(t.unsure)))}
 }
 
-// join adds what of found is the job's.
-func (t *stopTargets) join(found []kinProc) {
+// join adds what of note is the job's.
+func (t *stopTargets) join(note kinNote) {
 	procs := listProcs()
-	for _, k := range found {
+	t.runner, t.opened = note.Runner, note.Opened
+	for _, k := range note.Procs {
 		if k.Theirs {
 			t.theirs[k.ID] = true
 		}
 	}
-	ours, unsure := sortKin(found, t.mark)
+	ours, unsure := sortKin(note, t.mark)
 	for _, k := range ours {
 		p, ok := procs[k.PID]
 		if start, known := parsePSStart(p.start); !ok || !known || start.Unix() != k.Start {
@@ -209,7 +219,7 @@ func (t *stopTargets) join(found []kinProc) {
 		}
 	}
 	for _, k := range unsure {
-		t.unsure = append(t.unsure, k.PID)
+		t.unsure[k.PID] = true
 	}
 	t.more(procs)
 }
@@ -285,7 +295,7 @@ func (t *stopTargets) more(procs map[int]procInfo) bool {
 }
 
 // marked are the processes of procs that weren't known and that the mark in
-// their environment tells to be the job's.
+// their environment tells to be the job's. Those it can't tell are unsure.
 func (t *stopTargets) marked(procs map[int]procInfo) (out []procInfo) {
 	if t.mark == "" {
 		return nil
@@ -298,15 +308,17 @@ func (t *stopTargets) marked(procs map[int]procInfo) (out []procInfo) {
 	if len(out) == 0 {
 		return nil
 	}
-	started, err := births()
+	f, err := readFamily()
 	if err != nil {
 		return nil // looked at again soon
 	}
-	byPID, byID := map[int]darwinproc.Birth{}, map[uint64]darwinproc.Birth{}
-	for _, p := range started {
-		byPID[p.PID], byID[p.ID] = p, p
-	}
-	return slices.DeleteFunc(out, func(p procInfo) bool { return t.opened(p.pid, byPID, byID) })
+	return slices.DeleteFunc(out, func(p procInfo) bool {
+		is := t.whose(p.pid, f)
+		if is == maybeKin {
+			t.unsure[p.pid] = true
+		}
+		return is != ofJob
+	})
 }
 
 // signal sends sig to every target. A process in one of the groups gets
@@ -737,5 +749,6 @@ func runtimeDirAlive(dir string, procs map[int]procInfo) bool {
 	if fileExists(filepath.Join(dir, "result.json")) {
 		return false
 	}
-	return leftSession(dir, procs) > 0 || slices.ContainsFunc(kinIn(dir), func(k kinProc) bool { return !k.Unsure && !k.Theirs })
+	note, _ := kinIn(dir)
+	return leftSession(dir, procs) > 0 || slices.ContainsFunc(note.Procs, func(k kinProc) bool { return !k.Unsure && !k.Theirs })
 }
