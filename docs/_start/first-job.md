@@ -270,12 +270,14 @@ Ask the hook what it would do. This runs nothing, and works before this computer
 
 ```sh
 ask() {
-  out=$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"%s","tool_input":{"command":"%s"}}' "$PWD" "$1" |
+  cmd=$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')
+  out=$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"%s","tool_input":{"command":"%s"}}' "$PWD" "$cmd" |
     TAKT_STATE_DIR=/nonexistent takt hook pre-tool)
   case "$out" in
-    '') echo "$1: stays here" ;;
-    *'"deny"'*) echo "$1: refused" ;;
-    *) printf '%s: ' "$1"; printf '%s\n' "$out" | sed -e 's/.*u00262; //' -e 's/"}.*//' -e 's/\\"/"/g' ;;
+    '') printf '%s: stays here\n' "$1" ;;
+    *'"deny"'*) printf '%s: refused\n' "$1" ;;
+    *) printf '%s: ' "$1"; printf '%s\n' "$out" | sed -e 's/.*status lists it\....u003e.u00262; //' -e 's/"}}}$//' \
+      -e 's/\\u0026/\&/g' -e 's/\\u003c/</g' -e 's/\\u003e/>/g' -e 's/\\\(["\\]\)/\1/g' ;;
   esac
 }
 ask "npm run lint"
@@ -288,6 +290,8 @@ npm run lint: stays here
 npm run test:e2e: takt run --from-hook command e2e
 npm run test:e2e -- login.spec.js: refused
 ```
+
+`--from-hook command` stands for the command as typed, `--from-hook job` for a job whose `run` is another one. "Refused" means that the agent gets the line to use instead: a job's command with more words or with input from a pipe, or a job with `here: true` or `isolation: native`, which the hook [never starts by itself](/safety/#what-takt-yml-can-start).
 
 Go through all commands from [the first step](#find-the-heavy-commands). Then run `takt doctor` in the project: it names a `move` it can't use, an unknown key, a missing image, and what `exclude` keeps here. Its section "This project" has to be free of problems.
 

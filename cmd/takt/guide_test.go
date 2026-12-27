@@ -169,3 +169,45 @@ func TestTheGuideFindsWhatWouldGo(t *testing.T) {
 		t.Errorf("would be sent:\n%s", got)
 	}
 }
+
+// ask, from the guide, prints what the guide says, and what the hook answers
+// for a command with quotes and backslashes in it: it took those for "stays here".
+func TestTheGuidesAskIsTheHooksAnswer(t *testing.T) {
+	dir, bin := t.TempDir(), t.TempDir()
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".devcontainer"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for p, text := range map[string]string{
+		filepath.Join(dir, ".devcontainer", "devcontainer.json"): guideBlock(t, `"dockerfile": "Dockerfile"`),
+		filepath.Join(dir, ".devcontainer", "Dockerfile"):        guideBlock(t, "FROM "),
+		filepath.Join(dir, "takt.yml"):                           guideBlock(t, "move: [npm test"),
+		filepath.Join(bin, "takt"):                               "#!/bin/sh\nTAKT_TEST_MAIN_ARGS='[\"hook\",\"pre-tool\"]' exec '" + os.Args[0] + "' '-test.run=^$'\n",
+	} {
+		if err := os.WriteFile(p, []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := filepath.Base(dir)
+	script := guideBlock(t, "ask() {") + `ask 'pytest -m "not slow" 2>&1 | tail -5'
+ask 'npx jest -t "a\\.b" && echo "<ok>"'
+ask 'grep -c "a\"b" x.txt'
+ask 'python3 train.py --epochs 1 < in.txt'
+`
+	want := guideBlock(t, "npm run lint: stays here") +
+		`pytest -m "not slow" 2>&1 | tail -5: takt run --name "` + name + `: pytest not slow" --from-hook command -- pytest -m "not slow" 2>&1 | tail -5
+npx jest -t "a\\.b" && echo "<ok>": takt run --name "` + name + `: a\\" --from-hook command -- npx jest -t "a\\.b" && echo "<ok>"
+grep -c "a\"b" x.txt: stays here
+python3 train.py --epochs 1 < in.txt: refused
+`
+	for _, sh := range guideShells(t) {
+		cmd := exec.Command(sh, "-c", script)
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "TAKT_JOB_ID=", "TAKT_HOOK=", "TAKT_SCRATCH=off")
+		out, err := cmd.CombinedOutput()
+		if got := string(out); err != nil || got != want {
+			t.Errorf("%s: %v\n%s\nwant\n%s", sh, err, got, want)
+		}
+	}
+}
