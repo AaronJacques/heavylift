@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -335,5 +336,30 @@ func TestTheDashboardKeepsTheKeyboardsPlace(t *testing.T) {
 		if got := p.js(`row.isConnected + ' ' + document.activeElement.matches('` + sel + `')`); got != "false true" {
 			t.Errorf("%s: the old row is there and the focus stayed: %v", sel, got)
 		}
+	}
+}
+
+func TestTheDashboardForgetsASleepThatIsOver(t *testing.T) {
+	open, url := realBrowser(t), busyDashboard(t)
+	p := open(t, url, 900)
+	p.js(busyPC)
+	p.js(`answers['/api/sleep'] = { machine: 'win-pc', asleep: true, requeued: 2, jobs_off: true }`)
+	p.click(`[data-menu="win-pc"]`)
+	p.click(`[data-sleep="win-pc"]`)
+	time.Sleep(600 * time.Millisecond)
+	p.click(`[data-answer="yes"]`)
+	note := `document.querySelector('.lane[data-machine="win-pc"] .note-slot').innerText`
+	p.until(note + `.includes('win-pc is asleep. 2 jobs went back to the queue. Run jobs here is off.')`)
+	p.js(`show(st => { st.running = []; pc().paused_since = new Date().toISOString(); })`)
+	if got, _ := p.js(note).(string); !strings.Contains(got, "is asleep") {
+		t.Errorf("before its link drops it says %q", got)
+	}
+	p.js(`show(st => { pc().online = false; pc().state = 'asleep'; pc().asleep_since = new Date().toISOString(); })`)
+	if got, _ := p.js(note).(string); !strings.Contains(got, "is asleep") {
+		t.Errorf("asleep, it says %q", got)
+	}
+	p.js(`show(st => { pc().online = true; pc().state = 'ready'; delete pc().asleep_since; delete pc().paused_since; })`)
+	if got := p.js(note); got != "" {
+		t.Errorf("awake again, it says %q", got)
 	}
 }

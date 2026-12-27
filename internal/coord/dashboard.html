@@ -1390,7 +1390,7 @@ function patchMachine(name, fields) {
 // came of it. They are kept here, as a live update redraws the rows.
 const asking = new Map(); // -> {say, yes, no, go, ready}, open for 30 seconds
 const acting = new Map(); // -> {text, since}
-const said = new Map(); // -> {text, bad}
+const said = new Map(); // -> {text, bad, asleep}
 const redraw = () => { if (lastStatus) render(lastStatus); };
 const refresh = () => fetch('/api/status').then(r => r.json()).then(render).catch(() => {});
 // ask takes a yes only once the question could be read, half a second after it
@@ -1444,6 +1444,15 @@ document.addEventListener('click', (e) => {
   if (q && b.dataset.answer === 'yes') q.go();
   else redraw();
 });
+// "win-pc is asleep" is over once the machine slept and is back.
+function forgetSleeps(st) {
+  said.forEach((s, key) => {
+    if (!s.asleep) return;
+    const m = (st.machines || []).find(m => 'm:' + m.name === key);
+    if (!m || !m.online) s.asleep = 'now';
+    else if (s.asleep === 'now') said.delete(key);
+  });
+}
 const jobsOf = (name) => ((lastStatus && lastStatus.running) || []).filter(j => j.machine === name && !j.attached_to);
 // standInWords is model.StandInWords.
 function standInWords(names) {
@@ -1577,7 +1586,7 @@ document.addEventListener('click', (e) => {
     const { ok, out } = await postJSON('/api/sleep', { machine: name, requeue });
     if (!ok) return { text: out.error || 'Sleep failed', bad: true };
     patchMachine(name, { asleep_since: new Date().toISOString(), state: 'asleep' });
-    return { text: [`${name} is asleep.`, jobsOffSay(name, out), out.jobs_off && 'Run jobs here is off.'].filter(Boolean).join(' ') };
+    return { text: [`${name} is asleep.`, jobsOffSay(name, out), out.jobs_off && 'Run jobs here is off.'].filter(Boolean).join(' '), asleep: 'soon' };
   });
   const say = sleepQuestion(m, jobsOf(name).length);
   if (say) ask('m:' + name, `Put ${name} to sleep? ${say}`, 'Sleep', 'Leave it awake', go);
@@ -3759,6 +3768,7 @@ document.addEventListener('click', async (e) => {
 
 function render(st) {
   lastStatus = st;
+  forgetSleeps(st);
   // While a machine is dragged nothing moves under it: the next status
   // after the drop draws everything.
   if (drag && drag.started) return;
