@@ -219,7 +219,7 @@ jobs:
     gpu-mem: 8G
     data: data/images
     artifacts: out/
-    move: python3 train.py --epochs 1
+    move: [python3 train.py --epochs 1, python3 train.py]   # the second for other values
 ```
 
 | Key | Write |
@@ -237,7 +237,13 @@ All keys are in [`takt.yml`](/takt-yml/).
 
 ### Move typed commands into jobs
 
-The hook knows test runners and builds by name (`npm test`, `pytest`, `cargo build`). It never reads a script, so `npm run test:e2e`, `make test` and `bash ci.sh` run here unless they are under [`move`](/takt-yml/#a-command-that-has-a-job). List every spelling that `AGENTS.md`, the README and the package scripts use. `local` keeps the light ones here, and wins. On one line only the first heavy command is moved, so `npm test && npm run test:e2e` belongs on two.
+The hook knows test runners and builds by name (`npm test`, `pytest`, `cargo build`). It never reads a script, so `npm run test:e2e`, `make test` and `bash ci.sh` run here unless they are under [`move`](/takt-yml/#a-command-that-has-a-job). List every spelling that `AGENTS.md`, the README and the package scripts use. `local` keeps the light ones here, and wins.
+
+For a command whose values change, name its beginning too, as `train` does above. With `python3 train.py --epochs 1` alone, `python3 train.py --epochs 2` would run here without a word. With `python3 train.py` beside it, the hook refuses that and names `takt run train`. The beginning typed by itself starts the job as well, here with one epoch. If it means something else by itself, such as the full training, end it with the option instead: `python3 train.py --epochs`.
+
+Agents like to add `-v`. When the job says more than `run` and `move`, such as a `timeout`, `pytest -v` is refused with the lines to run instead, and otherwise it goes to another machine as typed. Listed under `move`, a spelling with `-v` starts the job, which runs without it: put `-v` into `run` if you want it.
+
+On one line only the first heavy command is moved, so `npm test && npm run test:e2e` belongs on two.
 
 A job's `move` counts in `takt.yml`'s own folder only, and takes no `cd`. For a command that belongs in a folder below, such as `cd api && make check`:
 
@@ -306,12 +312,14 @@ ask() {
 ask "npm run lint"
 ask "npm run test:e2e"
 ask "npm run test:e2e -- login.spec.js"
+ask "python3 train.py --epochs 2"
 ```
 
 ```text
 npm run lint: stays here
 npm run test:e2e: takt run --from-hook command e2e
 npm run test:e2e -- login.spec.js: refused
+python3 train.py --epochs 2: refused
 ```
 
 `--from-hook command` stands for the command as typed, `--from-hook job` for a job whose `run` is another one. In the real line a long number follows, which `ask` leaves out: the hook's mark for what `takt.yml` said. If `takt.yml` changes before the job's turn, as in `git checkout other && npm run test:e2e`, `takt run` starts nothing and ends with exit code 4. Type the command again then, on its own line. "Refused" means that the agent gets the line to use instead: a job's command with more words or with input from a pipe, or a job with `here: true` or `isolation: native`, which the hook [never starts by itself](/safety/#what-takt-yml-can-start).
