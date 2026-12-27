@@ -185,11 +185,14 @@ async function act(action: any) {
   if (!result || result.code !== 0) p.said.set(key, { bad: true, text: said(result?.stderr) || 'Takt gave no answer. Check takt status on this host before trying again.' })
   else if (action.wake) p.waking.set(action.wake, { since: run.since, events: action.events })
   else if (action.tell && said(result.stdout)) p.said.set(key, { text: said(result.stdout), bad: /can't reach/.test(result.stdout), asleep: args[0] === 'sleep' && 'soon' })
-  p.token++
-  p.refreshing = p.busy = false
-  p.due = 0
+  // The Accounts tab has its own question, command and reads by now.
+  if (p.view === 'fleet') {
+    p.token++
+    p.refreshing = p.busy = false
+    p.due = 0
+  }
   render()
-  fetchData()
+  if (p.view === 'fleet') fetchData()
 }
 
 // takt wake --no-wait only starts it. The machine is awake once it is

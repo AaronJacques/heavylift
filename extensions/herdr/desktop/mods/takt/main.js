@@ -764,11 +764,14 @@ export default class Takt extends View {
         text: said(result?.stderr) || "Takt gave no answer. Check takt status on this host before trying again."});
       else if (action.wake) this.waking.set(action.wake, {since: run.since, events: action.events});
       else if (action.tell && said(result.stdout)) this.said.set(key, {text: said(result.stdout), bad: /can't reach/.test(result.stdout), asleep: args[0] === "sleep" && "soon"});
-      this.token++;
-      this.refreshing = this.busy = false;
-      this.due = 0;
+      // The Accounts tab has its own question, command and reads by now.
+      if (this.view === "fleet") {
+        this.token++;
+        this.refreshing = this.busy = false;
+        this.due = 0;
+      }
       cx.notify();
-      if (target() === host) this.fetchData(cx);
+      if (this.view === "fleet" && target() === host) this.fetchData(cx);
     });
   }
 

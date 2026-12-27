@@ -650,6 +650,30 @@ test("a question takes a yes only once it could be read", async () => {
   }
 });
 
+test("a Fleet command that ends leaves the Accounts tab's question alone", async () => {
+  const {view, cx, row, host, tasks, commands} = await managed();
+  let done;
+  host.answers.sleep = () => new Promise(resolve => { done = resolve; });
+  view.sleep(row("win-pc"), cx);
+  const sleep = view.pending;
+  view.pending = null;
+  view.fetchData(cx, sleep);
+  view.reset("remote", "accounts");
+  host.answers.panel = {code:0, stdout:JSON.stringify({view:"accounts", rows:[{title:"Test", provider:"claude", account:"Work", switch:true}]})};
+  view.fetchData(cx);
+  await tasks.at(-1);
+  view.ask(view.data.rows[0], false, cx);
+  const action = view.pending;
+  done({code:0, stdout:"takt: win-pc is going to sleep.\n"});
+  await Promise.all(tasks);
+  assert.equal(view.acting, null);
+  assert.equal(view.pending, action);
+  view.pending = null;
+  view.fetchData(cx, action);
+  await Promise.all(tasks);
+  assert.ok(commands.some(c => c.join(" ") === "takt accounts use claude Work remote"));
+});
+
 test("a machine sleeps under its jobs only once they are back in the queue", async () => {
   for (const [data, want, note] of [[{}, "sleep win-pc --requeue remote", "1 running job goes back."], [{job_actions:false}, "sleep win-pc remote", ""]]) {
     const {view, cx, row, ran, confirm, host} = await managed(data);

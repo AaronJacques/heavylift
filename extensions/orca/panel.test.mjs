@@ -295,4 +295,21 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     await page.until(`document.querySelector('[data-id="lane-win-pc"] [role="status"].muted')?.innerText.includes("is going to sleep")`, "what sleep did");
   });
 
+  test("a Fleet command that ends leaves the Accounts tab's question alone", async t => {
+    let done;
+    const page = await open(t, { answers: { sleep: () => new Promise(resolve => { done = resolve; }) } });
+    await page.click("settings-win-pc");
+    await page.click("sleep");
+    await wait(700);
+    await page.click("confirm");
+    await page.until(`document.body.innerText.includes("Putting win-pc to sleep")`);
+    await page.js(`[...document.querySelectorAll(".tab")][1].click()`);
+    await page.click("switch-1");
+    done({ code: 0, stdout: "takt: win-pc is going to sleep.\n" });
+    await wait(700);
+    await page.click("confirm");
+    await wait(100);
+    assert.deepEqual(page.ran(), ["sleep win-pc --requeue", "accounts use claude home"]);
+  });
+
 });
