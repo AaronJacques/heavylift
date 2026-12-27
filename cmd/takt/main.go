@@ -1028,13 +1028,17 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		}
 		// swapped: the hook put this job in place of another command. Whoever
 		// typed that didn't ask for takt.yml's to run here, outside an image.
-		if block && !swapped && runHereWithoutCoordinator(err, asked, thisMachineNames()) {
+		could := runHereWithoutCoordinator(err, asked, thisMachineNames())
+		if block && !swapped && could {
 			runInPlace(err)
 			return
 		}
 		why := keptOffCheckout(asked)
 		if why == "" && swapped {
-			why = "runs another command than the one typed (takt run " + asked.NamedJob + " runs it here, if you want that)"
+			why = "runs another command than the one typed"
+			if could {
+				why += " (takt run " + asked.NamedJob + " runs it here, if you want that)"
+			}
 		}
 		if block && why != "" && coord.Unreachable(err) {
 			err = notHereError{error: err, why: why}
