@@ -283,7 +283,8 @@ ask() {
     '') printf '%s: stays here\n' "$1" ;;
     *'"deny"'*) printf '%s: refused\n' "$1" ;;
     *) printf '%s: ' "$1"; printf '%s\n' "$out" | sed -e 's/.*status lists it\....u003e.u00262; //' -e 's/"}}}$//' \
-      -e 's/\\u0026/\&/g' -e 's/\\u003c/</g' -e 's/\\u003e/>/g' -e 's/\\\(["\\]\)/\1/g' ;;
+      -e 's/\\u0026/\&/g' -e 's/\\u003c/</g' -e 's/\\u003e/>/g' -e 's/\\\(["\\]\)/\1/g' \
+      -e 's/\(--from-hook [a-z]*\):[0-9a-f]*/\1/' ;;
   esac
 }
 ask "npm run lint"
@@ -297,7 +298,7 @@ npm run test:e2e: takt run --from-hook command e2e
 npm run test:e2e -- login.spec.js: refused
 ```
 
-`--from-hook command` stands for the command as typed, `--from-hook job` for a job whose `run` is another one. "Refused" means that the agent gets the line to use instead: a job's command with more words or with input from a pipe, or a job with `here: true` or `isolation: native`, which the hook [never starts by itself](/safety/#what-takt-yml-can-start).
+`--from-hook command` stands for the command as typed, `--from-hook job` for a job whose `run` is another one. In the real line a long number follows, which `ask` leaves out: the hook's mark for what `takt.yml` said. If `takt.yml` changes before the job's turn, as in `git checkout other && npm run test:e2e`, `takt run` starts nothing and ends with exit code 4. Type the command again then, on its own line. "Refused" means that the agent gets the line to use instead: a job's command with more words or with input from a pipe, or a job with `here: true` or `isolation: native`, which the hook [never starts by itself](/safety/#what-takt-yml-can-start).
 
 Go through all commands from [the first step](#find-the-heavy-commands). Then run `takt doctor` in the project: it names a `move` it can't use, an unknown key, a missing image, and what `exclude` keeps here. Its section "This project" has to be free of problems.
 

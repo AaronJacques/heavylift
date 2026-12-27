@@ -311,6 +311,8 @@ An agent that types `npm run test:e2e` now gets `takt run e2e`. A `cd` into the 
 
 Write each command out as it is typed, without `*`, `cd`, variables or pipes. A command belongs to one job. A program's bare name, such as `make`, stands for that command alone: `make lint` still runs in the session. Without a coordinator to reach, a job whose `run` is the command typed runs in the checkout, outside the image, unless it uses a GPU, or asks for isolation or another system. One that runs another command stops with exit code 4 instead, and says how to run it here.
 
+The hook reads `takt.yml` before the line runs. If the line changes it before the job's turn (`git checkout other && npm run test:e2e`), nothing starts either, with exit code 4: type the command again, on its own line. See [What a repository's `takt.yml` can start](/safety/#what-takt-yml-can-start).
+
 ## Windows jobs
 
 Declare what Windows jobs need once. Takt installs it into the project's own Windows image, and every Windows job starts from a fresh copy of it.

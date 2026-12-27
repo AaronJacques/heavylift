@@ -25,6 +25,7 @@ import (
 	"takt.now/takt/internal/config"
 	"takt.now/takt/internal/coord"
 	"takt.now/takt/internal/gitship"
+	"takt.now/takt/internal/hook"
 	"takt.now/takt/internal/install"
 	"takt.now/takt/internal/link"
 	mcpserver "takt.now/takt/internal/mcp"
@@ -889,8 +890,19 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 			}
 		}
 	}
-	named, err := namedJob(*cwd, args, cmdParts)
-	if err != nil {
+	var named *config.Job
+	var err error
+	name := jobWord(args, cmdParts)
+	swapped := *fromHook == "job" || strings.HasPrefix(*fromHook, "job:")
+	bound := *fromHook != "" && (name != "" || swapped || strings.Contains(*fromHook, ":"))
+	if bound {
+		// The hook put a job of takt.yml in place of a command. What it read
+		// there has to hold still, whatever ran since. A command it moved as
+		// typed stands in the line itself, and needs no such check.
+		if named, err = hook.Bound(*fromHook, *cwd, name); err != nil {
+			fatal(changedError{err})
+		}
+	} else if named, err = namedJob(*cwd, args, cmdParts); err != nil {
 		fatal(err)
 	}
 	if len(cmdParts) == 0 {
@@ -1014,9 +1026,8 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		if !asked.Here {
 			asked.Container = coord.ProjectImage(*cwd)
 		}
-		// The hook put this job in place of another command: whoever typed that
-		// didn't ask for takt.yml's to run here, outside an image.
-		swapped := *fromHook == "job"
+		// swapped: the hook put this job in place of another command. Whoever
+		// typed that didn't ask for takt.yml's to run here, outside an image.
 		if block && !swapped && runHereWithoutCoordinator(err, asked, thisMachineNames()) {
 			runInPlace(err)
 			return
@@ -1031,7 +1042,17 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		fatal(err)
 	}
 	if !jobReq.Here {
-		if err := ship(client, &jobReq); err != nil {
+		// Shipping reads takt.yml again, for secrets, prepare and the image.
+		check := func(cfg *config.Config, root string) error {
+			if !bound {
+				return nil
+			}
+			if _, err := hook.BoundIn(*fromHook, *cwd, name, cfg, root, nil); err != nil {
+				return changedError{err}
+			}
+			return nil
+		}
+		if err := ship(client, &jobReq, check); err != nil {
 			noCoordinator(err)
 			return
 		}
@@ -1277,11 +1298,12 @@ func cancelOnCtrlC(stateDir, id string) (stop func()) {
 }
 
 // ship is client.Ship with its data folders, until someone presses Ctrl+C.
-func ship(client *coord.Client, j *model.Job) error {
+// check has a say about the takt.yml it goes by.
+func ship(client *coord.Client, j *model.Job, check func(*config.Config, string) error) error {
 	opts := dataOptions()
 	opts.Declared = new(atomic.Bool)
 	return untilCtrlC(func(ctx context.Context) error {
-		return client.Ship(coord.WithDataOptions(ctx, opts), j)
+		return client.Ship(coord.WithProjectCheck(coord.WithDataOptions(ctx, opts), check), j)
 	}, func() string { return "Nothing was submitted." + resumes(opts) })
 }
 
@@ -1654,15 +1676,25 @@ func runMove(stateDir string, args []string) {
 	fmt.Printf("takt: %s is now %s %s in the queue\n", res.ID, where, res.Past)
 }
 
-// namedJob resolves `takt run <name>` to the takt.yml job of that name.
-// Only a single word with no `--` before it can name a job, and only one
-// the project's takt.yml defines: anything else runs as a command, exactly
-// as it always has, so `takt run make` still runs make.
-func namedJob(cwd string, args, rest []string) (*config.Job, error) {
+// jobWord is the word in `takt run <name>` that can name a takt.yml job: a
+// single one with no `--` before it, else "".
+func jobWord(args, rest []string) string {
 	if len(rest) != 1 || !config.IsJobName(rest[0]) {
-		return nil, nil
+		return ""
 	}
 	if i := len(args) - len(rest) - 1; i >= 0 && args[i] == "--" {
+		return ""
+	}
+	return rest[0]
+}
+
+// namedJob resolves `takt run <name>` to the takt.yml job of that name.
+// Only a jobWord can name a job, and only one the project's takt.yml
+// defines: anything else runs as a command, exactly as it always has, so
+// `takt run make` still runs make.
+func namedJob(cwd string, args, rest []string) (*config.Job, error) {
+	name := jobWord(args, rest)
+	if name == "" {
 		return nil, nil
 	}
 	cfg, _, err := config.FindAndLoad(cwd)
@@ -1671,11 +1703,11 @@ func namedJob(cwd string, args, rest []string) (*config.Job, error) {
 		// command called test.
 		return nil, err
 	}
-	if j, ok := cfg.Job(rest[0]); ok {
+	if j, ok := cfg.Job(name); ok {
 		return &j, nil
 	}
 	if names := cfg.JobNames(); len(names) > 0 {
-		fmt.Fprintf(os.Stderr, "takt: %s is not a job in takt.yml (%s), so it runs as a command\n", rest[0], strings.Join(names, ", "))
+		fmt.Fprintf(os.Stderr, "takt: %s is not a job in takt.yml (%s), so it runs as a command\n", name, strings.Join(names, ", "))
 	}
 	return nil, nil
 }

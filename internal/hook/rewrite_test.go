@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -116,8 +117,12 @@ func rewriteHook(t *testing.T, in string, env map[string]string) map[string]any 
 	return res["hookSpecificOutput"]
 }
 
-// movedCommand is the rewritten command without the notice that opens it,
-// failing the test when the notice is missing.
+// jobMark is what a line that starts a job says about takt.yml. The command it
+// starts is that job's name, so there is no -- in it.
+var jobMark = regexp.MustCompile(`( --from-hook (?:command|job)):[0-9a-f]{40}( [A-Za-z0-9][\w.:-]*)`)
+
+// movedCommand is the rewritten command without the notice that opens it, and
+// without a job's mark, failing the test when one of them is missing.
 func movedCommand(t *testing.T, cmd any) any {
 	t.Helper()
 	s, _ := cmd.(string)
@@ -130,7 +135,11 @@ func movedCommand(t *testing.T, cmd any) any {
 		t.Errorf("the moved notice doesn't go to stderr: %q", s)
 		return cmd
 	}
-	return rest
+	marked := jobMark.ReplaceAllString(rest, "$1$2")
+	if line, _, _ := strings.Cut(rest, " -- "); marked == rest && !strings.Contains(line, "takt run --name ") {
+		t.Errorf("a job without its mark: %q", rest)
+	}
+	return marked
 }
 
 func TestPreToolRewritesForClaudeCodeAndCodex(t *testing.T) {

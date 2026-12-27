@@ -24,6 +24,7 @@ type Finding struct {
 	// may run outside a container or VM.
 	JobRun      string
 	Other, Bare bool
+	mark        string // what takt.yml says of it (markOf)
 	// Input says the command reads a pipe or a redirection, which no job
 	// gets: Run is then the command together with where its input comes from.
 	Input  bool
@@ -137,7 +138,7 @@ type projectRules struct {
 type jobRule struct {
 	job         string
 	words       []string
-	run         string
+	run, mark   string
 	other, bare bool // Finding.Other and Finding.Bare
 }
 
@@ -261,7 +262,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 					return nil
 				}
 				f := &Finding{Kind: "a project command", Run: c.raw(start), Env: env, What: job.job, Job: job.job, More: k.more,
-					JobRun: job.run, Other: job.other, Bare: job.bare, Redirs: c.between(start)}
+					JobRun: job.run, Other: job.other, Bare: job.bare, mark: job.mark, Redirs: c.between(start)}
 				if !k.more {
 					k.placed(f, c, start, depth)
 				}

@@ -23,7 +23,7 @@ const (
 	exitFailed      = 1   // the command failed
 	exitUsage       = 2   // the command line is wrong
 	exitNotFound    = 3   // no such job, machine or join code
-	exitUnreachable = 4   // no coordinator answered, or this machine is in no fleet
+	exitUnreachable = 4   // no coordinator answered, this machine is in no fleet, or takt.yml changed under the hook's line
 	exitInterrupted = 130 // Ctrl-C
 	// takt run and takt wait, printing to no terminal: the job is still
 	// queued, or no machine can take its data folders, and only a person can
@@ -279,6 +279,10 @@ type notHereError struct {
 
 func (e notHereError) Unwrap() error { return e.error }
 
+// changedError is a line from Takt's hook that starts a job the hook didn't
+// judge: takt.yml has changed since.
+type changedError struct{ error }
+
 // explain is err in plain words, with the exit code it means.
 func explain(err error) (msg string, code int) {
 	var usage usageError
@@ -287,12 +291,15 @@ func explain(err error) (msg string, code int) {
 	var refused *coord.RefusedError
 	var lost *coord.UnreachableError
 	var notHere notHereError
+	var changed changedError
 	var waits *coord.DataWaitError
 	switch {
 	case errors.As(err, &usage):
 		return usage.msg, exitUsage
 	case errors.As(err, &notFound):
 		return notFound.msg, exitNotFound
+	case errors.As(err, &changed):
+		return err.Error(), exitUnreachable
 	case errors.Is(err, coord.ErrNotJoined):
 		return err.Error(), exitUnreachable
 	case errors.As(err, &waits):
@@ -588,7 +595,8 @@ const exitCodesText = `takt exits with:
   1    it failed
   2    the command line is wrong: an unknown command, option or argument
   3    there's no such job, machine or join code
-  4    no coordinator answered, or this machine is in no fleet
+  4    no coordinator answered, or this machine is in no fleet, or
+       takt.yml changed after the hook put its job in place of a command
   75   the job is still queued and only a person can end its wait
        (takt run and takt wait, when they print to no terminal)
   130  you interrupted it (Ctrl-C)

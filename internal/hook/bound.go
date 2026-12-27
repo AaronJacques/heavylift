@@ -1,0 +1,93 @@
+package hook
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+
+	"takt.now/takt/internal/config"
+)
+
+// The hook reads takt.yml before the line runs, and takt run reads it again
+// when it is the job's turn. The line itself may change it in between: git
+// checkout other && ls -la, git pull, git stash, a script, a cd through a
+// link. So a line that starts a job says what the hook read, and takt run
+// starts the job only when it reads the same.
+
+// jobAt is what the hook goes by for a job: takt.yml's own words for it, and
+// the mark of all that decides what runs where.
+// The hook and takt run --from-hook both ask here. ok is false where the job
+// doesn't count: takt.yml hasn't got it, or stands in a folder above dir.
+func jobAt(cfg *config.Config, root, dir, name string) (j config.Job, mark string, ok bool) {
+	j, ok = cfg.Job(name)
+	abs, err := filepath.Abs(dir)
+	if !ok || err != nil || dir == "" || root != abs {
+		return j, "", false
+	}
+	mark = markOf(cfg, name)
+	return j, mark, mark != ""
+}
+
+// markOf is a hash of everything in cfg that a run of the job goes by. What
+// isn't in it is left out by name, so a new key counts until someone decides
+// otherwise. Whoever writes takt.yml may look for two that match: it is long.
+func markOf(cfg *config.Config, name string) string {
+	c, j := *cfg, cfg.Jobs[name]
+	c.Move, c.Local, c.Hook, c.Warnings, j.Move = nil, nil, "", nil, nil
+	c.With, j.With = realDirs(c.With), realDirs(j.With)
+	c.Jobs = map[string]config.Job{name: j}
+	b, err := json.Marshal(c)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:20])
+}
+
+// realDirs are dirs without links: a folder counts as the same however the
+// shell came to it, and a link that leads elsewhere now doesn't.
+func realDirs(dirs []string) (out []string) {
+	for _, d := range dirs {
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			d = real
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// Bound is the job name of the takt.yml in dir, for a line the hook wrote with
+// --from-hook said, or why takt run must not start it: takt.yml isn't what
+// the hook read any more, or the line doesn't say what that was.
+func Bound(said, dir, name string) (*config.Job, error) {
+	cfg, root, err := config.FindAndLoad(dir)
+	return BoundIn(said, dir, name, cfg, root, err)
+}
+
+// BoundIn is Bound for a takt.yml that was read already, with what
+// config.FindAndLoad gave for it.
+func BoundIn(said, dir, name string, cfg *config.Config, root string, err error) (*config.Job, error) {
+	const nothing = "Nothing was started. "
+	const again = "type your command again, on a line of its own: the hook then goes by what takt.yml says now."
+	_, mark, _ := strings.Cut(said, ":")
+	if mark == "" || name == "" {
+		return nil, errors.New("this line doesn't say what takt.yml held when Takt's hook wrote it, as lines from an older Takt don't. " + nothing + "Don't run it again: " + again)
+	}
+	why := "takt.yml isn't what Takt's hook read when it put the job " + name + " in place of your command: something changed it since, such as a git checkout, a git pull, a cd or a script earlier on the line. " + nothing
+	if err != nil {
+		return nil, errors.New(why + "It can't be read now (" + shown(err.Error()) + ").")
+	}
+	j, now, ok := jobAt(cfg, root, dir, name)
+	switch {
+	case !ok:
+		return nil, errors.New(why + "There is no such job here now. To go on, " + again)
+	case runsBare(j):
+		why += "The job may now run without a container or VM around it, with everything the account there can reach. "
+	case now == mark:
+		return &j, nil
+	}
+	return nil, errors.New(why + startsLine(&Finding{JobRun: j.Run}) + "If that is what you want, run takt run " + name + ". Otherwise " + again)
+}

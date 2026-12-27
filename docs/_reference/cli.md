@@ -1289,7 +1289,8 @@ takt exits with:
   1    it failed
   2    the command line is wrong: an unknown command, option or argument
   3    there's no such job, machine or join code
-  4    no coordinator answered, or this machine is in no fleet
+  4    no coordinator answered, or this machine is in no fleet, or
+       takt.yml changed after the hook put its job in place of a command
   75   the job is still queued and only a person can end its wait
        (takt run and takt wait, when they print to no terminal)
   130  you interrupted it (Ctrl-C)

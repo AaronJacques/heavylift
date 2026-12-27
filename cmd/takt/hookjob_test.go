@@ -101,17 +101,27 @@ func TestAJobInPlaceOfAnotherCommandNeverRunsInTheCheckout(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "takt.yml"), []byte("jobs:\n  look:\n    run: touch ran\n    move: [ls -la, touch ran]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The hook's word for the job, with what it read in takt.yml.
+	word := func(cmd string) string {
+		_, w, _ := strings.Cut(hooked(t, dir, cmd, false), "--from-hook ")
+		w, _, _ = strings.Cut(w, " ")
+		return w
+	}
+	typed, other := word("touch ran"), word("ls -la")
+	if !strings.HasPrefix(typed, "command:") || !strings.HasPrefix(other, "job:") {
+		t.Fatalf("the hook's words: %q, %q", typed, other)
+	}
 	run := func(args ...string) (string, int, bool) {
 		_ = os.Remove(ran)
 		_, errOut, code := runTaktIn(t, dir, shortStateDir(t), append([]string{"run"}, args...)...)
 		_, err := os.Stat(ran)
 		return errOut, code, err == nil
 	}
-	if errOut, code, here := run("--from-hook", "job", "look"); here || code != exitUnreachable || !strings.Contains(errOut, "runs another command than the one typed (takt run look runs it here") {
+	if errOut, code, here := run("--from-hook", other, "look"); here || code != exitUnreachable || !strings.Contains(errOut, "runs another command than the one typed (takt run look runs it here") {
 		t.Errorf("in place of another command: ran here %v, exit %d: %s", here, code, errOut)
 	}
 	// Its own command, and the job by its name, still run.
-	for _, args := range [][]string{{"--from-hook", "command", "look"}, {"look"}} {
+	for _, args := range [][]string{{"--from-hook", typed, "look"}, {"look"}} {
 		if errOut, code, here := run(args...); !here || code != 0 {
 			t.Errorf("%v: ran here %v, exit %d: %s", args, here, code, errOut)
 		}

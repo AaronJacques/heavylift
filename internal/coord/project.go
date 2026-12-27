@@ -170,6 +170,15 @@ func ShipProject(ctx context.Context, cl *Client, machines []model.Machine, j *m
 	return sealSecrets(ctx, cfg, repoRoot, machines, j), nil
 }
 
+type projectCheck struct{}
+
+// WithProjectCheck has a ship under ctx ask check about the project's takt.yml
+// (nil for none, with the folder it is in) before it goes by it, and end with
+// check's error.
+func WithProjectCheck(ctx context.Context, check func(cfg *config.Config, root string) error) context.Context {
+	return context.WithValue(ctx, projectCheck{}, check)
+}
+
 // project is where a job comes from, and the container it runs in.
 type project struct {
 	repoRoot, cfgRoot string // cfgRoot is takt.yml's folder
@@ -190,6 +199,11 @@ func findProject(ctx context.Context, machines []model.Machine, j *model.Job) (*
 	if cfgErr != nil {
 		// Ignoring an invalid Windows setup can turn a VM job into a native job.
 		return nil, cfgErr
+	}
+	if check, ok := ctx.Value(projectCheck{}).(func(*config.Config, string) error); ok {
+		if err := check(cfg, cfgRoot); err != nil {
+			return nil, err
+		}
 	}
 	if cfg != nil {
 		if windows && cfg.Windows.Declared() && j.Needs.Sandbox() {
