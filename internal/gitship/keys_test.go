@@ -127,6 +127,12 @@ func TestASnapshotWithANewPrivateKeyIsRefused(t *testing.T) {
 // another branch. One in a commit that was undone may be a real one.
 func TestAKeyThatIsComingInIsKnown(t *testing.T) {
 	key := newKey(t)
+	// edit stops a rebase after side's commit, for a change to it.
+	edit := func(git func(...string) string) {
+		t.Setenv("GIT_SEQUENCE_EDITOR", "sed -i.bak s/^pick/edit/")
+		git("checkout", "-q", "side")
+		git("rebase", "-q", "-i", "HEAD~1")
+	}
 	for name, c := range map[string]struct {
 		do      func(git func(...string) string, stops func(...string))
 		refused []string
@@ -137,6 +143,59 @@ func TestAKeyThatIsComingInIsKnown(t *testing.T) {
 			git("checkout", "-q", "side")
 			stops("rebase", "-")
 		}},
+		"rebase, resolved": {do: func(git func(...string) string, stops func(...string)) {
+			git("checkout", "-q", "side")
+			stops("rebase", "-")
+			git("add", "a.txt")
+		}},
+		"rebase with patches": {do: func(git func(...string) string, stops func(...string)) {
+			git("checkout", "-q", "side")
+			stops("rebase", "--apply", "-")
+		}},
+		"an edit in a rebase, with a conflict": {do: func(git func(...string) string, stops func(...string)) {
+			git("checkout", "-q", "side")
+			t.Setenv("GIT_SEQUENCE_EDITOR", "sed -i.bak s/^pick/edit/")
+			stops("rebase", "-i", "-")
+		}},
+		// Whoever takes a key out of a commit has it in a new file then.
+		"merge, taken out": {do: func(git func(...string) string, stops func(...string)) {
+			stops("merge", "side")
+			git("rm", "-q", "--cached", "test/dev.pem")
+		}, refused: []string{"test/dev.pem"}},
+		"cherry-pick, taken out": {do: func(git func(...string) string, stops func(...string)) {
+			stops("cherry-pick", "side")
+			git("rm", "-q", "--cached", "test/dev.pem")
+		}, refused: []string{"test/dev.pem"}},
+		"rebase, reset": {do: func(git func(...string) string, stops func(...string)) {
+			git("checkout", "-q", "side")
+			stops("rebase", "-")
+			git("reset", "-q")
+		}, refused: []string{"test/dev.pem"}},
+		"rebase, committed and undone": {do: func(git func(...string) string, stops func(...string)) {
+			git("checkout", "-q", "side")
+			stops("rebase", "-")
+			git("add", "a.txt")
+			git("commit", "-qm", "resolved")
+			git("reset", "-q", "--soft", "HEAD~1")
+		}, refused: []string{"test/dev.pem"}},
+		"an edit in a rebase, undone": {do: func(git func(...string) string, _ func(...string)) {
+			edit(git)
+			git("reset", "-q", "HEAD~1")
+		}, refused: []string{"test/dev.pem"}},
+		"an edit in a rebase, undone and staged": {do: func(git func(...string) string, _ func(...string)) {
+			edit(git)
+			git("reset", "-q", "HEAD~1")
+			git("add", "-A")
+		}, refused: []string{"test/dev.pem"}},
+		"an edit in a rebase, undone with the index left": {do: func(git func(...string) string, _ func(...string)) {
+			edit(git)
+			git("reset", "-q", "--soft", "HEAD~1")
+		}, refused: []string{"test/dev.pem"}},
+		"an edit in a rebase, undone and split": {do: func(git func(...string) string, _ func(...string)) {
+			edit(git)
+			git("reset", "-q", "--soft", "HEAD~1")
+			git("commit", "-qm", "a part", "a.txt")
+		}, refused: []string{"test/dev.pem"}},
 		"undone": {do: func(git func(...string) string, _ func(...string)) {
 			git("checkout", "-q", "side")
 			git("reset", "-q", "--soft", "HEAD~1")

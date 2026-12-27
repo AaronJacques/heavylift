@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,22 +69,51 @@ func newKeys(repoRoot string, env []string, head string, ex Excludes) error {
 	// this file or another, travels with every job already.
 	inNew := found
 	found = map[string][]dataset.KeySum{}
-	// So will one that a merge under way brings in.
-	var was []string
-	for _, c := range append([]string{head}, comingIn(repoRoot)...) {
+	was, err := keyFiles(repoRoot, head, ex)
+	if err != nil {
+		return err
+	}
+	// So will one that a merge under way brings in, for as long as the
+	// checkout's own index has it in the same file.
+	var coming []File
+	for _, c := range bringsIn(repoRoot) {
 		files, err := keyFiles(repoRoot, c, ex)
 		if err != nil {
 			return err
 		}
-		was = append(was, files...)
+		coming = append(coming, files...)
 	}
-	if err := eachBlob(repoRoot, env, was, small, collect); err != nil {
+	staged := map[string][]string{} // blobs by path: a conflict has up to three
+	if len(coming) > 0 {
+		index, err := indexEntries(repoRoot, OwnEnv())
+		if err != nil {
+			return err
+		}
+		for _, en := range index {
+			staged[en.path] = append(staged[en.path], en.blob)
+		}
+	}
+	read := map[string]bool{}
+	for _, f := range slices.Concat(was, coming) {
+		read[f.Blob] = true
+	}
+	for _, f := range coming {
+		for _, blob := range staged[f.Path] {
+			read[blob] = true
+		}
+	}
+	if err := eachBlob(repoRoot, env, slices.Collect(maps.Keys(read)), small, collect); err != nil {
 		return err
 	}
 	known := map[dataset.KeySum]bool{}
-	for _, keys := range found {
-		for _, k := range keys {
+	for _, f := range was {
+		for _, k := range found[f.Blob] {
 			known[k] = true
+		}
+	}
+	for _, f := range coming {
+		for _, k := range found[f.Blob] {
+			known[k] = known[k] || slices.ContainsFunc(staged[f.Path], func(blob string) bool { return slices.Contains(found[blob], k) })
 		}
 	}
 	var files []string
@@ -98,9 +129,34 @@ func newKeys(repoRoot string, env []string, head string, ex Excludes) error {
 	return keysError(files)
 }
 
-// keyFiles are the blobs of the files in commit that speak of a private key,
+// bringsIn is comingIn without the commit of a rebase that someone may be
+// taking apart. Git forgets a merge or a cherry-pick with git reset, but names
+// a rebase's commit until it goes on: also after git reset HEAD~1 where it
+// stopped for an edit, which is how a key gets out of a commit.
+func bringsIn(repoRoot string) []string {
+	commits := comingIn(repoRoot, "MERGE_HEAD", "CHERRY_PICK_HEAD")
+	dir, err := GitDir(repoRoot)
+	if err != nil {
+		return commits
+	}
+	gone := func(name ...string) bool {
+		_, err := os.Stat(filepath.Join(append([]string{dir}, name...)...))
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	if gone("rebase-merge") && gone("rebase-apply") || !gone("rebase-merge", "amend") {
+		return commits // none is under way, or it stopped with the commit made, for an edit
+	}
+	// What a rebase did last is in the reflog while nobody else moved HEAD.
+	last, err := outputGitEnv(repoRoot, OwnEnv(), "log", "-g", "-1", "--no-show-signature", "--format=%gs", "HEAD")
+	if err != nil || last == "" || strings.HasPrefix(last, "reset: ") || strings.HasPrefix(last, "commit") {
+		return commits
+	}
+	return append(commits, comingIn(repoRoot, "REBASE_HEAD")...)
+}
+
+// keyFiles are the files in commit that speak of a private key,
 // but for those that ex names: they don't travel.
-func keyFiles(repoRoot, commit string, ex Excludes) ([]string, error) {
+func keyFiles(repoRoot, commit string, ex Excludes) ([]File, error) {
 	if commit == "" {
 		return nil, nil
 	}
@@ -126,13 +182,7 @@ func keyFiles(repoRoot, commit string, ex Excludes) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var blobs []string
-	for _, f := range all {
-		if speaks[f.Path] && !stay[f.Path] && !slices.Contains(blobs, f.Blob) {
-			blobs = append(blobs, f.Blob)
-		}
-	}
-	return blobs, nil
+	return slices.DeleteFunc(all, func(f File) bool { return !speaks[f.Path] || stay[f.Path] }), nil
 }
 
 // keysError names the files, never what is in them. An agent acts on it: it

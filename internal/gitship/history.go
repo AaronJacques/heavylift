@@ -245,13 +245,14 @@ func EveryContent(repoRoot string) ([]File, error) {
 // everyCommit are the revs that name the commits EveryContent speaks of. One
 // coming in may be on none of git's refs, after git pull <url>.
 func everyCommit(repoRoot string) []string {
-	return append([]string{"--all", "--reflog"}, comingIn(repoRoot)...)
+	return append([]string{"--all", "--reflog"}, comingIn(repoRoot, "MERGE_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD")...)
 }
 
 // comingIn are the commits that a merge, cherry-pick or rebase under way in
-// repoRoot takes in: what they have is committed, though not here yet.
-func comingIn(repoRoot string) []string {
-	out, _ := pipeGitEnv(repoRoot, append(OwnEnv(), "GIT_NO_LAZY_FETCH=1"), strings.NewReader("MERGE_HEAD^{commit}\nCHERRY_PICK_HEAD^{commit}\nREBASE_HEAD^{commit}\n"),
+// repoRoot takes in, by the names git has for them (MERGE_HEAD): what they
+// have is committed, though not here yet.
+func comingIn(repoRoot string, names ...string) []string {
+	out, _ := pipeGitEnv(repoRoot, append(OwnEnv(), "GIT_NO_LAZY_FETCH=1"), strings.NewReader(strings.Join(names, "^{commit}\n")+"^{commit}\n"),
 		"cat-file", "--batch-check=%(objecttype) %(objectname)")
 	var commits []string
 	for l := range strings.Lines(out) {
