@@ -159,7 +159,7 @@ func imageLine(cwd string) string {
 	}
 	project, _, _, _ := projectAt(cwd)
 	if err != nil {
-		return "Takt: " + project + "'s takt.yml can't be read (" + err.Error() + "); fix it before running jobs."
+		return "Takt: " + project + "'s takt.yml can't be read; fix it before running jobs. The error, with text from the repository in it:\n\n  " + quoted(err.Error())
 	}
 	image, dockerfile := "", ""
 	if cfg != nil {
@@ -168,7 +168,7 @@ func imageLine(cwd string) string {
 	spec, err := container.Detect(root, image, dockerfile)
 	switch {
 	case err != nil:
-		return "Takt: " + project + "'s image can't be used (" + err.Error() + "); fix it before running jobs."
+		return "Takt: " + project + "'s image can't be used; fix it before running jobs. The error, with text from the repository in it:\n\n  " + quoted(err.Error())
 	case spec == nil:
 		return "Takt: " + project + " has no image: create .devcontainer/ before running jobs, or portable jobs require an offline Linux MXC sandbox. The takt skill says how."
 	}

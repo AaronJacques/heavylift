@@ -47,7 +47,7 @@ Whoever writes a repository's `takt.yml` decides what its jobs run. Read it, as 
 
 With [the hook](/hook/), a command under a job's `move` becomes that job, and any command can stand there, `ls` too. So the hook keeps to this:
 
-- It names the job and the start of its `run` in the line it writes, which goes through Claude Code's usual permission prompts.
+- It names the job in the line it writes, which goes through Claude Code's usual permission prompts. The start of its `run` stands beside it on a line of its own, in quotes and marked as text from the repository, so that an agent doesn't take it for Takt's words. Comments in it are left out.
 - It never starts a job for an agent that may run outside a container or VM: `here: true`, `isolation: native`, or a `-native` feature in `runs-on`. It refuses the command, and says what the job starts and how. A macOS or Windows job that asks for none of these gets MXC or a VM, or isn't run.
 - In Codex, where a rewritten line skips the question, it refuses every job that runs another command than the one typed.
 - The line says what the hook read in `takt.yml`, and `takt run` starts the job only while that still holds. When the line itself changes `takt.yml` first (`git checkout other && ls`, `git pull`, a script, a `cd` through a link), nothing starts, and `takt run` ends with exit code 4. A line without this mark, from an older Takt, doesn't start either. A command that the hook moves as typed needs no mark: it stands in the line, and `takt.yml` can't replace it.

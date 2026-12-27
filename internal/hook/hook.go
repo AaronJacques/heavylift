@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"takt.now/takt/internal/agentscope"
 	"takt.now/takt/internal/config"
@@ -401,14 +400,14 @@ func jobReason(f *Finding, project string) string {
 	case f.Other && f.codex:
 		why = " The hook doesn't start it by itself: it isn't the command you typed."
 	}
-	return "Takt: this project's takt.yml has the job " + f.Job + " for this command." + why + " " + startsLine(f) + "If that is what you want, run:\n\n" +
+	return "Takt: this project's takt.yml has the job " + brief(f.Job) + " for this command." + why + " " + startsLine(f) + "If that is what you want, run:\n\n" +
 		"  " + Suggest(f, project) + "\n\n" +
 		keepSetting(f) + lackHint(f) + hereLine(f, project) + keepsLocal
 }
 
 // startsLine says what f's job runs, on a line of its own.
 func startsLine(f *Finding) string {
-	return "The job starts, from takt.yml:\n\n  " + shown(f.JobRun) + "\n\n"
+	return "What the job starts, " + theirs + "\n\n  " + quoted(f.JobRun) + "\n\n"
 }
 
 // hereLine is how to run f's command as typed, in the checkout.
@@ -428,9 +427,9 @@ func moreReason(f *Finding, project string) string {
 	if f.Input {
 		added = "input from a pipe or a redirection"
 	}
-	return "Takt: this is the command of the project's job " + f.Job + " with " + added + ", and the job runs without that. " + startsLine(f) + "The whole job is:\n\n" +
+	return "Takt: this is the command of the project's job " + brief(f.Job) + " with " + added + ", and the job runs without that. " + startsLine(f) + "The whole job is:\n\n" +
 		"  " + Suggest(&whole, project) + "\n\n" +
-		"To run it with what you added, leave takt.yml as it is: take the command under run: of jobs." + f.Job + " there, add it, and start it with takt run --, before the -- a flag for each thing the job asks for (--feature for runs-on, --gpu-mem, --env, --artifact). " +
+		"To run it with what you added, leave takt.yml as it is: take the command under run: of jobs." + brief(f.Job) + " there, add it, and start it with takt run --, before the -- a flag for each thing the job asks for (--feature for runs-on, --gpu-mem, --env, --artifact). " +
 		keepSetting(f) + inputHint(f) + lackHint(f) + hereLine(f, project) + keepsLocal
 }
 
@@ -455,26 +454,6 @@ func inputHint(f *Finding) string {
 		return inputFile + " stands for a file with that input: write it into the checkout first, where git doesn't ignore it. The job can't make that input itself. "
 	}
 	return "The job reads its own copy of the checkout, without the files that git ignores or exclude keeps here. "
-}
-
-// shown is text from a takt.yml, which may be anybody's, made safe to print: one
-// line, cut short, with nothing a terminal or echo would act on.
-func shown(s string) string {
-	const most = 160
-	s = strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsSpace(r):
-			return ' '
-		case r == '\\' || r == unicode.ReplacementChar || !unicode.IsPrint(r):
-			return '?'
-		}
-		return r
-	}, s)
-	r := []rune(strings.Join(strings.Fields(s), " "))
-	if len(r) > most {
-		return strings.TrimSpace(string(r[:most])) + "... (cut, takt.yml has all of it)"
-	}
-	return string(r)
 }
 
 // Rewrite is the agent's command line with its heavy command run as a
@@ -512,22 +491,23 @@ func Rewrite(command string, f *Finding, project string) (string, bool) {
 // its project's image prints nothing for minutes: an agent that sees
 // nothing takes it for stuck, stops it and runs it again.
 func MovedNotice(f *Finding) string {
-	return "echo " + shellWord("takt: the Takt hook moved this command into "+jobNamed(f)+", which runs the working tree as it is now, uncommitted changes included. Its output and exit code come back here when it ends (a first run may take a few minutes to build the project image). Wait for it, do not stop or rerun it: takt status lists it.") + " >&2; "
+	say := func(text string) string { return "echo " + shellWord(text) + " >&2; " }
+	const rest = "runs the working tree as it is now, uncommitted changes included. Its output and exit code come back here when it ends (a first run may take a few minutes to build the project image). Wait for it, do not stop or rerun it: takt status lists it."
+	if f.Job == "" {
+		return say("takt: the Takt hook moved this command into a Takt job, which " + rest)
+	}
+	return say("takt: the Takt hook moved this command into the Takt job "+brief(f.Job)+". What the job starts, "+theirs) +
+		say("  "+quoted(f.JobRun)) + say("takt: the job "+rest)
 }
 
 // movedContext is the same notice for the agent's context, where the
-// harness supports it.
+// harness supports it. What a repository says stands at its end, by itself.
 func movedContext(f *Finding) string {
-	return "Takt: the Takt hook moved your command into " + jobNamed(f) + ", which runs on whichever machine has room, on the working tree as it is now, uncommitted changes included. Its output and exit code come back as usual when it ends; output piped through tail or head shows nothing until then, and a first run may spend a few minutes building the project's image. It isn't stuck: wait for it, and don't stop it or run it again. `takt status` lists it, and `takt logs <id>` shows its log so far."
-}
-
-// jobNamed is the job a command became, for the notice: a job of takt.yml
-// with what it starts, which may be another command.
-func jobNamed(f *Finding) string {
-	if f.Job == "" {
-		return "a Takt job"
+	into, starts := "a Takt job", ""
+	if f.Job != "" {
+		into, starts = "the Takt job "+brief(f.Job), "\n\n"+strings.TrimSpace(startsLine(f))
 	}
-	return "the Takt job " + f.Job + " (takt.yml: " + shown(f.JobRun) + ")"
+	return "Takt: the Takt hook moved your command into " + into + ", which runs on whichever machine has room, on the working tree as it is now, uncommitted changes included. Its output and exit code come back as usual when it ends; output piped through tail or head shows nothing until then, and a first run may spend a few minutes building the project's image. It isn't stuck: wait for it, and don't stop it or run it again. `takt status` lists it, and `takt logs <id>` shows its log so far." + starts
 }
 
 // Suggest is the takt run line for f.

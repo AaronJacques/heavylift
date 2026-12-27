@@ -130,7 +130,7 @@ func movedCommand(t *testing.T, cmd any) any {
 		t.Errorf("no moved notice before the command: %q", s)
 		return cmd
 	}
-	_, rest, ok := strings.Cut(s, " >&2; ")
+	_, rest, ok := strings.Cut(s, "takt status lists it.' >&2; ")
 	if !ok {
 		t.Errorf("the moved notice doesn't go to stderr: %q", s)
 		return cmd

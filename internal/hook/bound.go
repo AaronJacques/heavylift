@@ -76,9 +76,9 @@ func BoundIn(said, dir, name string, cfg *config.Config, root string, err error)
 	if mark == "" || name == "" {
 		return nil, errors.New("this line doesn't say what takt.yml held when Takt's hook wrote it, as lines from an older Takt don't. " + nothing + "Don't run it again: " + again)
 	}
-	why := "takt.yml isn't what Takt's hook read when it put the job " + name + " in place of your command: something changed it since, such as a git checkout, a git pull, a cd or a script earlier on the line. " + nothing
+	why := "takt.yml isn't what Takt's hook read when it put the job " + brief(name) + " in place of your command: something changed it since, such as a git checkout, a git pull, a cd or a script earlier on the line. " + nothing
 	if err != nil {
-		return nil, errors.New(why + "It can't be read now (" + shown(err.Error()) + ").")
+		return nil, errors.New(why + "It can't be read now. The error, with text from the repository in it:\n\n  " + quoted(err.Error()))
 	}
 	j, now, ok := jobAt(cfg, root, dir, name)
 	switch {

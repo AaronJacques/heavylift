@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"takt.now/takt/internal/hook"
 	"takt.now/takt/internal/model"
 )
 
@@ -45,20 +43,7 @@ func TestTheHooksLineIsTheNamedJob(t *testing.T) {
 	const job = "jobs:\n  train:\n    run: python train.py --config short.yaml\n    runs-on: cuda\n    gpu-mem: 8G\n    timeout: 90m\n    artifacts: out/\n    move: "
 	write(job + "npm run train\n")
 
-	event, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": dir, "tool_input": map[string]any{"command": "npm run train"}})
-	var out bytes.Buffer
-	hook.PreTool(bytes.NewReader(event), &out, func(string) string { return "" })
-	var answer struct {
-		HookSpecificOutput struct {
-			UpdatedInput struct {
-				Command string `json:"command"`
-			} `json:"updatedInput"`
-		} `json:"hookSpecificOutput"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
-		t.Fatalf("%v: %q", err, out.String())
-	}
-	_, line, _ := strings.Cut(answer.HookSpecificOutput.UpdatedInput.Command, " >&2; ")
+	line := hooked(t, dir, "npm run train", false)
 	words := strings.Fields(line)
 	if len(words) == 0 || words[0] != "takt" {
 		t.Fatalf("the hook's line: %q", line)
