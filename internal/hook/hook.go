@@ -428,7 +428,7 @@ func moreReason(f *Finding, project string) string {
 	return "Takt: this is the command of the project's job " + f.Job + " with " + added + ", and the job runs without that. " + startsLine(f) + "The whole job is:\n\n" +
 		"  " + Suggest(&whole, project) + "\n\n" +
 		"To run it with what you added, leave takt.yml as it is: take the command under run: of jobs." + f.Job + " there, add it, and start it with takt run --, before the -- a flag for each thing the job asks for (--feature for runs-on, --gpu-mem, --env, --artifact). " +
-		inputHint(f) + hereLine(f, project) + keepsLocal
+		keepSetting(f) + inputHint(f) + hereLine(f, project) + keepsLocal
 }
 
 // inputReason is what the agent reads when a heavy command reads input that a

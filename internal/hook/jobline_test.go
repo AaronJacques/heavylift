@@ -269,3 +269,27 @@ func TestEverySnapshotUpdateRunsHere(t *testing.T) {
 		t.Errorf("hook: deny: %s", got)
 	}
 }
+
+// takt run leaves out a variable that isn't set. The hook stopped the line
+// that would have set it, so the denial says to set it again.
+func TestAJobsDenialKeepsTheVariables(t *testing.T) {
+	dir := gitRepo(t, "webapp", map[string]string{"takt.yml": "jobs:\n  e2e: { run: sh e2e.sh, move: npm run e2e }\n  shot: { run: sh shot.sh, here: true, move: npm run shot }\n"})
+	for _, cmd := range []string{"export TOKEN=x; npm run e2e -- a.js", "export TOKEN=x; npm run shot"} {
+		if got := answerTo(t, cmd, dir); !strings.Contains(got, "--env TOKEN") || !strings.Contains(got, "Keep setting TOKEN before takt run") {
+			t.Errorf("%s: %s", cmd, got)
+		}
+	}
+}
+
+// command -v make only says where make is.
+func TestLookingForAProgramStartsNothing(t *testing.T) {
+	dir := gitRepo(t, "webapp", map[string]string{"takt.yml": "jobs:\n  all: { run: make, move: make }\n"})
+	answers(t, dir, map[string]string{
+		"command -v make":              "",
+		"command -V pytest":            "",
+		"command -pv pytest":           "",
+		"command make":                 "command takt run --from-hook command all",
+		"command -v make && make":      "command -v make && takt run --from-hook command all",
+		"command -v pytest && cargo t": `command -v pytest && takt run --name "webapp: cargo t" --from-hook command -- cargo t`,
+	})
+}

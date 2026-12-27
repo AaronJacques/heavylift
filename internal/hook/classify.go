@@ -237,6 +237,9 @@ var sshOptsWithValue = "-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -P -p -Q -R
 
 var assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
+// lookup is command's option to say what a name stands for and run nothing.
+var lookup = regexp.MustCompile(`^-p?[vV]$`)
+
 func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 	w := c.texts()
 	i := 0
@@ -287,6 +290,8 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 				k.placed(f, c, start, depth)
 			}
 			return f
+		case prog == "command" && i+1 < len(w) && lookup.MatchString(w[i+1]):
+			return nil // command -v make: says where it is
 		case hasKey(wrappers, prog):
 			leading = false
 			alone = alone && detach[prog]
