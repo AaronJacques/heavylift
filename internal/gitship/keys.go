@@ -95,8 +95,11 @@ func keyFiles(repoRoot, head string, ex Excludes) ([]string, error) {
 	if head == "" {
 		return nil, nil
 	}
-	out, err := pipeGitEnv(repoRoot, append(OwnEnv(), "GIT_NO_LAZY_FETCH=1"), nil,
-		"grep", "--no-recurse-submodules", "--no-color", "-z", "-l", "-a", "-F", "-e", "PRIVATE KEY", head)
+	args := []string{"grep", "--no-recurse-submodules", "--no-color", "-z", "-l", "-a", "-F"}
+	for _, w := range dataset.KeyWords() {
+		args = append(args, "-e", w)
+	}
+	out, err := pipeGitEnv(repoRoot, append(OwnEnv(), "GIT_NO_LAZY_FETCH=1"), nil, append(args, head)...)
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return nil, nil // no such file
 	} else if err != nil {

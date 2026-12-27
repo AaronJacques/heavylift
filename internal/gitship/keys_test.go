@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"os"
@@ -53,6 +54,8 @@ func TestASnapshotWithANewPrivateKeyIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	small := pemOf(t, k)
+	packed := func(s string) string { return "data:\n  key: " + base64.StdEncoding.EncodeToString([]byte(s)) + "\n" }
+	const about = "assertTrue(s.startsWith(\"-----BEGIN PRIVATE KEY-----\"));\n"
 	type files = map[string]string
 	for name, c := range map[string]struct {
 		head, now files
@@ -70,6 +73,12 @@ func TestASnapshotWithANewPrivateKeyIsRefused(t *testing.T) {
 		"a second key beside one":    {head: files{"dev.pem": one}, now: files{"dev.pem": one + two}, refused: []string{"dev.pem"}},
 		"committed, but excluded":    {head: files{"prod.pem": one}, now: files{"copy.txt": "a copy:\n" + one}, ex: []string{"prod.pem"}, refused: []string{"copy.txt"}},
 
+		"in Base64":               {now: files{"secret.yaml": packed(one)}, refused: []string{"secret.yaml"}},
+		"Google's JSON in Base64": {now: files{"prod.txt": packed(googleKey(t, one))}, refused: []string{"prod.txt"}},
+
+		"committed in Base64":             {head: files{"dev.yaml": packed(one)}, now: files{"dev.yaml": "# new\n" + packed(one), "dev.pem": one}},
+		"committed, now in Base64":        {head: files{"dev.pem": one}, now: files{"dev.yaml": packed(one)}},
+		"a test about keys":               {head: files{"KeyTest.java": about}, now: files{"KeyTest.java": about + "void shouldRejectCertificatesIssuedByAnUnknownAuthority() {}\n"}},
 		"committed":                       {head: files{"dev.pem": one, "dev.json": googleKey(t, two)}, now: files{"a.txt": "new"}},
 		"committed, and edited around it": {head: files{"dev.pem": "old\n" + one}, now: files{"dev.pem": "new\n" + strings.ReplaceAll(one, "\n", "\r\n")}},
 		"committed, and moved":            {head: files{"dev.pem": one}, now: files{"test/dev.txt": "moved\n" + one}, git: []string{"rm", "-qf", "dev.pem"}},

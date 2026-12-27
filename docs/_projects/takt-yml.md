@@ -216,10 +216,11 @@ A key can have any name, so no list of names keeps every one here. Before it sen
 
 Files that git ignores or [`exclude`](#files-that-stay-on-your-machine) names aren't looked at, as they stay here. A key that the last commit has, in whichever file, stops nothing: it goes along with every job already. With `--here` nothing is sent, so nothing is looked at.
 
-Takt finds private keys that are text: those OpenSSL, OpenSSH and PGP write (`-----BEGIN ... PRIVATE KEY-----`), also inside a program or in JSON, as in the key file of a Google service account. It doesn't find:
+Takt finds private keys that are text: those OpenSSL, OpenSSH and PGP write (`-----BEGIN ... PRIVATE KEY-----`), also inside a program or in JSON, as in the key file of a Google service account. It finds them packed in Base64 once more too, as in a Kubernetes secret. A test or a manual that only quotes the `BEGIN` line stops nothing. Takt doesn't find:
 
 - passwords, tokens and cloud logins without such a key in them
 - keys in binary files, such as `.p12` and `.jks`, in PuTTY's `.ppk`, in archives, or in text saved as UTF-16
+- keys packed in any other way, or in Base64 that is packed again or whose lines happen to break in the words `PRIVATE KEY`
 - keys in files over 8 MB
 - keys that are committed, today or in the history
 
