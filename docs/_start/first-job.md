@@ -109,7 +109,7 @@ More on images: [Project images](/images/).
 
 Do this before the first `takt run`. What was sent once can't be called back.
 
-A job gets every file git tracks **with the whole history**, and every new file that `.gitignore` doesn't name, committed or not. Containers can reach the network, so a credential in one of them works there.
+A job gets every file git tracks **with the whole history** of your branch and of the default branch (`origin/main`), and every new file that `.gitignore` doesn't name, committed or not. Containers can reach the network, so a credential in one of them works there.
 
 1. Ignore what may turn up in a checkout. Only names that are missing:
 
@@ -117,28 +117,41 @@ A job gets every file git tracks **with the whole history**, and every new file 
    # .gitignore
    .env*
    !.env.example
-   *credentials*.json
-   *service-account*.json
+   *.env
+   .secret*
+   .netrc
+   *[Cc]redential*.json
+   *[Ss]ervice*[Aa]ccount*.json
    *firebase-adminsdk*.json
+   id_rsa
+   id_ecdsa
+   id_ed25519
    *.pem
    *.key
    *.p8
    *.p12
+   *.pfx
    *.jks
+   *.keystore
    ```
 
-   `.gitignore` does nothing for a file git already tracks. If one of these names is a harmless test file, take it out of the list again with `!`.
+   `.gitignore` does nothing for a file git already tracks. If one of these names is a harmless test file, take it out of the list again with `!`. An `.npmrc` belongs in git only without a token: `${NPM_TOKEN}` in its place is fine. Otherwise it goes under `exclude`, or in this list.
 
-2. Look at what would go. The first command lists files, the second everything this branch's history ever had, the third files with a key inside. Print names only, never the content, and read the whole first list once without the filter:
+2. Look at what would go. The first command lists files by name, the second those that your branch and the default branch have or ever had, the third files with a key inside, the fourth files that have or had one in that history. They print names only: never print the content. Read the whole first list once without the filter. The history of a big project takes a while:
 
    ```sh
-   names='(^|/)\.env|credential|secret|service.?account|adminsdk|prod|id_(rsa|ed25519)|\.(pem|key|p8|p12|pfx|jks|keystore)$'
-   git ls-files -co --exclude-standard --deduplicate | grep -iE "$names"
-   git log --format= --name-only | sort -u | grep -iE "$names"
-   git grep --untracked -lIE 'PRIVATE KEY-----|AKIA[0-9A-Z]{16}|"private_key"'
+   names='(^|/)\.env|\.env$|secret|credential|service.*account|adminsdk|prod|(^|/)(\.netrc|\.npmrc|id_(rsa|ecdsa|ed25519))$|\.(pem|key|p8|p12|pfx|jks|keystore)$'
+   keys='PRIVATE KEY-----|AKIA[0-9A-Z]{16}|"private_key"|_authToken=[^$]'
+   base=$(git rev-parse -q --verify origin/HEAD || git rev-parse -q --verify origin/main || git rev-parse -q --verify origin/master)
+   git ls-files -z -co --exclude-standard --deduplicate | tr '\0' '\n' | grep -iE "$names"
+   git log -z -m --format= --name-only HEAD $base -- | tr '\0' '\n' | sort -u | grep -iE "$names"
+   git grep -z --untracked -lIE "$keys" | tr '\0' '\n'
+   git log -z -m --format= --name-only -G"$keys" HEAD $base -- | tr '\0' '\n' | sort -u
    ```
 
-3. Put every tracked file that must stay under `exclude` in `takt.yml`, in the project's top folder. Tracked production settings belong there too, unless a test reads them. With a list, jobs get one commit without the history. If only the history has such a file, an `exclude` with its old name keeps the history here, and the warning that it matches no file is right then.
+   No output means that nothing was found under these names and with these keys, not that there is nothing.
+
+3. Put every tracked file that must stay under `exclude` in `takt.yml`, in the project's top folder. Tracked production settings belong there too, unless a test reads them. With a list, jobs get one commit, without the history and without the default branch. If only one of those has such a file, an `exclude` with its name there keeps them here, and the warning that it matches no file is right then. If the job needs a file that once had a key in it, any other entry that matches one does the same. A key that is in the history has been in every clone: replace it too.
 
    ```yaml
    exclude:
