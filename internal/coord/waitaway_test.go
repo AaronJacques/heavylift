@@ -66,8 +66,9 @@ func TestAWaitNamesTheMachineThatIsAway(t *testing.T) {
 		"nothing asked, jobs off": {box, jobsOff, nil, "mini: no Docker daemon · win-pc: jobs off since 13:40", "No machine can run it as things are", true},
 		"nothing asked, two":      {box, off, asleep, "waits for win-pc, off since 13:40, or gpubox, asleep since 13:40 and Takt can't wake it", "Waits for win-pc or gpubox", true},
 		"nothing asked, no wake":  {box, lost, nil, wontWake, "Waits for win-pc, which won't wake", true},
-		// laptop could stand in for it with its Linux VM on: that comes second.
-		"another needs a setting": {box, offline, noVM, "waits for win-pc, offline since 13:40", "Waits for win-pc to come back online", true},
+		// gpubox is there and needs one command: that comes first.
+		"another needs a setting": {box, offline, func(m *model.Machine) { noVM(m); m.Arch = "arm64" },
+			"its Linux VM for containers is off on gpubox (takt machine set gpubox --linux-vm on) · win-pc: offline since 13:40", "Waits for machine setup", true},
 		"another needs a setting, jobs off": {box, jobsOff, noVM, "mini: no Docker daemon · gpubox: it runs container jobs in its Linux VM, which is off (takt machine set gpubox --linux-vm on) · win-pc: jobs off since 13:40",
 			"No machine can run it as things are", true},
 		"another joined after its secrets were sealed": {secret, offline, func(*model.Machine) {},
@@ -89,6 +90,50 @@ func TestAWaitNamesTheMachineThatIsAway(t *testing.T) {
 			fleet = append(fleet, second)
 		}
 		w := waitWordsFor(c.job, statuses(fleet...), nil, "", nil, false, now)
+		if w.why != c.why || w.short != c.short || w.person != c.person {
+			t.Errorf("%s:\n got %q, %q, person %v\nwant %q, %q, person %v", name, w.why, w.short, w.person, c.why, c.short, c.person)
+		}
+	}
+}
+
+// A machine that is on and lacks one step takes the job sooner than one that
+// has been away for weeks: its command stood nowhere once the other was named.
+func TestAMachineThatNeedsOneStepComesBeforeTheOnesAway(t *testing.T) {
+	now := time.Date(2026, 12, 23, 14, 3, 0, 0, time.Local)
+	job := model.Job{ID: "j", SnapshotRef: "s", Container: &model.Container{Source: "Dockerfile"}, Needs: model.Needs{Cores: 2, MemMB: 2048, Features: []string{"cuda"}}}
+	pc, laptop := pcAndLaptop()
+	pc.OS, pc.Arch, pc.LinuxVM, pc.Features = "linux", "amd64", nil, []string{"linux", "amd64", "git", "docker", "cuda"}
+	away := func(name string, d time.Duration) model.Machine {
+		m := pc
+		m.Name, m.Online, m.OfflineSince = name, false, now.Add(-d)
+		return m
+	}
+	old, newer, never := away("oldbox", 21*24*time.Hour), away("gpubox", time.Hour), away("attic", 0)
+	never.OfflineSince = time.Time{}
+	dozing := newer
+	dozing.OfflineSince, dozing.AsleepSince, dozing.Power = time.Time{}, now.Add(-time.Hour), &power.Info{Wakeable: true}
+	noDocker := pc
+	noDocker.Docker, noDocker.Features = nil, []string{"linux", "amd64", "git", "cuda"}
+	noDocker.Readiness = []model.ReadyItem{{What: "Docker", Detail: "isn't running", Fix: "sudo systemctl start docker", Blocking: true}}
+	stopped := noDocker
+	stopped.PausedSince = now.Add(-time.Hour)
+	const step = "needs cuda: win-pc needs setup: Docker isn't usable yet (sudo systemctl start docker)"
+	for name, c := range map[string]struct {
+		fleet      []model.Machine
+		why, short string
+		person     bool
+	}{
+		"one away":            {[]model.Machine{old, noDocker}, step + " · oldbox: offline since 2 Dec 14:03", "Waits for machine setup", true},
+		"the last seen first": {[]model.Machine{never, old, noDocker, newer}, step + " · gpubox: offline since 13:03 · oldbox: offline since 2 Dec 14:03 · attic: offline", "Waits for machine setup", true},
+		"Takt wakes one":      {[]model.Machine{noDocker, dozing}, step + " · gpubox: asleep since 13:03", "Waits for gpubox to wake", false},
+		"beside a fallback machine": {[]model.Machine{old, noDocker, newer, laptop},
+			step + " · waits for gpubox, offline since 13:03, or oldbox, offline since 2 Dec 14:03; the fallback machine laptop runs no GPU jobs", "Waits for machine setup", true},
+		"none lacks a step": {[]model.Machine{never, old, newer}, "needs cuda: gpubox has it, offline since 13:03; oldbox has it, offline since 2 Dec 14:03; attic has it, offline",
+			"Waits for gpubox, oldbox or attic", true},
+		// Its jobs are off too: more than one step.
+		"its jobs are off": {[]model.Machine{old, stopped}, "needs cuda: oldbox has it, offline since 2 Dec 14:03", "Waits for oldbox to come back online", true},
+	} {
+		w := waitWordsFor(job, statuses(c.fleet...), nil, "", nil, false, now)
 		if w.why != c.why || w.short != c.short || w.person != c.person {
 			t.Errorf("%s:\n got %q, %q, person %v\nwant %q, %q, person %v", name, w.why, w.short, w.person, c.why, c.short, c.person)
 		}

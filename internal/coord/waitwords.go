@@ -19,6 +19,9 @@ import (
 // on gpubox", "Waits for mac-builder to wake"; see waitsentence.go).
 type waitWords struct {
 	why, room, short string
+	// away is why without what the job asked for, when it waits for machines
+	// that are away: "win-pc: offline since 13:40".
+	away string
 	// wontWake names the machines it waits for that Takt gave up waking.
 	wontWake []string
 	// n is what the job reserves once placed: its learned size, clamped.
@@ -213,13 +216,17 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 		}
 		return waitWords{why: why, short: short}
 	}
-	// The machine that is only away comes before a setting that would have
-	// another one stand in for it. With data folders, more is to say (below).
+	// A machine that is there and lacks one step comes first, with the command
+	// for it, then the ones that are only away. With data folders, more is to
+	// say (below).
 	if w, ok := awayWords(j, n, all, needs, now); ok && len(j.Data) == 0 {
+		if why, ok := settingThere(all, j, n); ok {
+			w = afterSetting(why, w)
+		}
 		return w
 	}
 	if why, ok := settingWait(all, j, n); ok {
-		return waitWords{why: why, short: "Waits for machine setup", person: true}
+		return waitWords{why: why, short: settingShort, person: true}
 	}
 
 	// there says whether m counts as one that could run it: online or
@@ -406,6 +413,27 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 	return w
 }
 
+// settingShort is the short sentence for a job that waits for settingWait.
+const settingShort = "Waits for machine setup"
+
+// settingThere is settingWait for the machines that are there and take jobs:
+// one step, and the job starts.
+func settingThere(machines []model.Machine, j model.Job, n model.Needs) (string, bool) {
+	return settingWait(slices.DeleteFunc(slices.Clone(machines), func(m model.Machine) bool {
+		return !m.Online || m.Asleep() || m.Paused() || m.Draining()
+	}), j, n)
+}
+
+// afterSetting is w, a wait for machines that are away, behind why, the step
+// that another one lacks (settingThere). What Takt wakes needs no person.
+func afterSetting(why string, w waitWords) waitWords {
+	w.why = why + " · " + w.away
+	if w.person {
+		w.short = settingShort
+	}
+	return w
+}
+
 // awayWords says which machines could run j, sized n, and since when each is
 // away: "needs cuda: win-pc has it, offline since 13:40". needs is what j asked
 // for ("needs cuda"), or "". said is false when none ever could, for a job sent
@@ -420,7 +448,7 @@ func awayWords(j model.Job, n model.Needs, machines []model.Machine, needs strin
 	for i := range machines {
 		machines[i].Fallback = false // those that may not take j are left out already
 	}
-	able := sched.Able(machines, j, n, now)
+	able := lastSeenFirst(sched.Able(machines, j, n, now))
 	var wontWake []model.Machine
 	for _, m := range able {
 		if m.Online || m.Linked || sched.StoppedFor(m, j) {
@@ -445,14 +473,14 @@ func awayWords(j model.Job, n model.Needs, machines []model.Machine, needs strin
 	if len(asked) > 1 {
 		it = "them"
 	}
-	has, waits := make([]string, len(able)), make([]string, len(able))
+	has, waits, away := make([]string, len(able)), make([]string, len(able)), make([]string, len(able))
 	w.person = true
 	for i, m := range able {
 		label, state := machineLabelFor(m), awayState(m, now)
-		has[i], waits[i] = label+" has "+it+", "+state, label+", "+state
+		has[i], waits[i], away[i] = label+" has "+it+", "+state, label+", "+state, label+": "+state
 		w.person = w.person && !sched.WakesForWork(m)
 	}
-	w.why, w.short = "waits for "+strings.Join(waits, ", or "), "Waits for "+joinOr(labelsOf(able))
+	w.why, w.short, w.away = "waits for "+strings.Join(waits, ", or "), "Waits for "+joinOr(labelsOf(able)), strings.Join(away, " · ")
 	if needs != "" {
 		w.why = needs + ": " + strings.Join(has, "; ")
 	}
@@ -460,6 +488,22 @@ func awayWords(j model.Job, n model.Needs, machines []model.Machine, needs strin
 		w.short = awaySentence(machineLabelFor(able[0]), sched.Refuse(able[0], sched.Usage{}, j, n, now))
 	}
 	return w, true
+}
+
+// lastSeenFirst is machines, all away, with the one that was there last first:
+// it is the likeliest to come back. Those that nobody knows of come last.
+func lastSeenFirst(machines []model.Machine) []model.Machine {
+	seen := func(m model.Machine) (at time.Time) {
+		for _, t := range []time.Time{m.AsleepSince, m.ShutDownAt, m.OfflineSince, m.LastProbeAt} {
+			if t.After(at) {
+				at = t
+			}
+		}
+		return at
+	}
+	machines = slices.Clone(machines)
+	slices.SortStableFunc(machines, func(a, b model.Machine) int { return seen(b).Compare(seen(a)) })
+	return machines
 }
 
 // awayState is how machine m is away and since when.
@@ -489,7 +533,8 @@ func wontWakeWords(machines []model.Machine, needs string, now time.Time) waitWo
 	if len(machines) > 1 {
 		why = "can't be woken by Wake-on-LAN (none came back after " + fmt.Sprint(model.MaxWakeTries) + " tries). Ask the owner to turn one on"
 	}
-	w.why = "waits for " + strings.Join(away, ", or ") + ": " + why
+	w.away = strings.Join(away, ", or ") + ": " + why
+	w.why = "waits for " + w.away
 	if needs != "" {
 		w.why = needs + "; " + w.why
 	}

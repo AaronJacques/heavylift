@@ -74,6 +74,7 @@ func fallbackWords(j model.Job, n model.Needs, machines []model.Machine, ok bool
 	if len(why.Waiting) > 0 && why.Until.IsZero() {
 		return waitWords{}, false // one is there, or being woken: it waits for that one
 	}
+	why.Able, why.Waiting = lastSeenFirst(why.Able), lastSeenFirst(why.Waiting)
 	var away, labels []string
 	for _, m := range why.Able {
 		label := machineLabelFor(m)
@@ -98,7 +99,9 @@ func fallbackWords(j model.Job, n model.Needs, machines []model.Machine, ok bool
 		if len(why.Able) == 1 {
 			w.short = awaySentence(labels[0], sched.Refuse(why.Able[0], sched.Usage{}, j, n, now))
 		}
-		if asked := askedFeatures(n.Features); len(asked) > 0 {
+		if step, ok := settingThere(sched.WithoutFallback(machines), j, n); ok {
+			w.why, w.short = step+" · "+w.why, settingShort
+		} else if asked := askedFeatures(n.Features); len(asked) > 0 {
 			w.why = "needs " + strings.Join(asked, ", ") + ": " + w.why
 		}
 		return w, true
