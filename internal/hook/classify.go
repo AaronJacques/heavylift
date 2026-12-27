@@ -69,10 +69,15 @@ type Finding struct {
 	// comes between Start and it (NAME=value, nohup, time) stays in front
 	// of the takt run that replaces it.
 	Start, End, RunAt int
+	// left is what else the line had, which the suggestion doesn't.
+	left leftOut
 	// DirFromCd says Dir is a cd earlier on the line, which a rewritten
 	// line has already made.
 	DirFromCd bool
 }
+
+// leftOut says what of a line a suggestion leaves out.
+type leftOut struct{ redirection, pipe, commands bool }
 
 // Check returns the first command in src that starts heavy work, or nil.
 // local are the project's takt.yml local: patterns, which stay allowed.
@@ -209,10 +214,11 @@ func (k *checker) check(src string, over string, depth int) *Finding {
 	if f := pollLoop(cmds); f != nil {
 		return f
 	}
-	for _, c := range cmds {
+	kept := make([]bool, len(cmds)) // the cd and variables that a suggestion passes on
+	for i, c := range cmds {
 		if over == "" {
 			k.enter(c)
-			k.note(c)
+			kept[i] = k.note(c)
 		}
 		k.names(c, over)
 		if f := k.checkCommand(c, over, depth); f != nil {
@@ -232,10 +238,40 @@ func (k *checker) check(src string, over string, depth int) *Finding {
 				f.lack(k.loose(f.Run))
 			}
 			f.lack(k.loose(f.Dir + " " + strings.Join(f.envTyped, " ")))
+			f.leaves(cmds, i, kept)
 			return f
 		}
 	}
 	return nil
+}
+
+// leaves notes what a suggestion for f, the i-th of cmds, leaves out of them.
+func (f *Finding) leaves(cmds []command, i int, kept []bool) {
+	c := cmds[i]
+	for _, r := range c.redirs {
+		text := c.src[r.start:r.end]
+		if at := strings.IndexAny(text, "<>"); at < 0 || text[at] == '<' {
+			continue // input: it is in the suggestion, or INPUT is
+		}
+		f.left.redirection = f.left.redirection || f.Job != "" || !strings.Contains(f.Run, text)
+	}
+	for n, d := range cmds {
+		if n == i || kept[n] || len(d.words) == 0 {
+			continue
+		}
+		at := d.words[0].start
+		inside := func(s span) bool { return s.start < at && at < s.end }
+		switch prog := d.words[0].text; {
+		case prog == "}" || prog == "{" && len(d.words) == 1:
+		case prog == "cd" && (n > i || f.Over != ""): // nothing comes after it, or it is another machine's folder
+		case slices.ContainsFunc(c.substs, inside) || slices.ContainsFunc(c.redirs, inside):
+		case d.from == c.from && n < i && f.Input: // what it reads
+		case d.from == c.from && n > i && d.piped:
+			f.left.pipe = true
+		default:
+			f.left.commands = true
+		}
+	}
 }
 
 // Shell keywords and wrappers that run the command after them.
@@ -376,7 +412,7 @@ func (k *checker) checkCommand(c command, over string, depth int) *Finding {
 					// xargs writes into the script and runs it for each line, so
 					// the script alone is another command.
 					f.Run, f.Env, f.envTyped, f.Lacks = k.run(c, start), env, typed, nil
-					f.Dir, f.DirFromCd, f.Exported, f.Input, f.script = "", false, nil, false, false
+					f.Dir, f.DirFromCd, f.Exported, f.Input, f.script, f.left = "", false, nil, false, false, leftOut{}
 				}
 				return f
 			}

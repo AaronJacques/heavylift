@@ -135,6 +135,8 @@ Takt: this starts a test runner in your session. [...] Run it as:
   takt run --name "webapp: upload_test" -- bin/rails test test/system/upload_test.rb
 ```
 
+That line holds the heavy command alone. When yours also had a redirection, a pipe or other commands, the hook says so (*Left out here: the redirection and the other commands of your line*), so that nobody reads an old report next.
+
 To have the hook deny every heavy command instead of moving it, set `TAKT_HOOK=deny` in the environment (every project), or `hook: deny` in a project's [`takt.yml`]({{ '/takt-yml/' | relative_url }}).
 
 ## When a session is at its memory cap

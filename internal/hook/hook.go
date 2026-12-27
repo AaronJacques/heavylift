@@ -388,13 +388,35 @@ func Reason(f *Finding, project string) string {
 		b.WriteString("since one test file can start a browser or a database per parallel worker. Run it as:\n\n")
 	}
 	b.WriteString("  " + Suggest(f, project) + "\n\n")
-	b.WriteString(keepSetting(f) + lackHint(f))
+	b.WriteString(leftHint(f) + keepSetting(f) + lackHint(f))
 	if f.Over != "" {
 		b.WriteString("If it needs something that machine has, ask for it (--feature darwin, cuda, nvenc...); never ssh to build or test. ")
 	}
 	b.WriteString("If it may run longer than your shell tool's timeout, start it as a background command and wait for its notification, never a sleep loop. ")
 	b.WriteString(keepsLocal)
 	return b.String()
+}
+
+// leftHint names what else the typed line had: whoever runs only the suggestion
+// reads an old report next, or ends without the build.
+func leftHint(f *Finding) string {
+	var left []string
+	for _, l := range []struct {
+		is   bool
+		what string
+	}{{f.left.redirection, "the redirection"}, {f.left.pipe, "the pipe"}, {f.left.commands, "the other commands"}} {
+		if l.is {
+			left = append(left, l.what)
+		}
+	}
+	if len(left) == 0 {
+		return ""
+	}
+	what := left[len(left)-1]
+	if len(left) > 1 {
+		what = strings.Join(left[:len(left)-1], ", ") + " and " + what
+	}
+	return "Left out here: " + what + " of your line. Add what you still need. "
 }
 
 const keepsLocal = "If this project keeps such a command local on purpose, it lists it under local: in takt.yml."
@@ -428,7 +450,7 @@ func jobReason(f *Finding, project string) string {
 	}
 	return "Takt: this project's takt.yml has the job " + brief(f.Job) + " for this command." + why + " " + startsLine(f) + "If that is what you want, run:\n\n" +
 		"  " + Suggest(f, project) + "\n\n" +
-		keepSetting(f) + lackHint(f) + hereLine(f, project) + keepsLocal
+		keepSetting(f) + lackHint(f) + hereLine(f, project) + leftHint(f) + keepsLocal
 }
 
 // startsLine says what f's job runs, on a line of its own.
@@ -456,7 +478,7 @@ func moreReason(f *Finding, project string) string {
 	return "Takt: this is the command of the project's job " + brief(f.Job) + " with " + added + ", and the job runs without that. " + startsLine(f) + "The whole job is:\n\n" +
 		"  " + Suggest(&whole, project) + "\n\n" +
 		"To run it with what you added, leave takt.yml as it is: take the command under run: of jobs." + brief(f.Job) + " there, add it, and start it with takt run --, before the -- a flag for each thing the job asks for (--feature for runs-on, --gpu-mem, --env, --artifact). " +
-		keepSetting(f) + inputHint(f) + lackHint(f) + ownLine(f, project) + keepsLocal
+		keepSetting(f) + inputHint(f) + lackHint(f) + ownLine(f, project) + leftHint(f) + keepsLocal
 }
 
 // ownLine is how to run f's command with what was added to it, as typed: here,
@@ -479,7 +501,7 @@ func inputReason(f *Finding, project string) string {
 	}
 	return "Takt: this starts " + f.Kind + " " + where + ", and it reads a pipe or a redirection. A Takt job gets no input from your line, so give it the input together with the command:\n\n" +
 		"  " + Suggest(f, project) + "\n\n" +
-		keepSetting(f) + inputHint(f) + lackHint(f) + keepsLocal
+		leftHint(f) + keepSetting(f) + inputHint(f) + lackHint(f) + keepsLocal
 }
 
 // inputHint says what the input of a job can come from.

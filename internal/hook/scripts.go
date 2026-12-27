@@ -13,14 +13,15 @@ import (
 // the line itself changes for the commands after it.
 
 // note keeps what c changes for the commands after it on the line: the
-// directory (cd, pushd, popd) and the variables it sets.
-func (k *checker) note(c command) {
+// directory (cd, pushd, popd) and the variables it sets. It says whether that
+// is all c does, so that a job's --cwd and --env stand for it.
+func (k *checker) note(c command) bool {
 	words := c.words
 	for len(words) > 0 && (keywords[words[0].text] || words[0].text == "command" || words[0].text == "builtin") {
 		words = words[1:]
 	}
 	if len(words) == 0 || c.aside { // cd x &: in a shell of its own
-		return
+		return false
 	}
 	w := command{words: words}.texts()
 	switch {
@@ -42,12 +43,14 @@ func (k *checker) note(c command) {
 		if known {
 			k.dir, k.cdAt = d, d
 		}
+		return true
 	case w[0] == "popd":
 		if len(k.stack) == 0 || len(w) > 1 {
 			k.place = place{dir: k.dir, lost: true}
 			break
 		}
 		k.place, k.stack = k.stack[len(k.stack)-1], k.stack[:len(k.stack)-1]
+		return true
 	case w[0] == "export" || w[0] == "declare" || w[0] == "typeset" || assignment.MatchString(w[0]):
 		args, exports := w, w[0] == "export"
 		if !assignment.MatchString(w[0]) {
@@ -68,7 +71,8 @@ func (k *checker) note(c command) {
 		}
 		for _, a := range args {
 			if !assignment.MatchString(a) {
-				return // VAR=x cmd: for cmd alone
+				// VAR=x cmd: for cmd alone
+				return exports && !slices.ContainsFunc(args, func(a string) bool { return !slices.Contains(k.passed, a) })
 			}
 		}
 		for _, a := range args {
@@ -84,7 +88,9 @@ func (k *checker) note(c command) {
 				k.exported = append(k.exported, name)
 			}
 		}
+		return true
 	}
+	return false
 }
 
 var varRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)

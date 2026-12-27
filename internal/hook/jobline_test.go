@@ -425,3 +425,86 @@ jobs:
 		"python3 train.py; pytest -x --ff": "denied: takt run all",
 	})
 }
+
+// A refusal gives the command alone. Whoever ran that line had no report.txt,
+// and the next step read an old one: what is left out is said, never silent.
+func TestARefusalSaysWhatItLeavesOutOfTheLine(t *testing.T) {
+	dir := gitRepo(t, "webapp", map[string]string{"src/x": "", "names": "a\n", "takt.yml": `jobs:
+  py: { run: pytest, timeout: 45m, move: pytest }
+  js: { run: npm test, timeout: 45m, move: npm test }
+  e2e: { run: sh e2e.sh, move: sh e2e.sh }
+  bare: { run: sh bare.sh, here: true, move: sh bare.sh }
+`})
+	const redirection, pipe, commands = "the redirection", "the pipe", "the other commands"
+	for cmd, left := range map[string]string{
+		"pytest -v > report.txt 2>&1; python3 parse.py report.txt": redirection + " and " + commands,
+		"npm ci && npm test -- --bail && npm run build":            commands,
+		"pytest -v":                        "",
+		"pytest -v > report.txt":           redirection,
+		"pytest -v &> report.txt":          redirection,
+		"> report.txt pytest -v":           redirection,
+		"pytest -v 2>/dev/null":            redirection,
+		"pytest -v | tail -5":              pipe,
+		"pytest -v 2>&1 | tee a | tail":    redirection + " and " + pipe,
+		"pytest -v 2>&1 | tail -5; ls":     redirection + ", " + pipe + " and " + commands,
+		"pytest -v > >(tee log)":           redirection,
+		"pytest -v || true":                commands,
+		`pytest -v; echo "exit=$?"`:        commands,
+		"pytest -v\nls":                    commands,
+		"if pytest -v; then ls; fi":        commands,
+		"for i in 1 2; do pytest -v; done": commands,
+		"(pytest -v; ls) > out":            commands,
+		"source env.sh && pytest -v":       commands,
+		"sh e2e.sh a.spec.js > out":        redirection,
+		"sh bare.sh > out":                 redirection,
+		"sh bare.sh":                       "",
+		// The suggestion has these: --cwd, --env, sh -c '... < names'.
+		"cd . && pytest -v":                  "",
+		"cd . && pytest -v && cd ..":         "",
+		"export CI=1; pytest -v":             "",
+		"X=1; export X; pytest -v":           "",
+		"CI=1 pytest -v":                     "",
+		"{ pytest -v; }":                     "",
+		"pytest -v < names":                  "",
+		"pytest -v < /dev/null":              "",
+		"cat names | pytest -v":              "",
+		"cat names | sort | pytest -v > out": redirection,
+		"ls; cat names | pytest -v | tail":   pipe + " and " + commands,
+		"cat names | pytest -v < /dev/null":  commands,
+		"npm test > out -- --bail; ls":       redirection + " and " + commands,
+		"diff <(ls a) <(ls b); pytest -v":    commands,
+		"pytest -v <(cat names)":             "",
+		// In a shell of its own, in it and around it.
+		"bash -c 'pytest -v > report.txt'":                  redirection,
+		"bash -c 'pytest -v | tail' > out":                  redirection + " and " + pipe,
+		"bash -c 'npm ci && npm test'; ls":                  commands,
+		"bash -c 'npm test'":                                "",
+		"bash <<'EOF'\nset -e\nnpm test\nEOF":               commands,
+		"bash <<'EOF'\nnpm test\nEOF":                       "",
+		"cat names | xargs -I{} sh -c 'ls {}; npm test {}'": "",
+	} {
+		got := answerTo(t, cmd, dir)
+		if !strings.HasPrefix(got, "denied: ") {
+			t.Errorf("%s: not refused: %s", cmd, got)
+			continue
+		}
+		_, rest, said := strings.Cut(got, "Left out here: ")
+		what, _, _ := strings.Cut(rest, " of your line. Add what you still need. ")
+		if said != (left != "") || what != left {
+			t.Errorf("%s: says %q is left out, want %q", cmd, what, left)
+		}
+	}
+	// A command without a job that is given input too.
+	if got := answerTo(t, "cat names | cargo test > out", dir); !strings.Contains(got, "reads a pipe") || !strings.Contains(got, "Left out here: the redirection of your line. ") {
+		t.Errorf("with input: %s", got)
+	}
+	// So does hook: deny. A line rewritten in place keeps all of it.
+	const line, want = "cargo test 2>&1 | tail -5; ls", "Left out here: the redirection, the pipe and the other commands of your line. "
+	if got := answerTo(t, line, dir); got != `takt run --name "webapp: cargo test" --from-hook command -- cargo test 2>&1 | tail -5; ls` {
+		t.Errorf("moved: %s", got)
+	}
+	writeFiles(t, dir, map[string]string{"takt.yml": "hook: deny\n"})
+	if got := answerTo(t, line, dir); !strings.Contains(got, want) {
+		t.Errorf("hook: deny: %s", got)
+	}
+}
