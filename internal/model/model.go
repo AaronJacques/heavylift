@@ -1143,7 +1143,8 @@ type Job struct {
 	Step       string  `json:"step,omitempty"`
 	RunSec     float64 `json:"run_sec,omitempty"`
 	SizingHint string  `json:"sizing_hint,omitempty"`
-	// FailHints include recovery advice for missing artifacts.
+	// FailHints include recovery advice for missing artifacts, and, for a job
+	// that passed, which of its artifacts brought no file back.
 	FailHints  []string  `json:"fail_hints,omitempty"`
 	AttachedTo string    `json:"attached_to,omitempty"`
 	LogPath    string    `json:"log_path,omitempty"`

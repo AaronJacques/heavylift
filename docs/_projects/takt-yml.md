@@ -87,7 +87,7 @@ Flags on the command line win over a job's keys. `--feature`, `--env`, `--artifa
 
 ## Artifacts
 
-`artifacts` and `--artifact` take paths, globs and folders, relative to the folder the job was submitted from. A folder brings back every file in it, however deep. `**` goes no deeper than `*`, so name the folder instead. An empty folder doesn't come back.
+`artifacts` and `--artifact` take paths, globs and folders, relative to the folder the job was submitted from. A folder brings back every file in it, however deep. `**` goes no deeper than `*`, so name the folder instead. An empty folder doesn't come back. When an artifact brings no file back, the job's log names it, and for a job that passed `takt run` and `takt wait` do too.
 
 A link comes back as the file it leads to, when that file is in the checkout. A link that leads out of the checkout brings nothing back, and neither does one with an absolute path, wherever it leads.
 

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -165,6 +166,93 @@ func TestArtifactsThatExcludeKeepsAreNotMissing(t *testing.T) {
 				t.Errorf("the log says %s", log)
 			}
 		})
+	}
+}
+
+// An artifact that brought no file is said in the job's log, whatever its
+// worker is, and by a job that passed in its result as well, which takt wait
+// and an agent's MCP show without the log. The jobs that shared the run say it
+// too. A job that failed often made no report, so only its log says it.
+func TestAnArtifactThatBroughtNothingIsSaid(t *testing.T) {
+	const said = "no file came back for artifact "
+	for name, c := range map[string]struct {
+		patterns []string
+		files    map[string]string
+		err      error
+		exit     int
+		log      string // "" for no such line
+	}{
+		"each brought one":   {[]string{"out.txt", "tb/", "tb/*"}, map[string]string{"out.txt": "x", "tb/train/events.1": "e"}, nil, 0, ""},
+		"a folder didn't":    {[]string{"out.txt", "tb"}, map[string]string{"out.txt": "x"}, nil, 0, said + "tb"},
+		"nothing came":       {[]string{"tb/**"}, nil, nil, 0, said + "tb/**"},
+		"two didn't":         {[]string{"a", "out.txt", "b"}, map[string]string{"out.txt": "x"}, nil, 0, "no file came back for artifacts a, b"},
+		"it failed":          {[]string{"out.txt", "tb"}, map[string]string{"out.txt": "x"}, nil, 1, said + "tb"},
+		"they didn't arrive": {[]string{"tb"}, nil, errors.New("no such checkout"), 0, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var data []byte
+			if c.files != nil {
+				data = artifactsTar(t, c.files)
+			}
+			gate := make(chan struct{})
+			_, co, _, j := passedRunOf(t, newFakeWorker(), time.Hour, func(j *model.Job) { j.Artifacts = c.patterns },
+				func(context.Context, int) ([]byte, error) { <-gate; return data, c.err }, worker.ExecResult{ExitCode: c.exit})
+			shares := j
+			shares.ID, shares.AttachedTo, shares.WorkDir = "20261201-190412-d0c5fd09", j.ID, t.TempDir()
+			if err := co.store.SaveJob(shares); err != nil {
+				t.Fatal(err)
+			}
+			close(gate)
+			want, state := []string(nil), model.StateFailed
+			if c.exit == 0 {
+				state = model.StateDone
+				if c.log != "" {
+					want = []string{c.log}
+				}
+			}
+			for _, id := range []string{j.ID, shares.ID} {
+				if done := jobIn(t, co, id, state, 20*time.Second); !slices.Equal(done.FailHints, want) {
+					t.Errorf("%s: hints %q, want %q", id, done.FailHints, want)
+				}
+			}
+			log, err := os.ReadFile(j.LogPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.log == "" && strings.Contains(string(log), "no file came back") || !strings.Contains(string(log), "\ntakt: "+c.log) {
+				t.Errorf("the log says %s, want %q", log, c.log)
+			}
+		})
+	}
+}
+
+// A file that exclude keeps from being written did come back: the log says why
+// it isn't there, and not that it never came.
+func TestAnArtifactThatExcludeKeepsDidComeBack(t *testing.T) {
+	app := gitRepo(t, map[string]string{"takt.yml": "exclude: prod.json\n", "prod.json": "the real one\n"})
+	data := artifactsTar(t, map[string]string{"prod.json": "{}", "out.txt": "x"})
+	_, c, _, j := passedRunOf(t, newFakeWorker(), time.Hour, func(j *model.Job) {
+		j.Submitter, j.WorkDir, j.Artifacts = "", app, []string{"out.txt", "prod.json", "tb"}
+	}, func(context.Context, int) ([]byte, error) { return data, nil })
+	done := jobIn(t, c, j.ID, model.StateDone, 20*time.Second)
+	if want := []string{"no file came back for artifact tb"}; !slices.Equal(done.FailHints, want) {
+		t.Errorf("hints %q, want %q", done.FailHints, want)
+	}
+}
+
+// Which patterns brought something is judged by the names that came back, as
+// the worker matched them.
+func TestWhichArtifactsBroughtNothing(t *testing.T) {
+	data := artifactsTar(t, map[string]string{"out/m.txt": "m", "out/tb/train/events.1": "e", "with space/16.txt": "x"})
+	for _, p := range []string{"out", "out/", "./out", "/out/m.txt", "out/*", "out/**", "o*/tb", "out/tb/*", "out/*/train/events.?", "with space", ".", `out\tb`, `out\*.txt`} {
+		if got := broughtNothing([]string{p}, data); got != "" {
+			t.Errorf("%s: %q", p, got)
+		}
+	}
+	for _, p := range []string{"m.txt", "**/events.1", "out/*.xml", "out2/tb", "../out", "Out"} {
+		if got, want := broughtNothing([]string{p, "out", p}, data), "no file came back for artifact "+p; got != want {
+			t.Errorf("%s: %q, want %q", p, got, want)
+		}
 	}
 }
 

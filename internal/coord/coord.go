@@ -1978,10 +1978,14 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 func (c *Coordinator) collectAndFinish(ctx context.Context, j model.Job, m model.Machine, res model.RunResult, logFile io.Writer) {
 	j.Result = &res
 	if res.ExitCode == 0 {
-		_, artifacts, _ := c.bringBackArtifacts(ctx, m, j, logFile)
-		if !c.isStopping() {
-			c.finishAs(j, m, res, artifacts)
+		_, artifacts, nothing := c.bringBackArtifacts(ctx, m, j, nil, logFile)
+		if c.isStopping() {
+			return
 		}
+		if nothing != "" {
+			c.updateRun(j, func(latest *model.Job) { latest.FailHints = []string{nothing} })
+		}
+		c.finishAs(j, m, res, artifacts)
 		return
 	}
 	artifacts, wanted, hints := c.failedRunArtifacts(ctx, m, j, logTail(j.LogPath, 64<<10), logFile)

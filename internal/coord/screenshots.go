@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -53,18 +54,22 @@ func screenshotPaths(log string) []string {
 // over a link that drops.
 var ArtifactRetryFor = 10 * time.Minute
 
-// bringBackArtifacts collects j's artifacts from m, says in its log what
-// came back, and returns the files and the tarball for the jobs attached
-// to it. When they don't come back, the job says so (ArtifactsMissing).
-func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j model.Job, logFile io.Writer) (collected []string, data []byte, err error) {
+// bringBackArtifacts collects j's artifacts from m, and shots, which its log
+// names, says in its log what came back, and returns the files and the tarball
+// for the jobs attached to it. When they don't come back, the job says so
+// (ArtifactsMissing). nothing says which of j's artifacts brought no file, ""
+// when each brought one.
+func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j model.Job, shots []string, logFile io.Writer) (collected []string, data []byte, nothing string) {
+	declared := j.Artifacts
+	j.Artifacts = slices.Concat(declared, shots)
 	if len(j.Artifacts) == 0 || j.Here || j.WorkDir == "" {
-		return nil, nil, nil
+		return nil, nil, ""
 	}
 	ctx, cancel := c.commandEnded(ctx, j)
 	defer cancel()
 	collected, kept, data, err := c.collectOverLink(ctx, m, j, logFile)
 	if c.isStopping() {
-		return nil, nil, err // the next coordinator attaches again and collects them
+		return nil, nil, "" // the next coordinator attaches again and collects them
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(logFile, "\ntakt: warning collecting artifacts: %v\n", err)
@@ -79,7 +84,52 @@ func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j
 	case len(collected) > 0:
 		_, _ = fmt.Fprintf(logFile, "\ntakt: collected %d artifact(s): %s\n", len(collected), strings.Join(collected, ", "))
 	}
-	return collected, data, err
+	if err == nil || errors.As(err, new(keptFiles)) {
+		if nothing = broughtNothing(declared, data); nothing != "" {
+			_, _ = fmt.Fprintf(logFile, "\ntakt: %s\n", nothing)
+		}
+	}
+	return collected, data, nothing
+}
+
+// broughtNothing says which of a job's artifact patterns no file in data, the
+// tarball that came back, is there for: neither a match itself nor in a folder
+// that is. It gives no reason, as the worker's answer has none. What exclude
+// keeps from being written did come back.
+func broughtNothing(patterns []string, data []byte) string {
+	names, err := artifactNames(data)
+	if err != nil {
+		return ""
+	}
+	came := map[string]bool{} // the files, and the folders they are in
+	for _, n := range names {
+		for n = filepath.ToSlash(n); !came[n]; n = path.Dir(n) {
+			came[n] = true
+		}
+	}
+	var none []string
+	for _, p := range patterns {
+		// Workers take /out for ./out, and a Windows one \ for a slash.
+		if !matchesAny(path.Clean("./"+p), came) && !matchesAny(path.Clean("./"+strings.ReplaceAll(p, `\`, "/")), came) && !slices.Contains(none, p) {
+			none = append(none, p)
+		}
+	}
+	switch len(none) {
+	case 0:
+		return ""
+	case 1:
+		return "no file came back for artifact " + none[0]
+	}
+	return "no file came back for artifacts " + strings.Join(none, ", ")
+}
+
+func matchesAny(pattern string, names map[string]bool) bool {
+	for n := range names {
+		if ok, _ := path.Match(pattern, n); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // commandEnded records that j's command ended, and how (j.Result), and its
@@ -165,9 +215,9 @@ func (c *Coordinator) failedRunArtifacts(ctx context.Context, m model.Machine, j
 	if len(wanted) == 0 {
 		return nil, nil, nil
 	}
-	aj := j
-	aj.Artifacts = wanted
-	collected, data, _ := c.bringBackArtifacts(ctx, m, aj, logFile)
+	// What it declared and didn't make is only in its log: a run that fails
+	// often makes no report.
+	collected, data, _ := c.bringBackArtifacts(ctx, m, j, wanted[len(j.Artifacts):], logFile)
 	var missing []string
 	for _, s := range shots {
 		if !slices.Contains(collected, s) {

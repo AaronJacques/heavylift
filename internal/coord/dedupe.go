@@ -243,6 +243,7 @@ func endedAs(aj, orig model.Job) model.Job {
 	if len(aj.Artifacts) > 0 {
 		aj.ArtifactsMissing = orig.ArtifactsMissing
 	}
+	aj.FailHints = orig.FailHints
 	if orig.Reason != "" {
 		aj.Reason = orig.Reason + " (in job " + orig.ID + ", whose run it shared)"
 	}
