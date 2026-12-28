@@ -95,15 +95,20 @@ func (c *Coordinator) lidChanged(m model.Machine) {
 		return
 	}
 	n, _, _ := c.requeueFrom(m, m.Name+"'s lid was closed; back to the queue", RequeueStopWait)
-	fmt.Fprintf(os.Stderr, "takt: %s's lid was closed; it is asleep and takes no jobs until it opens (%d running job(s) went back to the queue)\n", m.Name, n)
+	fmt.Fprintf(os.Stderr, "takt: %s's lid was closed; it is asleep and takes no jobs until it opens (stopping %d running job(s) to put them back in the queue)\n", m.Name, n)
 	if n > 0 {
-		jobs := "its running job went"
-		if n > 1 {
-			jobs = fmt.Sprintf("its %d running jobs went", n)
-		}
-		_, _ = c.addEvent(m.Name, WorkerEvent{Kind: "sleep", Text: fmt.Sprintf("%s's lid was closed, so %s back to the queue; it takes jobs again once its lid opens", m.Name, jobs)})
+		_, _ = c.addEvent(m.Name, WorkerEvent{Kind: "sleep", Text: fmt.Sprintf("%s's lid was closed, so %s; %s takes jobs again once its lid opens", m.Name, stoppingWords(n), m.Name)})
 	}
 	c.triggerTick()
+}
+
+// stoppingWords says what happens to the n jobs of a machine that sleeps. They
+// aren't back in the queue yet: one whose end the machine can't confirm stays.
+func stoppingWords(n int) string {
+	if n == 1 {
+		return "Takt is stopping its running job to put it back in the queue"
+	}
+	return fmt.Sprintf("Takt is stopping its %d running jobs to put them back in the queue", n)
 }
 
 // A worker that hears its machine is about to sleep (a Linux worker, from
@@ -151,13 +156,9 @@ func (c *Coordinator) setAsleep(name string, asleep bool, now time.Time) {
 		return
 	}
 	n, _, _ := c.requeueFrom(m, m.Name+" went to sleep; back to the queue to run elsewhere", RequeueStopWait)
-	fmt.Fprintf(os.Stderr, "takt: %s is going to sleep (%d running job(s) went back to the queue)\n", name, n)
+	fmt.Fprintf(os.Stderr, "takt: %s is going to sleep (stopping %d running job(s) to put them back in the queue)\n", name, n)
 	if n > 0 {
-		jobs := "its running job went"
-		if n > 1 {
-			jobs = fmt.Sprintf("its %d running jobs went", n)
-		}
-		_, _ = c.addEvent(m.Name, WorkerEvent{Kind: "sleep", Text: fmt.Sprintf("%s went to sleep, so %s back to the queue to run elsewhere", m.Name, jobs)})
+		_, _ = c.addEvent(m.Name, WorkerEvent{Kind: "sleep", Text: fmt.Sprintf("%s went to sleep, so %s", m.Name, stoppingWords(n))})
 	}
 	c.triggerTick()
 }

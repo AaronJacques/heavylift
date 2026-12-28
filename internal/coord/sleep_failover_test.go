@@ -97,7 +97,7 @@ func TestGoingToSleepSendsItsRunningJobToAnotherMachine(t *testing.T) {
 	}
 	events, _ := c.store.ListEvents(100)
 	if !slices.ContainsFunc(events, func(e model.Event) bool {
-		return e.Machine == sleeper && strings.Contains(e.Text, "went to sleep")
+		return e.Machine == sleeper && e.Text == sleeper+" went to sleep, so Takt is stopping its running job to put it back in the queue"
 	}) {
 		t.Fatalf("no event says %s went to sleep: %+v", sleeper, events)
 	}

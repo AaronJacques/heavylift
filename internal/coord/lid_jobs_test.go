@@ -82,9 +82,12 @@ func TestClosingALidSendsItsRunningJobToAnotherMachine(t *testing.T) {
 	events, _ := c.store.ListEvents(100)
 	found := false
 	for _, e := range events {
-		found = found || (e.Machine == closed && strings.Contains(e.Text, "lid was closed"))
+		found = found || (e.Machine == closed && e.Text == closed+"'s lid was closed, so Takt is stopping its running job to put it back in the queue; "+closed+" takes jobs again once its lid opens")
 	}
 	if !found {
 		t.Fatalf("no event says %s's lid was closed: %+v", closed, events)
+	}
+	if got, want := stoppingWords(2), "Takt is stopping its 2 running jobs to put them back in the queue"; got != want {
+		t.Errorf("of two jobs it says %q, want %q", got, want)
 	}
 }
