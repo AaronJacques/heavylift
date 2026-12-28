@@ -93,23 +93,13 @@ func wslExitCode(ctx context.Context, err error) int {
 	return -1
 }
 
-var (
-	wslMu   sync.Mutex
-	wslLast wslReading
-)
+var wslLast wslReading
 
 func detectWSLHost() wslHost { return detectWSLHostFresh(false) }
 
 // detectWSLHostFresh reads what this machine has for WSL 2, at most every
 // few minutes, kept in the worker's memory; fresh reads it again now.
-func detectWSLHostFresh(fresh bool) wslHost {
-	wslMu.Lock()
-	defer wslMu.Unlock()
-	if !fresh && time.Now().Before(wslLast.next) {
-		return wslLast.host
-	}
-	return wslLast.take(readWSLHost(), time.Now())
-}
+func detectWSLHostFresh(fresh bool) wslHost { return wslLast.get(fresh, readWSLHost) }
 
 func readWSLHost() wslHost {
 	var h wslHost
