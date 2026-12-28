@@ -303,7 +303,7 @@ Ask the hook what it would do. This runs nothing, and works before this computer
 ```sh
 ask() {
   cmd=$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')
-  out=$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"%s","tool_input":{"command":"%s"}}' "$PWD" "$cmd" |
+  out=$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"%s","tool_input":{"command":"%s"}}' "$(pwd -W 2>/dev/null || pwd)" "$cmd" |
     TAKT_STATE_DIR=/nonexistent takt hook pre-tool)
   case "$out" in
     '') printf '%s: stays here\n' "$1" ;;

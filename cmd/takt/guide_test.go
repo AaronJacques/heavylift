@@ -248,9 +248,14 @@ npx jest -t "a\\.b" && echo "<ok>": takt run --name "` + name + `: a\\" --from-h
 grep -c "a\"b" x.txt: stays here
 python3 train.py --epochs 1 < in.txt: refused
 `
+	// From a file: as an argument, Git Bash gets it without some of its \.
+	file := filepath.Join(bin, "ask.sh")
+	if err := os.WriteFile(file, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, sh := range guideShells(t) {
-		cmd := exec.Command(sh, "-c", script)
-		cmd.Dir, cmd.Env = dir, append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "TAKT_JOB_ID=", "TAKT_HOOK=", "TAKT_SCRATCH=off")
+		cmd := exec.Command(sh, filepath.ToSlash(file))
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "TAKT_JOB_ID=", "TAKT_HOOK=", "TAKT_SCRATCH=off")
 		out, err := cmd.CombinedOutput()
 		if got := string(out); err != nil || got != want {
 			t.Errorf("%s: %v\n%s\nwant\n%s", sh, err, got, want)
