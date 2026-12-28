@@ -449,6 +449,15 @@ func (c *Coordinator) waitForWorker(ctx context.Context, m model.Machine, start 
 	return 0, fmt.Errorf("%s didn't come back within %s after the wake packet", name, WakeTimeout)
 }
 
+// trafficNote is the note of a machine that any network traffic wakes. That
+// matters only once Takt puts it to sleep: it is so on most Windows PCs.
+func trafficNote(m model.Machine) (model.ReadyItem, bool) {
+	if !m.AutoSleep || m.CommandPower || m.Power == nil || m.Power.TrafficWakes == "" {
+		return model.ReadyItem{}, false
+	}
+	return model.ReadyItem{What: "Wake-on-LAN", Detail: m.Power.TrafficWakes, Fix: m.Power.TrafficFix, Info: true}, true
+}
+
 // SetAutoSleep turns auto-sleep on or off for a machine and logs who asked
 // ("the dashboard", "the CLI or MCP"): a machine whose sleep must stay off
 // had it turned back on twice, and nothing said by what.

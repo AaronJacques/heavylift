@@ -35,6 +35,13 @@ type Info struct {
 	SleepsItself bool `json:"sleeps_itself,omitempty"`
 	IdleSleepMin int  `json:"idle_sleep_min,omitempty"`
 
+	// TrafficWakes says that network traffic other than a magic packet can
+	// wake it too, and why, and TrafficFix what turns that off (a Windows
+	// machine). It stops nothing: the machine sleeps, only not for long on a
+	// busy network.
+	TrafficWakes string `json:"traffic_wakes,omitempty"`
+	TrafficFix   string `json:"traffic_fix,omitempty"`
+
 	// Virtual names the hypervisor of a virtual machine (kvm, vmware): a
 	// cloud VM that no magic packet wakes, so Takt neither sleeps it nor
 	// offers Wake-on-LAN fixes for it.

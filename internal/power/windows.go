@@ -24,6 +24,10 @@ type WindowsPower struct {
 	// *WakeOnMagicPacket driver setting): Enabled or Disabled, "" when its
 	// driver doesn't say.
 	MagicPacket string
+	// Pattern is the same for its *WakeOnPattern: any packet that matches a
+	// pattern Windows gave the adapter wakes the machine, and on a home
+	// network one does within seconds.
+	Pattern string
 	// CapsRead says the sleep states below were read (GetPwrCapabilities).
 	CapsRead bool
 	S3       bool // classic sleep (S3): the network card stays powered to wake it
@@ -78,6 +82,10 @@ func WindowsWake(info *Info, a WindowsAdapter, p WindowsPower) {
 	}
 	if len(reasons) == 0 {
 		info.Wakeable = true
+		if p.Pattern == "Enabled" && p.CapsRead && p.S3 { // Modern Standby keeps its connections up with it
+			info.TrafficWakes = "any network traffic can wake it (wake on pattern match is on for " + a.Name + "), so it may wake again seconds after it went to sleep; Takt's wake packet works without it"
+			info.TrafficFix = fmt.Sprintf("Set-NetAdapterPowerManagement -Name '%s' -WakeOnPattern Disabled (in PowerShell as administrator)", psQuote(a.Name))
+		}
 		return
 	}
 	info.Reason = strings.Join(reasons, "; ")
@@ -126,8 +134,21 @@ func windowsSuspend(info *Info, p WindowsPower) {
 // psQuote doubles the single quotes in s for a single-quoted PowerShell string.
 func psQuote(s string) string { return strings.ReplaceAll(s, "'", "''") }
 
+// adapterSetting is a driver setting of the adapter whose GUID is guid: keys
+// are the registry keys of all adapters', and read reads a value of one. ok
+// is false when the driver has no such setting.
+func adapterSetting(keys []string, guid, setting string, read func(key, name string) (string, error)) (value string, ok bool) {
+	for _, k := range keys {
+		if id, err := read(k, "NetCfgInstanceId"); err == nil && strings.EqualFold(id, guid) {
+			v, err := read(k, setting)
+			return v, err == nil
+		}
+	}
+	return "", false
+}
+
 // RegistryMagicPacket reads an adapter's *WakeOnMagicPacket driver
-// setting: "1" on, "0" off.
+// setting, or its *WakeOnPattern: "1" on, "0" off.
 func RegistryMagicPacket(v string, ok bool) string {
 	switch strings.TrimSpace(v) {
 	case "1":

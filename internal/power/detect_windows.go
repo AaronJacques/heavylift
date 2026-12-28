@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"os/exec"
-	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -41,6 +40,7 @@ func Detect() *Info {
 		out, err := hidden(exec.CommandContext(ctx, "powercfg.exe", "/devicequery", "wake_armed")).Output()
 		p.Armed, p.ArmedRead = string(out), err == nil
 		p.MagicPacket = RegistryMagicPacket(adapterKeyword(guid, "*WakeOnMagicPacket"))
+		p.Pattern = RegistryMagicPacket(adapterKeyword(guid, "*WakeOnPattern"))
 	}
 	WindowsWake(info, a, p)
 	return info
@@ -113,20 +113,15 @@ func adapterKeyword(guid, keyword string) (value string, ok bool) {
 	}
 	defer k.Close()
 	subs, _ := k.ReadSubKeyNames(-1)
-	for _, s := range subs {
-		sk, err := registry.OpenKey(k, s, registry.QUERY_VALUE)
+	return adapterSetting(subs, guid, keyword, func(sub, name string) (string, error) {
+		sk, err := registry.OpenKey(k, sub, registry.QUERY_VALUE)
 		if err != nil {
-			continue
+			return "", err
 		}
-		id, _, _ := sk.GetStringValue("NetCfgInstanceId")
-		if strings.EqualFold(id, guid) {
-			v, _, err := sk.GetStringValue(keyword)
-			sk.Close()
-			return v, err == nil
-		}
-		sk.Close()
-	}
-	return "", false
+		defer sk.Close()
+		v, _, err := sk.GetStringValue(name)
+		return v, err
+	})
 }
 
 // defaultAdapter is the adapter that is up and has a default gateway (the

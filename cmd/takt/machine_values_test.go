@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/power"
 )
 
 // takt machine set takes values beside its switches: a time, a number of
@@ -93,5 +94,23 @@ func TestMachineSetSubmitFlag(t *testing.T) {
 		if !strings.Contains(usage, want) {
 			t.Errorf("--trusted's help lacks %q: %s", want, usage)
 		}
+	}
+}
+
+// takt machine check says that any traffic wakes a machine, with the command
+// that ends it, whether auto-sleep is on yet or not: it stops nothing.
+func TestMachineCheckSaysWhenAnyTrafficWakesIt(t *testing.T) {
+	ms := model.MachineStatus{Machine: model.Machine{Name: "win-pc", Power: &power.Info{Wakeable: true, CanSuspend: true}}}
+	if got, want := checkedPower(ms), "takt: win-pc can auto-sleep\n"; got != want {
+		t.Errorf("said %q, want %q", got, want)
+	}
+	ms.Power.TrafficWakes, ms.Power.TrafficFix = "any network traffic can wake it", "Set-NetAdapterPowerManagement -Name 'Ethernet'"
+	ms.AutoSleepAfterSec = 1800
+	if got, want := checkedPower(ms), "takt: win-pc can auto-sleep, after 30 minutes idle\ntakt: any network traffic can wake it. Fix: Set-NetAdapterPowerManagement -Name 'Ethernet'\n"; got != want {
+		t.Errorf("said %q, want %q", got, want)
+	}
+	ms.SleepWhyNot = "it can't be woken over the network: no cable"
+	if got, want := checkedPower(ms), "takt: win-pc can't auto-sleep: it can't be woken over the network: no cable\n"; got != want {
+		t.Errorf("said %q, want %q", got, want)
 	}
 }

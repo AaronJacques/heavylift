@@ -44,6 +44,14 @@ Packets don't cross routers, so another awake machine on the same network sends 
 
 A [coordinator-only Mac](/add-machines/#a-mac-that-only-coordinates) sends the packets itself, to its own network, so put it on the network of the machines it wakes. A laptop that is only on the tailnet can then submit a job from anywhere, and the coordinator wakes the PC at home for it.
 
+### A Windows PC that wakes right after it sleeps
+
+Out of the box, most Windows network adapters wake the PC for any packet that matches a pattern Windows gave them (wake on pattern match), and on a home network one comes within seconds. `takt machine check win-pc` says when that is on for the adapter Takt wakes the PC through, and with auto-sleep on, `takt status` and the dashboard do too. Turn it off in PowerShell as administrator. Takt's own wake packet works without it:
+
+```powershell
+Set-NetAdapterPowerManagement -Name 'Ethernet' -WakeOnPattern Disabled
+```
+
 ### What setup changes
 
 Installing Takt for the whole machine makes auto-sleep possible on a worker, and leaves it off until you turn it on. The plan the installer shows before asking for a password says so.

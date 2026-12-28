@@ -2482,6 +2482,9 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 			}
 			item.Readiness = append(append([]model.ReadyItem(nil), item.Readiness...), model.ReadyItem{What: "SSH tunnel", Detail: detail, Info: true})
 		}
+		if note, ok := trafficNote(m); ok {
+			item.Readiness = append(slices.Clone(item.Readiness), note)
+		}
 		ms = append(ms, item)
 	}
 	sched.SortQueue(queued, now)

@@ -1793,6 +1793,23 @@ func runCapabilities(stateDir string, args []string) {
 	fmt.Print(coord.FormatCapabilities(caps))
 }
 
+// checkedPower is what takt machine check says of ms.
+func checkedPower(ms model.MachineStatus) string {
+	name := displayMachineName(ms.Machine)
+	if ms.SleepWhyNot != "" {
+		return fmt.Sprintf("takt: %s can't auto-sleep: %s\n", name, ms.SleepWhyNot)
+	}
+	after := ""
+	if ms.AutoSleepAfterSec != 0 {
+		after = ", after " + model.IdleWords(ms.SleepsAfter()) + " idle"
+	}
+	said := fmt.Sprintf("takt: %s can auto-sleep%s\n", name, after)
+	if p := ms.Power; p != nil && p.TrafficWakes != "" && !ms.CommandPower {
+		said += fmt.Sprintf("takt: %s. Fix: %s\n", p.TrafficWakes, p.TrafficFix)
+	}
+	return said
+}
+
 func runMachineSet(stateDir string, args []string) {
 	if len(args) >= 1 && args[0] == "setup-interactive" {
 		os.Exit(worker.RunSetupInteractive(args[1:]))
@@ -1807,15 +1824,7 @@ func runMachineSet(stateDir string, args []string) {
 		if err != nil {
 			fatal(machineErr(name, err))
 		}
-		if ms.SleepWhyNot != "" {
-			fmt.Printf("takt: %s can't auto-sleep: %s\n", displayMachineName(ms.Machine), ms.SleepWhyNot)
-			return
-		}
-		after := ""
-		if ms.AutoSleepAfterSec != 0 {
-			after = ", after " + model.IdleWords(ms.SleepsAfter()) + " idle"
-		}
-		fmt.Printf("takt: %s can auto-sleep%s\n", displayMachineName(ms.Machine), after)
+		fmt.Print(checkedPower(ms))
 		return
 	}
 	if len(args) == 0 || args[0] != "set" {

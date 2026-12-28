@@ -1,6 +1,7 @@
 package power
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -82,6 +83,78 @@ func TestWindowsWake(t *testing.T) {
 func TestRegistryMagicPacket(t *testing.T) {
 	if RegistryMagicPacket("0", true) != "Disabled" || RegistryMagicPacket("1", true) != "Enabled" || RegistryMagicPacket("", false) != "" {
 		t.Fatal("magic packet setting misread")
+	}
+}
+
+// With wake on pattern match on, as it is out of the box, any traffic wakes a
+// Windows machine that sleeps in S3. That is said with the command that turns
+// it off, and stops nothing.
+func TestWindowsSaysWhenAnyTrafficWakesIt(t *testing.T) {
+	on := WindowsPower{Armed: laptopArmed, ArmedRead: true, MagicPacket: "Enabled", Pattern: "Enabled", CapsRead: true, S3: true, StandbyNetwork: -1}
+	named := func(name string) WindowsAdapter { a := laptopEthernet; a.Name = name; return a }
+	with := func(change func(*WindowsPower)) WindowsPower { p := on; change(&p); return p }
+	for _, c := range []struct {
+		what  string
+		a     WindowsAdapter
+		p     WindowsPower
+		ready bool
+		says  bool
+	}{
+		{"on", laptopEthernet, on, true, true},
+		{"off", laptopEthernet, with(func(p *WindowsPower) { p.Pattern = "Disabled" }), true, false},
+		{"the driver has no such setting", laptopEthernet, with(func(p *WindowsPower) { p.Pattern = "" }), true, false},
+		{"Wi-Fi", WindowsAdapter{Name: "Wi-Fi", Description: laptopEthernet.Description, Wireless: true}, on, false, false},
+		{"Modern Standby", laptopEthernet, with(func(p *WindowsPower) { p.S3, p.ModernStandby, p.IdleSleepSec = false, true, 1800 }), true, false},
+		{"it may wake nothing", laptopEthernet, with(func(p *WindowsPower) { p.Armed = "" }), false, false},
+		{"an apostrophe", named("Dev's LAN"), on, true, true},
+	} {
+		info := &Info{}
+		WindowsWake(info, c.a, c.p)
+		if info.Ready() != c.ready {
+			t.Errorf("%s: ready %v, want %v: %+v", c.what, info.Ready(), c.ready, info)
+		}
+		if !c.says {
+			if info.TrafficWakes != "" || info.TrafficFix != "" {
+				t.Errorf("%s: says %q, fix %q", c.what, info.TrafficWakes, info.TrafficFix)
+			}
+			continue
+		}
+		if want := "any network traffic can wake it (wake on pattern match is on for " + c.a.Name + "), "; !strings.HasPrefix(info.TrafficWakes, want) {
+			t.Errorf("%s: says %q, want %q", c.what, info.TrafficWakes, want)
+		}
+		if want := "Set-NetAdapterPowerManagement -Name '" + strings.ReplaceAll(c.a.Name, "'", "''") + "' -WakeOnPattern Disabled "; !strings.HasPrefix(info.TrafficFix, want) {
+			t.Errorf("%s: fix %q, want %q", c.what, info.TrafficFix, want)
+		}
+	}
+}
+
+// A PC with two adapters, seen: the setting is off on the one Takt wakes it
+// through and on for the other, whose traffic is no concern of Takt's.
+func TestOnlyTheAdapterTaktWakesThroughCounts(t *testing.T) {
+	const wakes, other = "{11111111-AAAA-4000-8000-000000000001}", "{11111111-AAAA-4000-8000-000000000002}"
+	class := map[string]map[string]string{
+		"0000": {"NetCfgInstanceId": wakes, "*WakeOnPattern": "0", "*WakeOnMagicPacket": "1"},
+		"0001": {}, // a filter driver's: neither an id nor settings
+		"0002": {"NetCfgInstanceId": other, "*WakeOnPattern": "1", "*WakeOnMagicPacket": "1"},
+		"0003": {"NetCfgInstanceId": "{11111111-AAAA-4000-8000-000000000003}"},
+	}
+	read := func(key, name string) (string, error) {
+		if v, ok := class[key][name]; ok {
+			return v, nil
+		}
+		return "", errors.New("no such value")
+	}
+	for _, order := range [][]string{{"0000", "0001", "0002", "0003"}, {"0003", "0002", "0001", "0000"}} {
+		for guid, says := range map[string]bool{wakes: false, strings.ToLower(wakes): false, other: true, class["0003"]["NetCfgInstanceId"]: false, "": false} {
+			p := WindowsPower{Armed: laptopArmed, ArmedRead: true, CapsRead: true, S3: true}
+			p.MagicPacket = RegistryMagicPacket(adapterSetting(order, guid, "*WakeOnMagicPacket", read))
+			p.Pattern = RegistryMagicPacket(adapterSetting(order, guid, "*WakeOnPattern", read))
+			info := &Info{}
+			WindowsWake(info, laptopEthernet, p)
+			if !info.Ready() || (info.TrafficWakes != "") != says {
+				t.Errorf("%s in %v: ready %v, says %q, want a note %v", guid, order, info.Ready(), info.TrafficWakes, says)
+			}
+		}
 	}
 }
 

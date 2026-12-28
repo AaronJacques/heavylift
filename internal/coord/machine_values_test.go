@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -236,5 +237,45 @@ func TestMachineValuesSurviveARestart(t *testing.T) {
 	m, ok, _ := c.store.GetMachine("gpubox")
 	if !ok || m.SleepsAfter() != time.Hour || sched.KeepCores(m) != 4 || sched.KeepMemMB(m) != 8192 {
 		t.Fatalf("after a restart: sleeps after %s, keeps %d cores and %d MB", m.SleepsAfter(), sched.KeepCores(m), sched.KeepMemMB(m))
+	}
+}
+
+// Most Windows PCs wake on any network traffic. Their card says so once Takt
+// puts them to sleep, and not before.
+func TestTheTrafficNoteNeedsAutoSleep(t *testing.T) {
+	m := model.Machine{Name: "win-pc", Online: true, Cores: 8, MemTotalMB: 16384, LastProbeAt: time.Now(), Readiness: []model.ReadyItem{{What: "Sleep", Info: true}},
+		Power: &power.Info{Wakeable: true, CanSuspend: true, TrafficWakes: "any network traffic can wake it", TrafficFix: "Set-NetAdapterPowerManagement"}}
+	note := model.ReadyItem{What: "Wake-on-LAN", Detail: "any network traffic can wake it", Fix: "Set-NetAdapterPowerManagement", Info: true}
+	for name, k := range map[string]struct {
+		change func(*model.Machine)
+		says   bool
+	}{
+		"auto-sleep on":          {func(m *model.Machine) { m.AutoSleep = true }, true},
+		"auto-sleep off":         {func(m *model.Machine) {}, false},
+		"only its wake packet":   {func(m *model.Machine) { m.AutoSleep, m.Power = true, &power.Info{Wakeable: true, CanSuspend: true} }, false},
+		"commands turn it off":   {func(m *model.Machine) { m.AutoSleep, m.CommandPower = true, true }, false},
+		"its worker says little": {func(m *model.Machine) { m.AutoSleep, m.Power = true, nil }, false},
+	} {
+		c, err := New(Config{StateDir: t.TempDir()}) // one of its own: a machine keeps its switches
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		m := m
+		k.change(&m)
+		if err := c.store.UpsertMachine(m); err != nil {
+			t.Fatal(err)
+		}
+		st, err := c.Status()
+		if err != nil || len(st.Machines) != 1 {
+			t.Fatalf("%s: %+v %v", name, st.Machines, err)
+		}
+		want := m.Readiness
+		if k.says {
+			want = append(slices.Clone(want), note)
+		}
+		if got := st.Machines[0].Readiness; !slices.Equal(got, want) {
+			t.Errorf("%s: notes %+v, want %+v", name, got, want)
+		}
 	}
 }
