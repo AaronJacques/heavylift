@@ -87,6 +87,9 @@ func Calls(name string) map[string]link.Command {
 			if len(unsure) > 0 {
 				_ = json.NewEncoder(out).Encode(unsure)
 			}
+			if err == nil {
+				jobsAwake.stopped(args[0])
+			}
 			return nil, err
 		},
 		// reap: stop job processes the coordinator no longer runs.

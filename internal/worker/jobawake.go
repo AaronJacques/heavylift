@@ -53,8 +53,8 @@ func awakeSteps(held bool, holders int, lidSleeps bool) (tell []uintptr, now boo
 // jobRun is what the worker knows of a job attempt for its hold.
 type jobRun struct {
 	running   bool
-	ended     time.Time // when it wrote its result; zero for one that was stopped
-	collected time.Time // when the coordinator had been sent all of it
+	ended     time.Time // when it wrote its result, which one that was stopped may have too
+	collected time.Time // when the coordinator had been sent all of it that it comes for
 }
 
 // needsAwake says whether Windows stays awake for the attempt at now.
@@ -141,13 +141,14 @@ func (h *jobHold) look(now time.Time) {
 }
 
 // answered notes that the coordinator was sent the attempt's result res: all
-// there is, unless it comes for artifacts next.
+// there is, unless it comes for artifacts next. It doesn't for a job that its
+// memory cap ended, which runs again or is lost.
 func (h *jobHold) answered(jobID string, attempt int, res ExecResult) {
 	if !h.on {
 		return
 	}
 	var req ExecRequest
-	if res.InfraError == "" && readNativeRequest(JobRuntimeDir(jobID, attempt), &req) == nil && len(req.Artifacts) > 0 && req.SnapshotRef != "" {
+	if res.InfraError == "" && !IsCapHit(res.FailReason) && readNativeRequest(JobRuntimeDir(jobID, attempt), &req) == nil && len(req.Artifacts) > 0 && req.SnapshotRef != "" {
 		return
 	}
 	h.sent(AttemptKey(jobID, attempt))
@@ -159,6 +160,17 @@ func (h *jobHold) sentArtifacts(jobID string) {
 		return
 	}
 	if dir, last := lastAttempt(jobRuntimeDirs(sanitizeUnit(jobID), -1)); last >= 0 {
+		h.sent(filepath.Base(dir))
+	}
+}
+
+// stopped notes that the coordinator had the job stopped: it wants nothing of
+// any attempt of it, though a runner that was stopped may write a result.
+func (h *jobHold) stopped(jobID string) {
+	if !h.on {
+		return
+	}
+	for _, dir := range jobRuntimeDirs(sanitizeUnit(jobID), -1) {
 		h.sent(filepath.Base(dir))
 	}
 }

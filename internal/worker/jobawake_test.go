@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -124,8 +125,12 @@ func TestTheWorkerHoldsWindowsAwakeUntilAJobIsCollected(t *testing.T) {
 			[]at{{30 * time.Second, true}, {2 * time.Minute, false}}},
 		"nobody collects those of a job that timed out": {declares, gone, now, func(h *jobHold) { h.answered(id, 0, ExecResult{InfraError: TimedOut}) },
 			[]at{{30 * time.Second, true}, {2 * time.Minute, false}}},
-		"nor those of a --here job": {here, gone, now, func(h *jobHold) { h.answered(id, 0, ExecResult{}) }, []at{{30 * time.Second, true}, {2 * time.Minute, false}}},
-		"no coordinator started it": {ExecRequest{JobID: "local-1796294501"}, os.Getpid(), time.Time{}, nil, []at{{0, false}}},
+		"nor those of one that hit its memory cap": {declares, gone, now, func(h *jobHold) {
+			h.answered(id, 0, ExecResult{ExitCode: 137, FailReason: capReason(4096, "")})
+		}, []at{{30 * time.Second, true}, {2 * time.Minute, false}}},
+		"nor anything of one it stopped": {declares, gone, now, func(h *jobHold) { h.stopped(id) }, []at{{30 * time.Second, true}, {2 * time.Minute, false}}},
+		"nor those of a --here job":      {here, gone, now, func(h *jobHold) { h.answered(id, 0, ExecResult{}) }, []at{{30 * time.Second, true}, {2 * time.Minute, false}}},
+		"no coordinator started it":      {ExecRequest{JobID: "local-1796294501"}, os.Getpid(), time.Time{}, nil, []at{{0, false}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, held := windowsHold(t)
@@ -177,6 +182,33 @@ func TestTheCoordinatorsCallsSayWhatItHasOfAJob(t *testing.T) {
 		call(t, "attach", nil, id, "0", "0")
 		if jobsAwake.look(later()); *held {
 			t.Error("Windows is held awake after its result was sent")
+		}
+	})
+	t.Run("stop", func(t *testing.T) {
+		const id = "20991231-000000-0000a3a3"
+		h, held := windowsHold(t)
+		attemptOf(t, ExecRequest{JobID: id}, 1<<30, time.Now())
+		if h.look(time.Now()); !*held {
+			t.Fatal("Windows isn't held awake for a result nobody has")
+		}
+		call(t, "stop", nil, id)
+		if h.look(later()); *held {
+			t.Error("Windows is held awake for a job that was cancelled")
+		}
+	})
+	t.Run("artifacts that couldn't be packed", func(t *testing.T) {
+		const id = "20991231-000000-0000a3a4"
+		h, held := windowsHold(t)
+		attemptOf(t, ExecRequest{JobID: id, RepoID: "r1", SnapshotRef: "refs/takt/snap-1", Artifacts: []string{"out"}}, 1<<30, time.Now())
+		if err := os.WriteFile(filepath.Join(JobRuntimeDir(id, 0), artifactsPack+packFailedSuffix), []byte("no space left"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := calls["collect-artifacts"](context.Background(), []string{"r1", id, "", "out"}, nil, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "no space left") {
+			t.Errorf("the coordinator is told %v", err)
+		}
+		if h.look(later()); *held {
+			t.Error("Windows is held awake for artifacts that aren't there")
 		}
 	})
 	t.Run("artifacts", func(t *testing.T) {
