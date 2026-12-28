@@ -34,8 +34,10 @@ trap 'rm -rf "$home"' EXIT
 # know. It showed an old pass for a coordinator broken since.
 # internal/testreport shows the results and which tests were skipped; the
 # first run that fails still ends the check (pipefail).
+# -timeout: internal/coord alone takes more than go's 10 minutes on a busy
+# laptop.
 {
-  HOME=$home go test -count=1 -json ./...
+  HOME=$home go test -count=1 -timeout 20m -json ./...
   HOME=$home go test -count=1 -json -tags taktsim -run '^TestSim' ./internal/power ./internal/paths
 } | go run ./internal/testreport
 
