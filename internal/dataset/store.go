@@ -960,6 +960,9 @@ func (s *Store) entered(id string) fs.FileInfo {
 	if err != nil {
 		return nil
 	}
+	// On Windows Go looks a file's ID up when it is first compared: by then
+	// the name may be the other file's. Comparing it with itself does it now.
+	os.SameFile(info, info)
 	return info
 }
 
