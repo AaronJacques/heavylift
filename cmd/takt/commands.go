@@ -558,6 +558,7 @@ var commands = []*command{
 			"\n\nBy default Takt runs for the whole machine, from boot, as an account of its own: sudo asks once. --user sets it up for you alone. On a Mac it sets Takt up for you by default, because macOS VMs run only from a login. On a Mac set up for the whole machine, sudo takt setup --user moves Takt back to you, keeping its worker, settings and caches." +
 			"\n\nOn a machine whose worker belongs to another fleet, takt setup moves that worker to the machine-wide install and runs no coordinator here, unless you pass --coordinator." +
 			"\n\nsudo takt setup --coordinator-only makes a Mac that is always on the fleet's coordinator and nothing else: it holds the queue and wakes sleeping machines, and never runs a job itself. It gets no worker, no Tart, no sudo rule and nothing for agents. takt setup keeps it so until you run sudo takt setup --whole-machine." +
+			"\n\nOn Windows, the installer moves a per-user install without waiting for its jobs: --wait, --running and --copy-cache change nothing there." +
 			"\n\nOther machines join with takt join HOST, or by running the installer there.",
 		usage: []string{"takt setup [options]"},
 		flags: func(fs *flag.FlagSet) { defineSetupFlags(fs) },
