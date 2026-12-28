@@ -2148,8 +2148,14 @@ func (c *Coordinator) infraFailure(j model.Job, m model.Machine, reason string, 
 // retriesElsewhere says whether j has its retry left, and an online machine
 // other than m that can statically fit it.
 func (c *Coordinator) retriesElsewhere(j model.Job, m model.Machine) bool {
+	return j.Retries == 0 && c.fitsElsewhere(j, m)
+}
+
+// fitsElsewhere says whether an online machine other than m, and than those
+// that failed j a moment ago, can statically fit it.
+func (c *Coordinator) fitsElsewhere(j model.Job, m model.Machine) bool {
 	machines, err := c.fleet()
-	if j.Retries > 0 || err != nil {
+	if err != nil {
 		return false
 	}
 	now := time.Now()

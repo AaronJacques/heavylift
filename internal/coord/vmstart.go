@@ -3,6 +3,7 @@ package coord
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,17 +23,20 @@ var VMStartPause = 10 * time.Second
 // its link has gone.
 var GoodbyeWait = 5 * time.Second
 
-// requeueForVMStart sends j back to the queue, after a pause and with no
-// failure or retry counted, when its machine says that its Linux VM never
-// began it: nothing of it ran, and nothing of that attempt ever will
-// (worker/vmstop.go). After VMStartRequeues times it is lost. It says false
-// when the run did begin, or may have.
+// requeueForVMStart sends j back to the queue, with no failure or retry
+// counted, when its machine says that its Linux VM never began it: nothing of
+// it ran, and nothing of that attempt ever will (worker/vmstop.go). Another
+// machine that can run it takes it at once, and m is avoided for a while: its
+// VM may be broken for good. With none, m gets it again after a pause. After
+// VMStartRequeues times it is lost. It says false when the run did begin, or
+// may have.
 func (c *Coordinator) requeueForVMStart(j model.Job, m model.Machine, res worker.ExecResult) bool {
 	if !res.NoRun || res.InfraError == "" || res.InfraError == worker.RunnerGone || j.Here {
 		return false
 	}
 	m = c.hostOf(m)
 	said := strings.Join(strings.Fields(res.InfraError), " ")
+	elsewhere := c.fitsElsewhere(j, m)
 	c.mu.Lock()
 	cur, ok := c.runningLocked(j)
 	if !ok {
@@ -47,17 +51,28 @@ func (c *Coordinator) requeueForVMStart(j model.Job, m model.Machine, res worker
 		return true
 	}
 	defer c.mu.Unlock()
-	pause := VMStartPause << cur.VMStartRequeues
-	why := fmt.Sprintf("back in the queue: %s's Linux VM failed to take the job, which never began; Takt starts it again in %s (%s)", m.Name, pause, said)
+	pause, now := VMStartPause<<cur.VMStartRequeues, time.Now()
+	next := fmt.Sprintf("Takt starts it again in %s", pause)
+	if elsewhere {
+		next = "another machine can run it"
+	}
+	why := fmt.Sprintf("back in the queue: %s's Linux VM failed to take the job, which never began; %s (%s)", m.Name, next, said)
 	if _, ok = c.updateRunLocked(j, func(cur *model.Job) {
 		backToQueue(cur)
 		cur.VMStartRequeues++
 		cur.Reason = why
+		if elsewhere {
+			cur.TriedMachines, cur.TriedAt = append(slices.Clone(cur.TriedMachines), m.Name), now
+		}
 	}); !ok {
 		return true
 	}
 	appendJobLog(j.LogPath, why)
 	_ = os.Remove(attachOffsetPath(j.LogPath)) // the next attempt's output starts at 0
+	if elsewhere {
+		c.triggerTick()
+		return true
+	}
 	// Held only here: cancelled meanwhile, the job is over and stays so, and a
 	// new coordinator starts it at once.
 	c.requeueing[j.ID] = why

@@ -53,6 +53,52 @@ func TestAJobItsLinuxVMNeverBeganRunsAgain(t *testing.T) {
 	}
 }
 
+// Another machine that can run the job gets it at once, whether that machine's
+// Linux VM never began it for a moment or never will: the job isn't started
+// there time and again until it is lost. One that fails it too starts it again
+// after the pauses, up to the same number of times in all.
+func TestAJobItsLinuxVMNeverBeganRunsElsewhereAtOnce(t *testing.T) {
+	for name, bothFail := range map[string]bool{"the other takes it": false, "both fail": true} {
+		t.Run(name, func(t *testing.T) {
+			pause := time.Hour // only the machine that failed it would wait
+			if bothFail {
+				pause = time.Millisecond
+			}
+			setFor(t, &VMStartPause, pause)
+			on := map[string]*fakeWorker{"win-pc": newFakeWorker(), "laptop": newFakeWorker()}
+			c, _ := fakeFleet(t, t.TempDir(), "win-pc", on["win-pc"])
+			linkWorkerCalls(t, c, "laptop", false, on["laptop"].calls("laptop"))
+			j, err := c.Submit(shippedJob())
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := jobIn(t, c, j.ID, model.StateRunning, 20*time.Second).Machine
+			other := map[string]string{"win-pc": "laptop", "laptop": "win-pc"}[first]
+			for n := range VMStartRequeues + 3 {
+				key := fmt.Sprintf("%s#%d", j.ID, n)
+				on[first].end(key, notBegun)
+				if on[other].end(key, worker.ExecResult{}); bothFail {
+					on[other].end(key, notBegun)
+				}
+			}
+			want, starts := model.StateDone, 1
+			if bothFail {
+				want, starts = model.StateLost, VMStartRequeues
+			}
+			got := jobIn(t, c, j.ID, want, 20*time.Second)
+			if len(on[first].starts()) != 1 || len(on[other].starts()) != starts || got.Retries != 0 {
+				t.Errorf("%s started it %d times, %s %d times: %+v", first, len(on[first].starts()), other, len(on[other].starts()), got)
+			}
+			if len(got.TriedMachines) != 1 || got.TriedMachines[0] != first || time.Since(got.TriedAt) > time.Minute {
+				t.Errorf("avoids %v since %s, want %s", got.TriedMachines, got.TriedAt, first)
+			}
+			if log, _ := os.ReadFile(j.LogPath); !strings.Contains(string(log), "takt: back in the queue: "+first+"'s Linux VM failed to take the job, which never began; another machine can run it (") {
+				t.Errorf("its log says\n%s", log)
+			}
+		})
+	}
+}
+
 // A Linux VM that never takes the job doesn't have it start for ever.
 func TestAJobItsLinuxVMNeverBeginsEndsAtLast(t *testing.T) {
 	setFor(t, &VMStartPause, time.Millisecond)
