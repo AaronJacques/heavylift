@@ -5,6 +5,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -226,7 +227,7 @@ func TestAStoppedVMJobPacksNoArtifacts(t *testing.T) {
 }
 
 // Artifacts that can't all be read come back as none, as they do natively,
-// and the log says why.
+// and both the log and the answer to the coordinator say why.
 func TestAHalfPackIsNoArtifact(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any file")
@@ -239,12 +240,19 @@ func TestAHalfPackIsNoArtifact(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if left, _ := os.ReadDir(filepath.Dir(pack)); len(left) > 0 || !strings.Contains(log, "takt: copying artifacts out of the Linux VM: ") || !strings.Contains(log, "b.txt") {
+	if left, _ := os.ReadDir(filepath.Dir(pack)); len(left) != 1 || left[0].Name() != artifactsPack+packFailedSuffix || !strings.Contains(log, "takt: copying artifacts out of the Linux VM: ") || !strings.Contains(log, "b.txt") {
 		t.Errorf("it left %v and said %q", left, log)
 	}
 	var out bytes.Buffer
-	if err := collectArtifacts("r1", id, "", []string{"out"}, &out); err != nil || out.Len() > 0 {
+	if err := collectArtifacts("r1", id, "", []string{"out"}, &out); !errors.Is(err, errNotPacked) || !strings.Contains(err.Error(), "b.txt") || out.Len() > 0 {
 		t.Errorf("%d bytes came back: %v", out.Len(), err)
+	}
+	// On a full disk even the reason may not fit.
+	if err := os.WriteFile(pack+packFailedSuffix, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := collectArtifacts("r1", id, "", []string{"out"}, &out); !errors.Is(err, errNotPacked) || out.Len() > 0 {
+		t.Errorf("without a reason %d bytes came back: %v", out.Len(), err)
 	}
 }
 

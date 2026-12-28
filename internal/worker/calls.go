@@ -139,7 +139,7 @@ func Calls(name string) map[string]link.Command {
 			}
 			defer holdAwakeWhile()()
 			err := collectArtifacts(args[0], args[1], args[2], args[3:], out)
-			if err == nil {
+			if err == nil || errors.Is(err, errNotPacked) { // that is all there is
 				jobsAwake.sentArtifacts(args[1])
 			}
 			return nil, err

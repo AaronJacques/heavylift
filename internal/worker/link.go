@@ -959,6 +959,14 @@ func receiveSnapshot(repoID string, refs []string, stdin io.Reader) error {
 // leave one there, with files nobody asked for.
 const artifactsPack = "artifacts.tgz"
 
+// packFailedSuffix ends the name of the file that is there in place of a pack
+// that failed, with the reason in it. The checkout is gone by then, so nobody
+// can look again.
+const packFailedSuffix = ".failed"
+
+// errNotPacked is a pack that failed in the Linux VM: asking again won't help.
+var errNotPacked = errors.New("the Linux VM couldn't pack them")
+
 // collectArtifacts writes a gzipped tar of the files matching patterns in
 // a job's checkout (or workDir) to out, but none from its data folders. A job
 // whose checkout was in the Linux VM has its pack from there already.
@@ -975,6 +983,12 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 			}
 			if !os.IsNotExist(err) {
 				return err
+			}
+			switch why, err := os.ReadFile(filepath.Join(run, artifactsPack+packFailedSuffix)); {
+			case err == nil && len(why) > 0:
+				return fmt.Errorf("%w: %s", errNotPacked, why)
+			case !os.IsNotExist(err): // empty when the disk was full
+				return fmt.Errorf("%w: its log says why", errNotPacked)
 			}
 		}
 		dir = filepath.Join(paths.CacheDir(), "worktrees", repoID, jobID)
