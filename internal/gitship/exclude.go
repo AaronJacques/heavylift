@@ -131,7 +131,9 @@ func names(dir, prefix string, paths []string) (*nameSet, error) {
 	}
 	for i, b := range in {
 		index := filepath.Join(dir, fmt.Sprintf("index%d", i))
-		if err := inputGitEnv(filepath.Join(dir, "repo"), n.env(index), b, "-c", "core.ignorecase=false", "update-index", "-z", "--index-info"); err != nil {
+		// protectNTFS, on by default, has Git leave out names Windows can't
+		// have (what?.json). Nothing here is checked out.
+		if err := inputGitEnv(filepath.Join(dir, "repo"), n.env(index), b, "-c", "core.ignorecase=false", "-c", "core.protectNTFS=false", "update-index", "-z", "--index-info"); err != nil {
 			return nil, err
 		}
 		n.indexes = append(n.indexes, index)
