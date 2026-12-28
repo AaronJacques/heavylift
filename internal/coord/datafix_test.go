@@ -166,8 +166,18 @@ func TestTwoTransfersOfOneFile(t *testing.T) {
 			case <-over:
 				t.Fatal("it ended before its second pack")
 			}
-			if stops {
-				time.AfterFunc(time.Second, stop)
+			if stops { // once the other waits for it, however long that one takes to get there
+				go func() {
+					for ctx.Err() == nil {
+						f.mu.Lock()
+						waits := f.looks[1] > 0
+						f.mu.Unlock()
+						if waits {
+							stop()
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+				}()
 			}
 			j, _, err := f.ship(t, two, nil)
 			wg.Wait()
