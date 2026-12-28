@@ -143,7 +143,7 @@ func eachArtifact(r io.Reader, fn func(rel string, size int64, body io.Reader) e
 }
 
 // writeArtifacts writes an artifacts tarball's files under destRoot, but
-// for those takt.yml's exclude keeps as they are (keptFiles).
+// for those that must stay as they are here (leftOut).
 func writeArtifacts(destRoot string, data []byte) ([]string, error) {
 	return writeArtifactsFrom(destRoot, bytes.NewReader(data))
 }
@@ -166,8 +166,8 @@ func writeArtifactsFrom(destRoot string, r io.Reader) ([]string, error) {
 	}
 	waited, kept, err := g.finish()
 	written = append(written, waited...)
-	if err == nil && len(kept) > 0 {
-		err = kept
+	if err == nil {
+		err = g.left(kept)
 	}
 	return written, err
 }
@@ -180,7 +180,7 @@ func (c *Coordinator) putArtifacts(j model.Job, data []byte) (files []string, ke
 		return files, true, err
 	}
 	files, err = writeArtifacts(j.WorkDir, data)
-	if err != nil && !errors.As(err, new(keptFiles)) {
+	if err != nil && !errors.As(err, new(leftOut)) {
 		if _, kerr := c.keepArtifacts(j.ID, data); kerr == nil {
 			err = fmt.Errorf("%w (they are kept: takt artifacts %s writes them once that is put right)", err, j.ID)
 		}
@@ -249,7 +249,7 @@ func (c *Client) DeliverArtifacts(ctx context.Context, j model.Job) ([]string, e
 	// Streamed from the coordinator into the files: a job's artifacts can
 	// be gigabytes of screenshots, never held in this process's memory.
 	written, err := writeArtifactsFrom(j.WorkDir, resp.Body)
-	if err != nil && !errors.As(err, new(keptFiles)) {
+	if err != nil && !errors.As(err, new(leftOut)) {
 		return written, err
 	}
 	if del, err := c.newRequest(ctx, "DELETE", "/jobs/"+url.PathEscape(j.ID)+"/artifacts", nil); err == nil {

@@ -73,8 +73,8 @@ func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(logFile, "\ntakt: warning collecting artifacts: %v\n", err)
-		// Only what exclude keeps wasn't written: the others came back.
-		if len(collected) == 0 || !errors.As(err, new(keptFiles)) {
+		// Only what must stay as it is wasn't written: the others came back.
+		if len(collected) == 0 || !errors.As(err, new(leftOut)) {
 			c.noteArtifactsMissing(j, err)
 		}
 	}
@@ -84,7 +84,7 @@ func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j
 	case len(collected) > 0:
 		_, _ = fmt.Fprintf(logFile, "\ntakt: collected %d artifact(s): %s\n", len(collected), strings.Join(collected, ", "))
 	}
-	if err == nil || errors.As(err, new(keptFiles)) {
+	if err == nil || errors.As(err, new(leftOut)) {
 		if names, gits, err := artifactNames(data); err == nil {
 			if len(gits) > 0 {
 				_, _ = fmt.Fprintf(logFile, "\ntakt: left out %s: artifacts never bring git's own files back, which would replace those of your repository\n", someOf(gits))
