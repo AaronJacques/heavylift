@@ -1,6 +1,7 @@
 package simfleet
 
 import (
+	"slices"
 	"time"
 
 	"takt.now/takt/internal/model"
@@ -39,9 +40,14 @@ func WinPC() Machine {
 		GPUs: []model.GPU{{Vendor: "nvidia", Model: "NVIDIA GeForce RTX 2080 Ti", Driver: "nvidia", MemMB: 11264, MemUsedMB: 600,
 			UtilPct: 2, UtilKnown: true, TempC: 41, PowerW: 20, FanPct: 30, Caps: []string{"cuda", "nvenc", "vulkan", "opengl"}}},
 		GPUMemMeasured: true,
-		Power:          &power.Info{Wakeable: true, CanSuspend: true, Iface: "Ethernet", MAC: "02:00:00:00:00:01", Broadcast: "127.0.0.1"},
-		WindowsVMHost:  &model.HostCheck{Missing: "simulated: no Windows VMs"},
-		LinuxVMHost:    &model.HostCheck{},
+		// Nothing of Takt's on the card: MemUsedMB is the desktop's, and stays so.
+		GPUQuiet:          true,
+		NativeMemMeasured: true,
+		VMDisks:           []model.VMDisk{{Name: "Linux VM", FreeBytes: 200 << 30, SizeBytes: 250 << 30}},
+		Storage:           &model.WorkerStorage{FreeBytes: 600 << 30, ReclaimableBytes: 20 << 30, ProtectedBytes: 5 << 30},
+		Power:             &power.Info{Wakeable: true, CanSuspend: true, Iface: "Ethernet", MAC: "02:00:00:00:00:01", Broadcast: "127.0.0.1"},
+		WindowsVMHost:     &model.HostCheck{Missing: "simulated: no Windows VMs"},
+		LinuxVMHost:       &model.HostCheck{},
 	}}
 }
 
@@ -82,6 +88,14 @@ func (m Machine) now() model.Machine {
 	if p.WorkDisk != nil {
 		d := *p.WorkDisk
 		d.At, p.WorkDisk, total = p.LastProbeAt, &d, int(d.SizeBytes>>30)
+	}
+	p.VMDisks = slices.Clone(p.VMDisks)
+	for i := range p.VMDisks {
+		p.VMDisks[i].At = p.LastProbeAt
+	}
+	if p.Storage != nil {
+		s := *p.Storage
+		s.At, p.Storage = p.LastProbeAt, &s
 	}
 	if p.Telemetry == nil {
 		p.Load1 = p.CPUUsePct / 100 * float64(p.Cores)

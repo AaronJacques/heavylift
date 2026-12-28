@@ -43,6 +43,9 @@ func TestSimWorkerReportsItsMachineAsItIsNow(t *testing.T) {
 	if p.Name != "win-pc" || p.OS != "windows" || !p.Online || p.PubKey == "" || p.Version != model.BuildVersion || p.LastProbeAt.IsZero() || p.WorkDisk.At.IsZero() {
 		t.Fatalf("%+v", p)
 	}
+	if !p.GPUQuiet || !p.NativeMemMeasured || len(p.VMDisks) != 1 || p.VMDisks[0].At.IsZero() || p.Storage == nil || p.Storage.At.IsZero() {
+		t.Fatalf("a Windows worker reports these too: %+v", p)
+	}
 	m.Probe.GPUs[0].TempC, m.Probe.Version = 83, "0.1.0"
 	if err := writeMachine(dir, m); err != nil {
 		t.Fatal(err)
