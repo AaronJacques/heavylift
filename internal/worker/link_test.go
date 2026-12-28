@@ -2,8 +2,11 @@ package worker
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,20 +73,75 @@ func TestCollectArtifactsOfAFolder(t *testing.T) {
 	if err := collectArtifacts("", "", work, []string{"tmp/screenshots/", "tmp/screenshots/a.png"}, &buf); err != nil {
 		t.Fatal(err)
 	}
-	gz, err := gzip.NewReader(&buf)
+	names, _ := packed(t, &buf)
+	if len(names) != 2 || names[0] != "tmp/screenshots/a.png" || names[1] != "tmp/screenshots/nested/b.html" {
+		t.Fatalf("got %q", names)
+	}
+}
+
+// packed is what an artifacts pack holds: its names in order, and each
+// one's content.
+func packed(t *testing.T, r io.Reader) (names []string, content map[string]string) {
+	t.Helper()
+	content = map[string]string{}
+	br := bufio.NewReader(r)
+	if _, err := br.Peek(1); err == io.EOF {
+		return nil, content
+	}
+	gz, err := gzip.NewReader(br)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := tar.NewReader(gz)
-	var names []string
-	for {
+	for tr := tar.NewReader(gz); ; {
 		hdr, err := tr.Next()
+		if err == io.EOF {
+			return names, content
+		}
 		if err != nil {
-			break
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
 		}
 		names = append(names, hdr.Name)
+		content[hdr.Name] = string(b)
 	}
-	if len(names) != 2 || names[0] != "tmp/screenshots/a.png" || names[1] != "tmp/screenshots/nested/b.html" {
-		t.Fatalf("got %q", names)
+}
+
+// A job may leave a link in its checkout that leads out of it, on purpose
+// or not: what lies there is the worker's, and no artifact.
+func TestNoArtifactComesThroughALinkOutOfTheCheckout(t *testing.T) {
+	outside, work := t.TempDir(), t.TempDir()
+	for p, content := range map[string]string{
+		filepath.Join(outside, "key"):              "the worker's",
+		filepath.Join(outside, "folder", "key"):    "the worker's",
+		filepath.Join(work, "out", "report.txt"):   "report",
+		filepath.Join(work, "out", "sub", "b.txt"): "b",
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{
+		"key":    filepath.Join(outside, "key"),
+		"folder": filepath.Join(outside, "folder"),
+		"latest": "report.txt",
+	} {
+		if err := os.Symlink(to, filepath.Join(work, "out", link)); err != nil {
+			t.Skipf("no links here: %v", err)
+		}
+	}
+	var buf bytes.Buffer
+	if err := collectArtifacts("", "", work, []string{"out/key", "out/folder/key", "out/folder/*", "out/folder", "out/*", "../*/key"}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	_, got := packed(t, &buf)
+	want := map[string]string{"out/report.txt": "report", "out/sub/b.txt": "b", "out/latest": "report"}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

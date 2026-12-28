@@ -78,12 +78,18 @@ Over MCP, `run` takes `job` instead of `command`: `{"job": "test", "work_dir": "
 | `here` | `true` runs it on the submitting machine, in the checkout as it is. Only for jobs that need that machine's running services or attached devices. |
 | `env` | Plain environment variables. Not for secrets. |
 | `secrets` | This job's own secrets, on top of the top-level ones. |
-| `artifacts` | Paths, globs or folders copied back to the working directory after the job, passed or failed. |
+| `artifacts` | Paths, globs or folders copied back to the working directory after the job, passed or failed. See [Artifacts](#artifacts). |
 | `with` | This job's own local repositories to build against, on top of the top-level ones. |
 | `data` | This job's own data folders, on top of the top-level ones. See [Data folders](#data-folders). |
 | `move` | The commands the agents' hook runs as this job when an agent types one, one or a list. See [A command that has a job](#a-command-that-has-a-job). |
 
 Flags on the command line win over a job's keys. `--feature`, `--env`, `--artifact` and `--with` add to them. Every job gets `TAKT_JOB_ID`, `TAKT_CORES` and `TAKT_MEM_MB` in its environment, so parallel suites can size themselves, and the well-known worker counts (`PARALLEL_WORKERS`, `OMP_NUM_THREADS`, `CARGO_BUILD_JOBS`, `GOMAXPROCS`, `MAKEFLAGS=-jN`, `CMAKE_BUILD_PARALLEL_LEVEL`, `PYTEST_XDIST_AUTO_NUM_WORKERS`) set to its cores unless `env:` or `--env` sets them (see [CPU](/scheduling/#cpu)). On Linux and macOS, a job that runs in no container, VM or sandbox also gets `TAKT_RUN`, by which Takt finds what it left running when it is stopped (see [Safety](/safety/)); leave it as it is.
+
+## Artifacts
+
+`artifacts` and `--artifact` take paths, globs and folders, relative to the folder the job was submitted from. A folder brings back every file in it, however deep. `**` goes no deeper than `*`, so name the folder instead.
+
+A link comes back as the file it leads to, when that file is in the checkout. A link that leads out of the checkout brings nothing back, and neither does one with an absolute path, wherever it leads.
 
 ## Build against another local repository
 

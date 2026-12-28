@@ -953,12 +953,21 @@ func receiveSnapshot(repoID string, refs []string, stdin io.Reader) error {
 }
 
 // collectArtifacts writes a gzipped tar of the files matching patterns in
-// a job's checkout (or workDir) to out, but none from its data folders.
+// a job's checkout (or workDir) to out, but none from its data folders and
+// none that a link leads out of the checkout for.
 func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.Writer) error {
 	dir := workDir
 	if repoID != "" && jobID != "" {
 		dir = filepath.Join(paths.CacheDir(), "worktrees", repoID, jobID)
 	}
+	root, err := os.OpenRoot(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	var files []string
 	seen := map[string]bool{}
 	var data []fs.FileInfo
@@ -981,7 +990,11 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 	for _, p := range patterns {
 		matches, _ := filepath.Glob(filepath.Join(dir, p))
 		for _, m := range matches {
-			st, err := os.Stat(m)
+			rel, err := filepath.Rel(dir, m)
+			if err != nil {
+				continue
+			}
+			st, err := root.Stat(rel) // it fails for what lies outside
 			if err != nil {
 				continue
 			}
@@ -1017,7 +1030,7 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 	gz := gzip.NewWriter(out)
 	tw := tar.NewWriter(gz)
 	for _, rel := range files {
-		data, err := os.ReadFile(filepath.Join(dir, rel))
+		data, err := root.ReadFile(rel)
 		if err != nil {
 			return err
 		}
