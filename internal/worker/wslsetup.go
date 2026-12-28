@@ -114,7 +114,7 @@ func notingWSLFailure(run func() (ExecResult, bool), hand func(run func() (ExecR
 	case res.VMGone && (res.NoRun || res.MayRun):
 		recordLinuxVMSetup(fmt.Errorf("%w: %s", errWSLCall, res.InfraError), time.Now())
 		expireStaticProbe()
-	case !res.VMGone && res.InfraError != TimedOut:
+	case !res.VMGone && !res.MayRun && res.InfraError != TimedOut: // out of time, WSL may hang
 		noteWSLWorks()
 	}
 	return res
