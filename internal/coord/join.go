@@ -1080,7 +1080,7 @@ func (c *Coordinator) linkConnected(name string, hello link.Hello) {
 		c.hub.Drop(name)
 		return
 	}
-	linkUp := time.Now() // the hub holds the link by now; a drop after this wins over its probe
+	linkUp := tick() // the hub holds the link by now; a drop after this wins over its probe
 	self := c.tokens.coordinatorMachine(name)
 	if self {
 		c.adoptLegacyLocal(name)

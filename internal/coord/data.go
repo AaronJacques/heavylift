@@ -412,7 +412,7 @@ func (c *Coordinator) dataCommitted(name string, h model.DataHolding) error {
 	if !ok {
 		return &statusError{http.StatusNotFound, fmt.Sprintf("no machine named %q", name)}
 	}
-	now := time.Now()
+	now := tick()
 	c.data.fresh[name] = append(slices.DeleteFunc(c.data.fresh[name], func(f freshData) bool {
 		return sameData(f.DataHolding, h) || now.Sub(f.at) > 4*ProbeTimeout // no probe is that old
 	}), freshData{h, now})

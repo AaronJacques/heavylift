@@ -38,7 +38,7 @@ func (c *Coordinator) workerLid(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "a lid report needs {\"closed\": true|false}", http.StatusBadRequest)
 		return
 	}
-	c.setLid(name, rep.Closed, time.Now())
+	c.setLid(name, rep.Closed, tick()) // told apart from a probe asked just before
 	w.WriteHeader(http.StatusNoContent)
 }
 

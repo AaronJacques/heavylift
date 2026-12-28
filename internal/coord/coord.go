@@ -589,7 +589,7 @@ func (c *Coordinator) probeAllMachines() {
 	}
 	var wg sync.WaitGroup
 	for _, m := range machines {
-		linkUp := time.Now() // before the check: a drop after it wins over the probe
+		linkUp := tick() // before the check: a drop after it wins over the probe
 		switch {
 		case c.hub.Connected(m.Name):
 			c.mu.Lock()
@@ -624,7 +624,7 @@ const ProbeTimeout = 15 * time.Second
 // it detect its power settings again. A machine that doesn't answer keeps
 // its last numbers: while its link is up it is online, only busy.
 func (c *Coordinator) probeRemote(m model.Machine, fresh bool) error {
-	return c.probeRemoteSince(m, fresh, time.Now())
+	return c.probeRemoteSince(m, fresh, tick())
 }
 
 // probeRemoteSince is probeRemote for a caller that saw m's link up at
@@ -637,7 +637,7 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 	if c.probeFn != nil {
 		probe = c.probeFn
 	}
-	asked := time.Now()
+	asked := tick()
 	updated, err := probe(ctx, m)
 	cancel()
 	if err == nil {
@@ -696,8 +696,8 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 		updated.KeepWithDocker(cur, updated.LastProbeAt)
 		c.keepFreshDataLocked(&updated, asked)
 		woke := false
-		if c.linkDroppedAt[m.Name].After(linkUp) {
-			updated.Online, updated.OfflineSince = false, c.linkDroppedAt[m.Name]
+		if dropped := c.linkDroppedAt[m.Name]; !dropped.IsZero() && !dropped.Before(linkUp) { // at once: the drop wins
+			updated.Online, updated.OfflineSince = false, dropped
 			if !cur.Online && !cur.OfflineSince.IsZero() {
 				updated.OfflineSince = cur.OfflineSince
 			}
@@ -774,7 +774,7 @@ func (c *Coordinator) markOffline(name string) {
 	if c.linkDroppedAt == nil {
 		c.linkDroppedAt = map[string]time.Time{}
 	}
-	c.linkDroppedAt[name] = time.Now()
+	c.linkDroppedAt[name] = tick()
 	m, ok, _ := c.store.GetMachine(name)
 	if !ok || !m.Online {
 		return
