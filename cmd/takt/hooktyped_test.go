@@ -50,7 +50,7 @@ func TestOnlyTheVeryCommandTypedCountsAsIt(t *testing.T) {
 		if claude == "" {
 			return claude, codex, false, ""
 		}
-		c := exec.Command("sh", "-c", claude)
+		c := exec.Command("bash", "-c", claude) // as an agent runs it; dash, some systems' sh, has no time
 		c.Dir = dir
 		c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "TAKT_STATE_DIR="+shortStateDir(t), "TAKT_JOB_ID=", "HOME="+t.TempDir())
 		var stderr bytes.Buffer
