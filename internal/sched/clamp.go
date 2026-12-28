@@ -67,7 +67,8 @@ func memCeilingMB(m model.Machine, u Usage, j model.Job, vmMB int) int {
 
 // ceilings is the most that the machines which could run a job can give it.
 type ceilings struct {
-	mem, hardMem, cores int // hardMem is by their size, mem by what they have free
+	able                bool // there are such machines, though they may have nothing to give
+	mem, hardMem, cores int  // hardMem is by their size, mem by what they have free
 	memOn, coresOn      string
 }
 
@@ -82,6 +83,7 @@ func ceilingsFor(machines []model.Machine, used map[string]Usage, j model.Job, n
 		if !MachineFitsStatic(m, j, probe, now) {
 			continue
 		}
+		best.able = true
 		hard := m.MemTotalMB - memHeadroomMB(m)
 		if InDockerVM(m, j) {
 			hard = m.Docker.MemMB
@@ -121,7 +123,7 @@ func memShortJobs(snap Snapshot, vm bool) map[string]bool {
 	for _, j := range snap.Queued {
 		n := EffectiveNeeds(j, snap.History)
 		machines, _, _ := machinesFor(snap, j, n, snap.Now)
-		if best := ceilingsFor(machines, used, j, n, vm, snap.Now); best.memOn != "" && n.MemMB > best.mem {
+		if best := ceilingsFor(machines, used, j, n, vm, snap.Now); best.able && n.MemMB > best.mem {
 			short[j.ID] = true
 		}
 	}
