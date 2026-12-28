@@ -37,7 +37,8 @@ func RepoID(repoRoot string) string {
 	if bare {
 		base = strings.TrimSuffix(base, ".git")
 	}
-	sum := sha256.Sum256([]byte(root))
+	// Git names a checkout with / on Windows too, sharedRoot with \: one ID.
+	sum := sha256.Sum256([]byte(filepath.ToSlash(root)))
 	id := fmt.Sprintf("%s-%s", base, hex.EncodeToString(sum[:])[:8])
 	if !ValidRepoID.MatchString(id) {
 		return "repo-" + hex.EncodeToString(sum[:16])
