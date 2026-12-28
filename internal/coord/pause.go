@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"takt.now/takt/internal/link"
@@ -156,10 +157,10 @@ var RequeueStopWait = 2 * time.Minute
 // reason. It starts a new attempt, so the new run never
 // shares a scope, container or worker log with the old one, and it is held
 // until the old run is stopped on m and its goroutine has returned, so the
-// two never write the job's log or state at once, for up to stopWait (a
-// machine going to sleep may never answer). When m never answers and may go
-// on with the run (mayGoOnThere), the job is that run again, held there as
-// one whose machine went out of reach before.
+// two never write the job's log or state at once, for up to stopWait. When m
+// doesn't say that the run ended and may go on with it (staysAfterStop), the
+// job is that run again: held there as one whose machine went out of reach
+// before, or stopped again until m does say so (stopUntilEnded).
 func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWait time.Duration) bool {
 	c.mu.Lock()
 	j, ok, _ := c.store.GetJob(jobID)
@@ -189,16 +190,19 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), stopWait)
 		defer cancel()
-		if !c.stopAttemptOn(ctx, m, old) {
+		linked := c.hub.Connected(m.Name)
+		if err := c.stopAttemptOn(ctx, m, old); err != nil {
 			if c.isStopping() {
 				return // the next coordinator takes it from here (restoreStoppedRuns)
 			}
-			if host, joined, _ := c.store.GetMachine(m.Name); joined && c.mayGoOnThere(old, host, time.Now()) {
-				if done != nil {
-					<-done // still there, it would take the end of the run for its own
+			if host, joined, _ := c.store.GetMachine(m.Name); joined {
+				if stays, held := c.staysAfterStop(old, host, linked, err); stays {
+					if done != nil {
+						<-done // still there, it would take the end of the run for its own
+					}
+					c.keepRun(j, old, host, held, stopUnsure(host.Name, err))
+					return
 				}
-				c.keepRun(j, old, host)
-				return
 			}
 		}
 		if done != nil {
@@ -225,9 +229,28 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 	return true
 }
 
-// keepRun makes j, sent back to the queue, its run on host again, which never
-// answered the stop, and follows it as any other.
-func (c *Coordinator) keepRun(j, run model.Job, host model.Machine) {
+// staysAfterStop says whether run may go on on host, whose answer to its stop
+// was err, and so starts nowhere else, and whether it is held there, however
+// long host is away. Only host's word that the run ended frees the job at once,
+// not an error, nor silence over a link that is up. When the link went under
+// the stop, the job waits for it as any other does (waitForRun), unless host
+// said that it goes to sleep. linked is whether it was up before.
+func (c *Coordinator) staysAfterStop(run model.Job, host model.Machine, linked bool, err error) (stays, held bool) {
+	switch {
+	case !link.LinkFailed(err) || c.mayGoOnThere(run, host, time.Now()):
+		return true, true
+	case !host.ShutDownAt.IsZero():
+		return false, false
+	case c.hub.Connected(host.Name):
+		return true, true
+	}
+	return linked && !host.Asleep(), false
+}
+
+// keepRun makes j, sent back to the queue, its run on host again, which didn't
+// answer the stop, or only that it is unsure, and follows it as any other.
+func (c *Coordinator) keepRun(j, run model.Job, host model.Machine, held bool, unsure string) {
+	said := run.StopUnsure
 	defer c.followRun(run)() // before the scheduling tick sees it run
 	c.mu.Lock()
 	delete(c.requeueing, j.ID)
@@ -236,14 +259,19 @@ func (c *Coordinator) keepRun(j, run model.Job, host model.Machine) {
 		c.mu.Unlock()
 		return // cancelled meanwhile, which sent host a stop of its own
 	}
-	run, err := c.runAgainLocked(cur, true)
+	run, err := c.runAgainLocked(cur, held, unsure)
 	c.mu.Unlock()
 	if err != nil {
 		return // still in the queue, and still not to be started
 	}
 	line := unheardStopWords(host.Name)
-	appendJobLog(run.LogPath, line)
-	fmt.Fprintf(os.Stderr, "takt: job %s: %s\n", run.ID, line)
+	if run.StopUnsure != "" {
+		line = unsureStopWords(host.Name, run.StopUnsure)
+	}
+	if said == "" || said != run.StopUnsure {
+		appendJobLog(run.LogPath, line)
+		fmt.Fprintf(os.Stderr, "takt: job %s: %s\n", run.ID, line)
+	}
 	c.triggerTick()
 	c.attachAndFinish(run, host, readAttachOffset(run.LogPath), jobCapMem(run), errRestarted)
 }
@@ -251,6 +279,56 @@ func (c *Coordinator) keepRun(j, run model.Job, host model.Machine) {
 // unheardStopWords says why a job that Takt was stopping stays on machine.
 func unheardStopWords(machine string) string {
 	return machine + " didn't answer as Takt was stopping this job, so it stays there instead of going back to the queue"
+}
+
+// stopUnsure is what machine said of a run it was told to stop and may not
+// have ended, or "" when it said nothing.
+func stopUnsure(machine string, err error) string {
+	if err == nil || link.LinkFailed(err) {
+		return ""
+	}
+	return strings.Join(strings.Fields(strings.TrimPrefix(err.Error(), machine+" stop: ")), " ")
+}
+
+// unsureStopWords says why a job stays on machine, which said unsure.
+func unsureStopWords(machine, unsure string) string {
+	return "Takt is stopping this job, but " + machine + " can't say that it ended there, so it starts nowhere else and Takt asks again (" + unsure + ")"
+}
+
+// StopAgainWait is how long Takt waits before it asks a machine again to stop
+// a run that it couldn't say has ended.
+var StopAgainWait = 30 * time.Second
+
+// stopUntilEnded has m stop j's run, whose stop it answered with StopUnsure,
+// until it says that the run ended. It says false when j's time is up (late),
+// when m is out of reach, and when j is cancelled or stopped by another.
+func (c *Coordinator) stopUntilEnded(ctx context.Context, j model.Job, m model.Machine) (ended, late bool) {
+	ctx, done := c.untilLimit(ctx, j, false)
+	defer done()
+	for {
+		for next := time.Now().Add(StopAgainWait); time.Now().Before(next); time.Sleep(50 * time.Millisecond) {
+			if ctx.Err() != nil || c.isStopping() || !c.hub.Connected(m.Name) {
+				return false, ctx.Err() == context.DeadlineExceeded
+			}
+		}
+		call, cancel := context.WithTimeout(ctx, RequeueStopWait)
+		err := c.stopAttemptOn(call, m, j)
+		cancel()
+		if err == nil {
+			return true, false
+		}
+		j = c.noteUnsure(j, stopUnsure(m.Name, err))
+	}
+}
+
+// noteUnsure records what j's machine says of its run, which it can't say has
+// ended. "" changes nothing.
+func (c *Coordinator) noteUnsure(j model.Job, unsure string) model.Job {
+	if unsure != "" && unsure != j.StopUnsure {
+		j.StopUnsure = unsure
+		c.updateRun(j, func(cur *model.Job) { cur.StopUnsure = unsure })
+	}
+	return j
 }
 
 // restoreStoppedRuns makes the jobs that the last coordinator was still
@@ -264,7 +342,7 @@ func (c *Coordinator) restoreStoppedRuns() {
 		if j.Stopping == nil {
 			continue
 		}
-		run, err := c.runAgainLocked(j, false) // waitForRun says whether it is held
+		run, err := c.runAgainLocked(j, false, "") // waitForRun says whether it is held
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "takt: job %s: %v\n", j.ID, err)
 			continue
@@ -274,10 +352,13 @@ func (c *Coordinator) restoreStoppedRuns() {
 }
 
 // runAgainLocked stores j, sent back to the queue, as its last run again,
-// whose stop nobody answered.
-func (c *Coordinator) runAgainLocked(j model.Job, held bool) (model.Job, error) {
+// whose stop nobody answered, or its machine with unsure.
+func (c *Coordinator) runAgainLocked(j model.Job, held bool, unsure string) (model.Job, error) {
 	run := lastRun(j)
 	run.Held, run.StopUnheard = run.Held || held, true
+	if unsure != "" {
+		run.StopUnsure = unsure
+	}
 	return run, c.store.SaveJob(run)
 }
 
@@ -342,7 +423,7 @@ func (c *Coordinator) jobsOn(name string) (jobs []model.Job) {
 func backToQueue(j *model.Job) {
 	j.State, j.Starting, j.Held, j.LimitThere = model.StateQueued, false, false, false
 	j.Machine, j.VM, j.PlaceNote = "", "", ""
-	j.OnFallback, j.Stopping, j.StopUnheard = false, nil, false
+	j.OnFallback, j.Stopping, j.StopUnheard, j.StopUnsure = false, nil, false, ""
 	j.Requeues++
 	j.StartedAt = time.Time{}
 	j.Reason = ""
@@ -361,22 +442,23 @@ func forgetResult(j *model.Job) {
 }
 
 // stopAttemptOn stops a job's run on m for real (its scope, container or
-// VM), as cancelling it does, and waits for the worker to answer. It says
-// whether it did, be it with an error.
-func (c *Coordinator) stopAttemptOn(ctx context.Context, m model.Machine, j model.Job) bool {
+// VM), as cancelling it does, and waits for the worker to answer. Only without
+// an error did the run end: m didn't answer (link.LinkFailed), or some of the
+// run may go on there. What m said before (StopUnsure) isn't logged again.
+func (c *Coordinator) stopAttemptOn(ctx context.Context, m model.Machine, j model.Job) error {
 	if c.stopFn != nil {
 		c.stopFn(m, j.ID)
-		return true
+		return nil
 	}
-	unsure, err := c.remoteFor(m).StopJob(ctx, j.ID)
-	c.noteLeftovers(m, j.ID, unsure, err)
+	left, err := c.remoteFor(m).StopJob(ctx, j.ID)
+	if said := stopUnsure(m.Name, err); said != "" && said == j.StopUnsure {
+		return err
+	}
+	c.noteLeftovers(m, j.ID, left, err)
 	if err != nil {
-		// The reaper stops it once the worker answers: the job no longer
-		// runs on m, so nothing keeps its attempt there.
 		fmt.Fprintf(os.Stderr, "takt: stopping job %s on %s: %v\n", j.ID, m.Name, err)
-		return !link.LinkFailed(err)
 	}
-	return true
+	return err
 }
 
 // machineLabelFor names a machine for people.

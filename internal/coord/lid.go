@@ -20,10 +20,9 @@ import (
 // takes none until its lid opens. Takt never wakes it meanwhile. A --here
 // job stays: it sleeps with its machine, and goes on once that wakes.
 
-// LidStopWait is how long a job from a machine whose lid closed waits for
-// its run there to stop before it may start elsewhere: a machine on its
-// way to sleep may never answer, and the reaper stops the run once it
-// connects again.
+// LidStopWait is how long a job from a machine that is out of reach waits for
+// its run there to stop before it may start elsewhere. One whose lid closed or
+// that goes to sleep has until its link goes (requeue): it may stay awake.
 var LidStopWait = 10 * time.Second
 
 // workerLid records what a worker said of its lid.
@@ -95,7 +94,7 @@ func (c *Coordinator) lidChanged(m model.Machine) {
 		c.triggerTick()
 		return
 	}
-	n, _, _ := c.requeueFrom(m, m.Name+"'s lid was closed; back to the queue", LidStopWait)
+	n, _, _ := c.requeueFrom(m, m.Name+"'s lid was closed; back to the queue", RequeueStopWait)
 	fmt.Fprintf(os.Stderr, "takt: %s's lid was closed; it is asleep and takes no jobs until it opens (%d running job(s) went back to the queue)\n", m.Name, n)
 	if n > 0 {
 		jobs := "its running job went"
@@ -151,7 +150,7 @@ func (c *Coordinator) setAsleep(name string, asleep bool, now time.Time) {
 		c.triggerTick()
 		return
 	}
-	n, _, _ := c.requeueFrom(m, m.Name+" went to sleep; back to the queue to run elsewhere", LidStopWait)
+	n, _, _ := c.requeueFrom(m, m.Name+" went to sleep; back to the queue to run elsewhere", RequeueStopWait)
 	fmt.Fprintf(os.Stderr, "takt: %s is going to sleep (%d running job(s) went back to the queue)\n", name, n)
 	if n > 0 {
 		jobs := "its running job went"

@@ -818,7 +818,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	j.SubmitHash, j.Starting, j.Held, j.RunnerLost, j.HandedBack = "", false, false, 0, false
 	j.VMStartRequeues, j.VMStartFailed = 0, ""
 	j.LimitThere = false
-	j.OnFallback, j.Stopping, j.StopUnheard = false, nil, false
+	j.OnFallback, j.Stopping, j.StopUnheard, j.StopUnsure = false, nil, false, ""
 	j.QueueAt, j.QueueIn, j.MoveUp, j.MoveDown = time.Time{}, "", "", ""
 	forgetResult(&j)
 	if j.ID == "" {
@@ -1151,7 +1151,7 @@ func (c *Coordinator) scheduleTick() {
 			}
 			delete(c.memShort, j.ID) // back in the queue, it counts afresh
 			delete(c.vmMemory, j.ID)
-			j.State, j.Starting, j.Held, j.StopUnheard = model.StateRunning, true, false, false
+			j.State, j.Starting, j.Held, j.StopUnheard, j.StopUnsure = model.StateRunning, true, false, false, ""
 			if j.LinkWait != "" {
 				// Its machine is back (or another took it): no longer waiting.
 				j.LinkWait, j.Reason = "", ""
@@ -1427,7 +1427,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		// said it had no run of it. One that reached it since (a dev server
 		// holding its port) stops before this attempt starts, rather than
 		// when the reaper finds it.
-		c.stopAttemptOn(ctx, m, j)
+		_ = c.stopAttemptOn(ctx, m, j)
 	}
 	if err := c.remoteFor(m).StartDetachedJob(ctx, req); err != nil {
 		switch {
@@ -1730,6 +1730,22 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 				break
 			}
 		}
+		if j.StopUnsure != "" {
+			ended, late := c.stopUntilEnded(ctx, j, m)
+			switch {
+			case ctx.Err() != nil || c.isStopping():
+				return
+			case ended:
+				c.finishStop(j, c.hostOf(m), worker.ExecResult{ExitCode: 1, InfraError: worker.RunnerGone})
+				return
+			case !late:
+				dropped, unseen = true, true
+				res = worker.ExecResult{ExitCode: 1, InfraError: "link: " + link.ErrNotConnected.Error()}
+				continue
+			}
+			timedOut = true
+			break
+		}
 		attached = time.Now()
 		cw := &countingWriter{w: logFile, base: offset, path: attachOffsetPath(j.LogPath)}
 		late := c.pastLimit(j)
@@ -1766,6 +1782,10 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 				}
 				continue
 			}
+		}
+		if j.StopUnheard && !dropped && res.MayStillRun() {
+			j = c.noteUnsure(j, strings.Join(strings.Fields(res.InfraError), " "))
+			continue
 		}
 		// A dropped link (the worker restarting to update, a network blip)
 		// leaves the job running on the worker: attach again once the
@@ -2521,6 +2541,9 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 		for _, m := range machines {
 			if m.Name == r.Machine && m.Online && r.Held && r.StopUnheard && r.AttachedTo == "" {
 				running[i].WaitReason = fmt.Sprintf("%s; takt cancel %s gives it up", unheardStopWords(m.Name), r.ID)
+			}
+			if m.Name == r.Machine && m.Online && r.StopUnsure != "" && r.AttachedTo == "" {
+				running[i].WaitReason = fmt.Sprintf("%s; takt cancel %s gives it up", unsureStopWords(m.Name, r.StopUnsure), r.ID)
 			}
 			if m.Name == r.Machine && !m.Online && r.AttachedTo == "" {
 				running[i].WaitReason = offlineRunWords(m, now)

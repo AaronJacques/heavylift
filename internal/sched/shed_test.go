@@ -58,6 +58,10 @@ func TestShedVictimIsTheNewestOfTheLowestClass(t *testing.T) {
 	if !ok || j.ID != "old-render" {
 		t.Fatalf("with new-render already going back: %q (%v), want old-render", j.ID, ok)
 	}
+	running[2].StopUnsure = "its Linux VM didn't answer"
+	if j, ok = ShedVictim("chalk", running, nil); !ok || j.ID != "old-render" {
+		t.Fatalf("with new-render's stop asked for again already: %q (%v), want old-render", j.ID, ok)
+	}
 	if _, ok := ShedVictim("mac-mini", running, nil); ok {
 		t.Fatal("nothing runs on mac-mini")
 	}
