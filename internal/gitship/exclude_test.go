@@ -478,6 +478,38 @@ func TestAHarmlessCopyIsLetGoByName(t *testing.T) {
 	}
 }
 
+// An empty line is enough for takt, so the message speaks of one only when all
+// the files it names have what an excluded file held before.
+func TestNoMessageOffersAnEmptyLineForWhatAnExcludedFileHoldsNow(t *testing.T) {
+	dir, git, put := excludeRepo(t, map[string]string{".gitignore": "/local.json\n", "prod.json": "changeme", "a.txt": "changeme"})
+	put("prod.json", "a real secret")
+	git("commit", "-qam", "real")
+	says := func(when string, line bool, want ...string) {
+		t.Helper()
+		_, err := TakeSnapshot(dir, Excludes{{File: "takt.yml", Patterns: []string{"prod.json", "local.json"}}})
+		if err == nil {
+			t.Fatalf("%s: nothing was said", when)
+		}
+		for _, w := range append(want, "out of this checkout, or give it a name that exclude keeps here") {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: %q isn't in: %v", when, w, err)
+			}
+		}
+		if strings.Contains(err.Error(), "empty line") != line || strings.Contains(err.Error(), "change something") != line || strings.Contains(err.Error(), `"!`) {
+			t.Errorf("%s: it says %v", when, err)
+		}
+	}
+	says("held before", true, "a.txt has the content that prod.json had in another commit")
+	put("b.txt", "a real secret")
+	says("one of two holds it now", false, "a.txt has the content that prod.json had in another commit", "The same goes for b.txt (prod.json)", "take it out of a.txt")
+	put("a.txt", "a")
+	says("holds it now", false, "b.txt has the content of prod.json", "take it out of b.txt")
+	put("b.txt", "b")
+	put("local.json", "another secret")
+	put("c.txt", "another secret")
+	says("git ignores it", false, "c.txt has the content of local.json", "take it out of c.txt")
+}
+
 // Whoever does what the message says sends no file that exclude names, wherever
 // there is one: it speaks of no entry that would let one go, and what it says
 // instead lets the job go.

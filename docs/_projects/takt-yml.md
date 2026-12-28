@@ -162,7 +162,9 @@ It can't tell a harmless copy from a secret either. If `README.md.orig` was comm
 
 - Take that content out of it, or move it out of the checkout.
 - Give it a name that the list keeps here.
-- When the content is no secret, change something in it. An empty line is enough, as Takt compares whole files.
+- When the file on the list held that content earlier and holds another one now, or is gone, and the content is no secret: change something in it. An empty line is enough, as Takt compares whole files.
+
+The message speaks of the last one only when it holds for every file it names. A copy of what an excluded file holds now, here or at the end of another branch whose list this one lacks, may be a real secret, and with an empty line in it Takt would send it.
 
 For a file that must stay as it is, such as a picture, moving and renaming are left. There is one more way, and no message speaks of it, as only the project's owner can decide on it: an entry with `!` at the end of the list, with the path from the top.
 

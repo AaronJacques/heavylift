@@ -970,13 +970,18 @@ func twinsError(twins []twin) error {
 		}
 		also = " The same goes for " + strings.Join(more, ", ") + "."
 	}
-	return fmt.Errorf("%s %s, and exclude (%q in %s) keeps that file on this machine.%s %s", first.goes, had, first.pattern, first.by.File, also, WaysOut(first.goes))
+	return fmt.Errorf("%s %s, and exclude (%q in %s) keeps that file on this machine.%s %s", first.goes, had, first.pattern, first.by.File, also, WaysOut(first.goes, slices.ContainsFunc(twins, func(t twin) bool { return t.when == "" })))
 }
 
 // WaysOut says what to do about a file that travels with the content of one
-// that stays.
-func WaysOut(goes string) string {
-	return fmt.Sprintf("If that content is secret, take it out of %s, move %[1]s out of this checkout, or give it a name that exclude keeps here. Only if it is no secret, change something in %[1]s, an empty line is enough", goes)
+// that stays. When that one holds it now, no empty line is spoken of: with one
+// in it, takt would send what may be a secret in use.
+func WaysOut(goes string, now bool) string {
+	ways := fmt.Sprintf("take it out of %s, move %[1]s out of this checkout, or give it a name that exclude keeps here", goes)
+	if now {
+		return "Do one of these: " + ways
+	}
+	return fmt.Sprintf("If that content is secret, %s. Only if it is no secret, change something in %s, an empty line is enough", ways, goes)
 }
 
 func splitZ(s string) []string {

@@ -189,7 +189,7 @@ func (s *Lists) renamed(l level, ex gitship.Excludes, snap gitship.Snapshot, fil
 	}
 	if len(open) > 0 {
 		first, here := open[0], same[open[0].Path][0]
-		do := gitship.WaysOut(here)
+		do := gitship.WaysOut(here, true) // a branch or worktree has it so now
 		if history != "" {
 			do = fmt.Sprintf("Bring that exclude into %s: no history goes along then", l.file())
 		}
