@@ -178,6 +178,14 @@ func TestAKeyThatIsComingInIsKnown(t *testing.T) {
 			git("commit", "-qm", "resolved")
 			git("reset", "-q", "--soft", "HEAD~1")
 		}, refused: []string{"test/dev.pem"}},
+		"rebase, committed and undone on a new branch": {do: func(git func(...string) string, stops func(...string)) {
+			git("checkout", "-q", "side")
+			stops("rebase", "-")
+			git("add", "a.txt")
+			git("commit", "-qm", "resolved")
+			git("reset", "-q", "--soft", "HEAD~1")
+			git("checkout", "-q", "-b", "tmp")
+		}, refused: []string{"test/dev.pem"}},
 		"an edit in a rebase, undone": {do: func(git func(...string) string, _ func(...string)) {
 			edit(git)
 			git("reset", "-q", "HEAD~1")
@@ -211,15 +219,7 @@ func TestAKeyThatIsComingInIsKnown(t *testing.T) {
 			git("checkout", "-q", "-")
 			put("a.txt", "main\n")
 			git("commit", "-qam", "main")
-			// stops runs a git command that ends in a conflict.
-			stops := func(args ...string) {
-				t.Helper()
-				out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
-				if err == nil || !strings.Contains(string(out), "CONFLICT") {
-					t.Fatalf("git %v: %v %s", args, err, out)
-				}
-			}
-			c.do(git, stops)
+			c.do(git, func(args ...string) { t.Helper(); conflicts(t, dir, args...) })
 			if _, err := os.Stat(filepath.Join(dir, "test", "dev.pem")); err != nil {
 				t.Fatal(err)
 			}
@@ -227,6 +227,129 @@ func TestAKeyThatIsComingInIsKnown(t *testing.T) {
 			refusedFor(t, err, c.refused, key)
 			if c.refused == nil {
 				// Another one beside it isn't.
+				put("prod.pem", newKey(t))
+				_, err = TakeSnapshot(dir, nil)
+				refusedFor(t, err, []string{"prod.pem"}, key)
+			}
+		})
+	}
+}
+
+// conflicts runs a git command that ends in a conflict.
+func conflicts(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "CONFLICT") {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+}
+
+// Git doesn't always put a key where the commit has it, stops more than once,
+// and picks commits whose key someone has taken out before.
+func TestAKeyThatIsComingInIsKnownWhereverGitIs(t *testing.T) {
+	t.Setenv("GIT_EDITOR", "true")
+	key := newKey(t)
+	type repo struct {
+		git   func(...string) string
+		put   func(name, body string)
+		stops func(...string)
+	}
+	// commit commits files, by name and content, on the branch that is out.
+	commit := func(r repo, subject string, files ...string) {
+		for i := 0; i < len(files); i += 2 {
+			r.put(files[i], files[i+1])
+		}
+		r.git("add", "-A")
+		r.git("commit", "-qm", subject)
+	}
+	// moved has test/ as tests/ on the branch main, and side adds a key to test/.
+	moved := func(r repo) {
+		commit(r, "tests", "test/a.txt", "one\n", "test/b.txt", "two\n")
+		r.git("checkout", "-qb", "side")
+		commit(r, "key", "test/dev.pem", key)
+		r.git("checkout", "-q", "main")
+		r.git("mv", "test", "tests")
+		commit(r, "moved")
+	}
+	// apart has a commit with a key on side, then b.txt, then one that is in
+	// conflict with main, and stops for an edit of the first.
+	apart := func(r repo) {
+		r.git("checkout", "-qb", "side")
+		commit(r, "key", "dev.pem", key, "part.txt", "part\n")
+		commit(r, "b", "b.txt", "b\n")
+		commit(r, "side", "a.txt", "side\n")
+		r.git("checkout", "-q", "main")
+		commit(r, "main", "a.txt", "main\n")
+		r.git("checkout", "-q", "side")
+		r.git("-c", "sequence.editor=sed -i.bak 1s/^pick/edit/", "rebase", "-q", "-i", "main")
+		r.git("reset", "-q", "HEAD~1")
+	}
+	squashed := func(how string) func(repo) {
+		return func(r repo) {
+			commit(r, "one", "a.txt", "one\n")
+			commit(r, "two", "a.txt", "two\n")
+			commit(r, how+"! one", "a.txt", "three\n", "dev.pem", key)
+			r.stops("-c", "sequence.editor=true", "rebase", "-i", "--autosquash", "HEAD~3")
+		}
+	}
+	for name, c := range map[string]struct {
+		do      func(repo)
+		ex      []string
+		refused []string
+	}{
+		"merge into a renamed folder": {do: func(r repo) { moved(r); r.stops("merge", "side") }},
+		"merge into a renamed folder, resolved": {do: func(r repo) {
+			moved(r)
+			r.stops("merge", "side")
+			r.git("add", "-A")
+		}},
+		"cherry-pick into a renamed folder": {do: func(r repo) { moved(r); r.stops("cherry-pick", "side") }},
+		"rebase onto a renamed folder": {do: func(r repo) {
+			moved(r)
+			r.git("checkout", "-q", "side")
+			r.stops("rebase", "main")
+		}},
+		"fixup":  {do: squashed("fixup")},
+		"squash": {do: squashed("squash")},
+		"the second conflict, the first one committed by hand": {do: func(r repo) {
+			r.git("checkout", "-qb", "side")
+			commit(r, "one", "a.txt", "side\n")
+			commit(r, "two", "b.txt", "side\n", "dev.pem", key)
+			r.git("checkout", "-q", "main")
+			commit(r, "main", "a.txt", "main\n", "b.txt", "main\n")
+			r.git("checkout", "-q", "side")
+			r.stops("rebase", "main")
+			commit(r, "one, by hand")
+			r.stops("rebase", "--continue")
+		}},
+		// The commit in conflict has the key too, but doesn't bring it in.
+		"taken out of an earlier commit, which was split": {do: func(r repo) {
+			apart(r)
+			r.git("add", "part.txt")
+			r.git("commit", "-qm", "part")
+			r.stops("rebase", "--continue")
+			r.git("add", "-A")
+		}, refused: []string{"dev.pem"}},
+		"taken out of an earlier commit, which is gone": {do: func(r repo) {
+			apart(r)
+			r.stops("rebase", "--continue")
+			r.git("add", "-A")
+		}, refused: []string{"dev.pem"}},
+		"taken out, and staged in a file that stays here": {do: func(r repo) {
+			moved(r)
+			r.stops("merge", "side")
+			r.git("rm", "-qf", "--cached", "tests/dev.pem")
+			r.put("prod.pem", "live\n"+key)
+			r.git("add", "prod.pem")
+		}, ex: []string{"prod.pem"}, refused: []string{"tests/dev.pem"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, git, put := excludeRepo(t, map[string]string{"a.txt": "a\n"})
+			git("branch", "-qM", "main")
+			c.do(repo{git, put, func(args ...string) { t.Helper(); conflicts(t, dir, args...) }})
+			_, err := TakeSnapshot(dir, Excludes{{File: "takt.yml", Patterns: append([]string{"none"}, c.ex...)}})
+			refusedFor(t, err, c.refused, key)
+			if c.refused == nil {
 				put("prod.pem", newKey(t))
 				_, err = TakeSnapshot(dir, nil)
 				refusedFor(t, err, []string{"prod.pem"}, key)

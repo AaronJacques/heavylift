@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"takt.now/takt/internal/dataset"
 	"takt.now/takt/internal/filelock"
@@ -68,52 +69,50 @@ func newKeys(repoRoot string, env []string, head string, ex Excludes) error {
 	// Rare enough to look at the last commit only now: a key that it has, in
 	// this file or another, travels with every job already.
 	inNew := found
-	found = map[string][]dataset.KeySum{}
-	was, err := keyFiles(repoRoot, head, ex)
+	keysOf := func(files []File, err error) (map[dataset.KeySum]bool, error) {
+		if err != nil {
+			return nil, err
+		}
+		blobs := map[string]bool{}
+		for _, f := range files {
+			blobs[f.Blob] = true
+		}
+		found = map[string][]dataset.KeySum{}
+		if err := eachBlob(repoRoot, env, slices.Collect(maps.Keys(blobs)), small, collect); err != nil {
+			return nil, err
+		}
+		keys := map[dataset.KeySum]bool{}
+		for _, in := range found {
+			for _, k := range in {
+				keys[k] = true
+			}
+		}
+		return keys, nil
+	}
+	known, err := keysOf(keyFiles(repoRoot, head, ex))
 	if err != nil {
 		return err
 	}
 	// So will one that a merge under way brings in, for as long as the
-	// checkout's own index has it in the same file.
-	var coming []File
-	for _, c := range bringsIn(repoRoot) {
-		files, err := keyFiles(repoRoot, c, ex)
+	// checkout's own index has it. In whichever file: git may put it in
+	// another folder than the commit has it in.
+	if coming := bringsIn(repoRoot); len(coming) > 0 {
+		staged, err := keysOf(newlyStaged(repoRoot, head, ex))
 		if err != nil {
 			return err
 		}
-		coming = append(coming, files...)
-	}
-	staged := map[string][]string{} // blobs by path: a conflict has up to three
-	if len(coming) > 0 {
-		index, err := indexEntries(repoRoot, OwnEnv())
-		if err != nil {
-			return err
-		}
-		for _, en := range index {
-			staged[en.path] = append(staged[en.path], en.blob)
-		}
-	}
-	read := map[string]bool{}
-	for _, f := range slices.Concat(was, coming) {
-		read[f.Blob] = true
-	}
-	for _, f := range coming {
-		for _, blob := range staged[f.Path] {
-			read[blob] = true
-		}
-	}
-	if err := eachBlob(repoRoot, env, slices.Collect(maps.Keys(read)), small, collect); err != nil {
-		return err
-	}
-	known := map[dataset.KeySum]bool{}
-	for _, f := range was {
-		for _, k := range found[f.Blob] {
-			known[k] = true
-		}
-	}
-	for _, f := range coming {
-		for _, k := range found[f.Blob] {
-			known[k] = known[k] || slices.ContainsFunc(staged[f.Path], func(blob string) bool { return slices.Contains(found[blob], k) })
+		for _, c := range coming {
+			brings, err := keysOf(keyFiles(repoRoot, c.commit, ex))
+			if err != nil {
+				return err
+			}
+			before, err := keysOf(keyFiles(repoRoot, c.parent, ex))
+			if err != nil {
+				return err
+			}
+			for k := range brings {
+				known[k] = known[k] || staged[k] && !before[k]
+			}
 		}
 	}
 	var files []string
@@ -129,29 +128,84 @@ func newKeys(repoRoot string, env []string, head string, ex Excludes) error {
 	return keysError(files)
 }
 
-// bringsIn is comingIn without the commit of a rebase that someone may be
-// taking apart. Git forgets a merge or a cherry-pick with git reset, but names
-// a rebase's commit until it goes on: also after git reset HEAD~1 where it
-// stopped for an edit, which is how a key gets out of a commit.
-func bringsIn(repoRoot string) []string {
-	commits := comingIn(repoRoot, "MERGE_HEAD", "CHERRY_PICK_HEAD")
+// newlyStaged are the files in the checkout's own index, but for those that ex
+// names, whose content head doesn't have. One in conflict is there up to three
+// times.
+func newlyStaged(repoRoot, head string, ex Excludes) ([]File, error) {
+	had := map[string]bool{}
+	if head != "" {
+		files, err := Files(repoRoot, head)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			had[f.Blob] = true
+		}
+	}
+	index, err := indexEntries(repoRoot, OwnEnv())
+	if err != nil {
+		return nil, err
+	}
+	var files []File
+	for _, en := range index {
+		if !had[en.blob] {
+			files = append(files, File{en.path, en.blob})
+		}
+	}
+	stay, err := ex.names(Paths(files))
+	return slices.DeleteFunc(files, func(f File) bool { return stay[f.Path] }), err
+}
+
+// change is a commit that comes in, with the one it is a change to: "" for a
+// merge, which takes in all that the commit has.
+type change struct{ commit, parent string }
+
+// bringsIn are the commits that a merge, a cherry-pick or a rebase under way
+// takes in. Git forgets the first two with git reset, but names a rebase's
+// commit until it goes on: also after git reset HEAD~1 where it stopped for an
+// edit, which is how a key gets out of a commit. So that one counts only while
+// nobody but the rebase has moved HEAD.
+func bringsIn(repoRoot string) []change {
+	var out []change
+	for _, c := range comingIn(repoRoot, "MERGE_HEAD") {
+		out = append(out, change{commit: c})
+	}
+	picked := []string{"CHERRY_PICK_HEAD"}
+	if rebaseMovedLast(repoRoot) {
+		picked = append(picked, "REBASE_HEAD")
+	}
+	for _, name := range picked {
+		for _, c := range comingIn(repoRoot, name) {
+			out = append(out, change{c, strings.Join(comingIn(repoRoot, name+"^"), "")})
+		}
+	}
+	return out
+}
+
+// rebaseMovedLast says whether a rebase is under way and has stopped after
+// whatever moved HEAD last: by what the reflog says of that, or as git wrote
+// REBASE_HEAD later. Without a reflog nobody can tell.
+func rebaseMovedLast(repoRoot string) bool {
 	dir, err := GitDir(repoRoot)
 	if err != nil {
-		return commits
+		return false
 	}
-	gone := func(name ...string) bool {
-		_, err := os.Stat(filepath.Join(append([]string{dir}, name...)...))
-		return errors.Is(err, fs.ErrNotExist)
+	written := func(name ...string) (at time.Time) {
+		if info, err := os.Stat(filepath.Join(append([]string{dir}, name...)...)); err == nil {
+			at = info.ModTime()
+		}
+		return at
 	}
-	if gone("rebase-merge") && gone("rebase-apply") || !gone("rebase-merge", "amend") {
-		return commits // none is under way, or it stopped with the commit made, for an edit
+	if written("rebase-merge").IsZero() && written("rebase-apply").IsZero() {
+		return false
 	}
-	// What a rebase did last is in the reflog while nobody else moved HEAD.
+	// git pull --rebase calls its steps "pull --rebase (pick)".
 	last, err := outputGitEnv(repoRoot, OwnEnv(), "log", "-g", "-1", "--no-show-signature", "--format=%gs", "HEAD")
-	if err != nil || last == "" || strings.HasPrefix(last, "reset: ") || strings.HasPrefix(last, "commit") {
-		return commits
+	if err == nil && (strings.HasPrefix(last, "rebase") || strings.HasPrefix(last, "pull")) {
+		return true
 	}
-	return append(commits, comingIn(repoRoot, "REBASE_HEAD")...)
+	moved := written("logs", "HEAD")
+	return !moved.IsZero() && written("REBASE_HEAD").After(moved)
 }
 
 // keyFiles are the files in commit that speak of a private key,
