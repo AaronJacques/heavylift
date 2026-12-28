@@ -235,6 +235,7 @@ func Probe(name string, freshPower bool) model.Machine {
 	m.LidClosed = lidSleeps()
 	m.WindowsVMHost = probeWindowsVMHost(freshPower)
 	m.LinuxVMHost = probeLinuxVMHost(freshPower)
+	m.LinuxVMUp = wslVMUp(runtime.GOOS)
 	addReadiness(&m, readiness(m), gpus, freshPower)
 	addUpdateStatus(&m)
 	// Offer each GPU capability only where jobs can use it: CUDA on Linux

@@ -44,8 +44,16 @@ var LinuxVMIdle = 15 * time.Minute
 
 func linuxVMStateDir() string { return filepath.Join(paths.CacheDir(), "linux-vm") }
 
+// lastActiveFile is there from the Linux VM's first use until Takt stopped it,
+// LinuxVMIdle after the last one, and says when that was.
+func lastActiveFile() string { return filepath.Join(linuxVMStateDir(), "last-active") }
+
+// wslVMUp says whether the Linux VM of a machine with OS goos is a WSL distro
+// that Takt has started and not stopped yet (stopIdleLinuxVM).
+func wslVMUp(goos string) bool { return goos == "windows" && fileExists(lastActiveFile()) }
+
 func touchLinuxVMActive() {
-	p := filepath.Join(linuxVMStateDir(), "last-active")
+	p := lastActiveFile()
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	_ = os.WriteFile(p, []byte(time.Now().Format(time.RFC3339)), 0o644)
 }

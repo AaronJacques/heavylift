@@ -464,3 +464,16 @@ func TestAJobWithoutAResultSaysWhatWSLSaid(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// A Windows machine says that its Linux VM is up from its first use until Takt
+// stopped it. A Mac's holds its memory in a VM of another kind.
+func TestTheProbeSaysWhetherWSLIsUp(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	if wslVMUp("windows") {
+		t.Error("up before its first use")
+	}
+	touchLinuxVMActive()
+	if !wslVMUp("windows") || wslVMUp("darwin") {
+		t.Errorf("after a use: Windows %v, Mac %v", wslVMUp("windows"), wslVMUp("darwin"))
+	}
+}

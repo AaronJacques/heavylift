@@ -297,6 +297,9 @@ type Machine struct {
 	// VMJobsMeasured says JobsMemMB holds what each container job uses in
 	// the machine's Docker VM (a Mac), as Docker reports it.
 	VMJobsMeasured bool `json:"vm_jobs_measured,omitempty"`
+	// LinuxVMUp says that a Windows machine's Linux VM (WSL 2) runs, and holds
+	// memory that comes back once Takt stops it: a while after its last job.
+	LinuxVMUp bool `json:"linux_vm_up,omitempty"`
 
 	// Data are the data sets it has whole, for jobs that need one.
 	Data []DataHolding `json:"data,omitempty"`

@@ -455,7 +455,7 @@ func init() {
 // a job touches last-active before it is handed over.
 // It asks again when WSL itself fails: a stop, all it is for, may run twice.
 func wslTakt(ctx context.Context, argv ...string) (answer []byte, err error) {
-	if !fileExists(filepath.Join(linuxVMStateDir(), "last-active")) {
+	if !fileExists(lastActiveFile()) {
 		return nil, errVMNotRunning
 	}
 	if err := wslDistroUp(ctx); err != nil {
@@ -784,7 +784,7 @@ func stopIdleLinuxVM() {
 		}
 		_ = os.Remove(path)
 	}
-	active := filepath.Join(dir, "last-active")
+	active := lastActiveFile()
 	info, err := os.Stat(active)
 	if err != nil || time.Since(info.ModTime()) < LinuxVMIdle {
 		return

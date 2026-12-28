@@ -11,9 +11,20 @@ import (
 // has free, waits before it is clamped to what the machine has.
 const ClampAfter = 2 * time.Minute
 
+// wslComesBackMB is the memory that m's WSL VM may hold and gives back: Takt
+// starts it for its container jobs and stops it once they are done. The VM of
+// a Mac's Docker may be the person's own, and stays.
+func wslComesBackMB(m model.Machine, u Usage) int {
+	if !NativeWindows(m) || m.Docker == nil || !m.LinuxVMUp && u.VMMemMB == 0 {
+		return 0
+	}
+	return m.Docker.MemMB
+}
+
 // MemCeilingMB is the most memory m can realistically give j: what is free
-// now plus what Takt's own jobs there hold (they end), less the headroom
-// admission keeps. A container job in a Docker VM gets the VM's memory.
+// now plus what Takt's own jobs and its WSL VM there hold (they end), less the
+// headroom admission keeps. A container job in a Docker VM gets the VM's
+// memory.
 func MemCeilingMB(m model.Machine, u Usage, j model.Job) int {
 	if InDockerVM(m, j) {
 		if m.VMJobsMeasured {
@@ -28,14 +39,14 @@ func MemCeilingMB(m model.Machine, u Usage, j model.Job) int {
 		return min(ceiling, JobsBudgetMB(m))
 	}
 	if nativeMemoryReady(m, u, j) {
-		return min(ceiling, max(m.MemAvailMB+u.nativeUseMB-headroom, 0))
+		return min(ceiling, max(m.MemAvailMB+u.nativeUseMB+wslComesBackMB(m, u)-headroom, 0))
 	}
 	if m.MemAvailMB > 0 {
 		hostHeld := u.MemMB - u.VMMemMB
 		if hostHeld < 0 {
 			hostHeld = 0
 		}
-		if live := m.MemAvailMB + hostHeld - headroom; live < ceiling || ceiling <= 0 {
+		if live := m.MemAvailMB + hostHeld + wslComesBackMB(m, u) - headroom; live < ceiling || ceiling <= 0 {
 			ceiling = live
 		}
 	}
