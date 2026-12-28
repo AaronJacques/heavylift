@@ -1,6 +1,7 @@
 package coord
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -29,19 +30,57 @@ func (k keptFiles) Error() string {
 	return n + ": " + strings.Join(k, ", ") + ". If the job really makes one, have it use another name"
 }
 
+// leftOut is why some artifacts weren't written, though the others are in
+// place: an error for each reason.
+type leftOut []error
+
+func (l leftOut) Error() string {
+	var why []string
+	for _, err := range l {
+		why = append(why, err.Error())
+	}
+	return strings.Join(why, "; ")
+}
+
+func (l leftOut) Unwrap() []error { return l }
+
 // guard writes artifacts below root, but never where a list keeps a file:
 // what may be such a file waits in tmp until all of them are known, as git
-// answers for many paths as fast as for one.
+// answers for many paths as fast as for one. Nor does it write through a link
+// to git's own files, or what Windows has in place of a link.
 type guard struct {
 	root    string
 	lists   config.Lists
 	listed  map[string]bool   // whether any list holds, by repository
 	tmp     string            // a folder for what waits
 	waiting map[string]string // where in tmp, by path below root
+	toGit   []string          // not written: a link here leads them to git's own files
+	links   []string          // not written: a link here, whose name for its target is all they hold
 }
 
 // write puts the file rel in place, and says whether it did.
 func (g *guard) write(rel string, body io.Reader) (bool, error) {
+	root, err := filepath.EvalSymlinks(g.root)
+	if err != nil {
+		return false, err
+	}
+	if leadsToGit(root, rel) {
+		g.toGit = append(g.toGit, filepath.ToSlash(rel))
+		return false, nil
+	}
+	if to, err := os.Readlink(filepath.Join(root, rel)); err == nil {
+		// Git for Windows has a link as a file with its target's name in it.
+		// Written, that name would replace what the target holds.
+		head, err := io.ReadAll(io.LimitReader(body, int64(len(to))+1))
+		if err != nil {
+			return false, err
+		}
+		if string(head) == filepath.ToSlash(to) {
+			g.links = append(g.links, filepath.ToSlash(rel))
+			return false, nil
+		}
+		body = io.MultiReader(bytes.NewReader(head), body)
+	}
 	places, err := g.places(rel)
 	if err != nil {
 		return false, err
@@ -182,6 +221,24 @@ func moveArtifact(root, rel, from string) error {
 	return os.Rename(out.Name(), dst)
 }
 
+// left is what finish leaves out as kept, and what write did: nil for nothing.
+func (g *guard) left(kept keptFiles) error {
+	var all leftOut
+	if len(kept) > 0 {
+		all = append(all, kept)
+	}
+	if len(g.toGit) > 0 {
+		all = append(all, fmt.Errorf("left out %s: a link in the checkout leads from there to git's own files, which artifacts never replace", someOf(g.toGit)))
+	}
+	if len(g.links) > 0 {
+		all = append(all, fmt.Errorf("left out %s: a link in the checkout, which came back as a file with only its target's name in it, as Windows has links", someOf(g.links)))
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	return all
+}
+
 func (g *guard) close() {
 	if g.tmp != "" {
 		_ = os.RemoveAll(g.tmp)
@@ -232,6 +289,47 @@ func (g *guard) places(rel string) ([]repoPlace, error) {
 		}
 	}
 	return out, nil
+}
+
+// leadsToGit says whether writing rel below root, which has no links in it,
+// goes through one that names git's own files (cfg -> .git/config). It looks at
+// what each link names, not only at where the last one ends: .git and what is
+// in it may be links themselves, to a folder of any name.
+func leadsToGit(root, rel string) bool {
+	parts := func(p string) []string {
+		return strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == filepath.Separator })
+	}
+	at, rest := root, parts(rel)
+	for links := 0; len(rest) > 0; {
+		next := rest[0]
+		rest = rest[1:]
+		switch {
+		case next == ".":
+			continue
+		case next == "..":
+			at = filepath.Dir(at)
+			continue
+		case gitship.GitPart(next) != "":
+			return true
+		}
+		to, err := os.Readlink(filepath.Join(at, next))
+		if err != nil || to == "" {
+			at = filepath.Join(at, next)
+			continue
+		}
+		if links++; links > 40 {
+			return false // writing there fails
+		}
+		if vol := filepath.VolumeName(to); vol != "" || os.IsPathSeparator(to[0]) {
+			if at = vol; vol == "" {
+				at = filepath.VolumeName(root)
+			}
+			at += string(filepath.Separator)
+			to = to[len(vol):]
+		}
+		rest = append(parts(to), rest...)
+	}
+	return false
 }
 
 // throughLinks is p with every link on the way followed, whether or not p

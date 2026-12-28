@@ -20,8 +20,10 @@ import (
 // coordinator and the worker are the same build, so it is a bug.
 var errArgs = errors.New("wrong arguments")
 
-// Handler serves the coordinator's calls to the worker named name.
-func Handler(name string) http.Handler {
+// Handler serves the coordinator's calls to the worker named name, and has the
+// jobs of these calls hold Windows awake until ctx ends.
+func Handler(ctx context.Context, name string) http.Handler {
+	go jobsAwake.keep(ctx)
 	return link.Handler(Calls(name))
 }
 
@@ -87,6 +89,9 @@ func Calls(name string) map[string]link.Command {
 			if len(unsure) > 0 {
 				_ = json.NewEncoder(out).Encode(unsure)
 			}
+			if err == nil {
+				jobsAwake.stopped(args[0])
+			}
 			return nil, err
 		},
 		// reap: stop job processes the coordinator no longer runs.
@@ -139,7 +144,7 @@ func Calls(name string) map[string]link.Command {
 			}
 			defer holdAwakeWhile()()
 			err := collectArtifacts(args[0], args[1], args[2], args[3:], out)
-			if err == nil {
+			if err == nil || errors.Is(err, errNotPacked) { // that is all there is
 				jobsAwake.sentArtifacts(args[1])
 			}
 			return nil, err

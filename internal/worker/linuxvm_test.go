@@ -5,10 +5,12 @@ package worker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -127,19 +129,6 @@ func runtimeDirOf(t *testing.T, id string, attempt int) string {
 	return dir
 }
 
-func writeTree(t *testing.T, root string, files map[string]string) {
-	t.Helper()
-	for p, content := range files {
-		p = filepath.Join(root, filepath.FromSlash(p))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 // A job in a container of a Windows machine brought back no folder: only the
 // files its patterns named themselves were copied out of the distro. It gets
 // what a job natively on any machine gets.
@@ -196,6 +185,33 @@ func TestAVMJobsArtifactsAreThoseOfANativeJob(t *testing.T) {
 	}
 }
 
+// The checkout in the VM is a clone: everything in it, asked for as "*",
+// brought its .git too, which replaced the submitter's.
+func TestAVMJobsArtifactsLeaveGitOut(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	mirror := vmMirror(t)
+	for i, pattern := range []string{"*", ".", ".git"} {
+		pack, log := vmJobMaking(context.Background(), t, mirror, "20991231-000000-0000a1a"+strconv.Itoa(i), []string{pattern}, func(checkout string) {
+			if _, err := os.Stat(filepath.Join(checkout, ".git", "HEAD")); err != nil {
+				t.Errorf("the checkout is no clone: %v", err)
+			}
+			writeTree(t, checkout, map[string]string{"result.txt": "made"})
+		})
+		f, err := os.Open(pack)
+		if err != nil {
+			t.Fatalf("%s: %v; the log says %s", pattern, err, log)
+		}
+		names, got := packed(t, f)
+		f.Close()
+		if !slices.Contains(names, ".git/") || slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, ".git/") && n != ".git/" }) {
+			t.Errorf("%s: packed %q", pattern, names)
+		}
+		if pattern != ".git" && got["result.txt"] != "made" {
+			t.Errorf("%s: the result isn't among %q", pattern, names)
+		}
+	}
+}
+
 // A job that was stopped or ran out of its time has no artifacts collected,
 // so its VM spends no time on them.
 func TestAStoppedVMJobPacksNoArtifacts(t *testing.T) {
@@ -211,7 +227,7 @@ func TestAStoppedVMJobPacksNoArtifacts(t *testing.T) {
 }
 
 // Artifacts that can't all be read come back as none, as they do natively,
-// and the log says why.
+// and both the log and the answer to the coordinator say why.
 func TestAHalfPackIsNoArtifact(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any file")
@@ -224,12 +240,19 @@ func TestAHalfPackIsNoArtifact(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if left, _ := os.ReadDir(filepath.Dir(pack)); len(left) > 0 || !strings.Contains(log, "takt: copying artifacts out of the Linux VM: ") || !strings.Contains(log, "b.txt") {
+	if left, _ := os.ReadDir(filepath.Dir(pack)); len(left) != 1 || left[0].Name() != artifactsPack+packFailedSuffix || !strings.Contains(log, "takt: copying artifacts out of the Linux VM: ") || !strings.Contains(log, "b.txt") {
 		t.Errorf("it left %v and said %q", left, log)
 	}
 	var out bytes.Buffer
-	if err := collectArtifacts("r1", id, "", []string{"out"}, &out); err != nil || out.Len() > 0 {
+	if err := collectArtifacts("r1", id, "", []string{"out"}, &out); !errors.Is(err, errNotPacked) || !strings.Contains(err.Error(), "b.txt") || out.Len() > 0 {
 		t.Errorf("%d bytes came back: %v", out.Len(), err)
+	}
+	// On a full disk even the reason may not fit.
+	if err := os.WriteFile(pack+packFailedSuffix, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := collectArtifacts("r1", id, "", []string{"out"}, &out); !errors.Is(err, errNotPacked) || out.Len() > 0 {
+		t.Errorf("without a reason %d bytes came back: %v", out.Len(), err)
 	}
 }
 

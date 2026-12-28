@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -76,6 +78,67 @@ func TestCollectArtifactsOfAFolder(t *testing.T) {
 	names, _ := packed(t, &buf)
 	if len(names) != 2 || names[0] != "tmp/screenshots/a.png" || names[1] != "tmp/screenshots/nested/b.html" {
 		t.Fatalf("got %q", names)
+	}
+}
+
+// A checkout is a clone, whose .git would replace the submitter's: it is no
+// artifact, whatever asks for it, nor is a submodule's or one that the job
+// made. An empty folder stands for each, by which the coordinator says so.
+func TestNoArtifactIsGitsOwn(t *testing.T) {
+	work := t.TempDir()
+	writeTree(t, work, map[string]string{
+		"a.txt": "a", ".gitignore": "x", ".git/config": "c", ".git/hooks/pre-push": "h",
+		"sub/.git": "gitdir: x", "sub/b.txt": "b", "lib/.GIT/config": "c", "lib/c.txt": "c",
+	})
+	const all = ".gitignore, a.txt, lib/c.txt, sub/b.txt | .git/, lib/.GIT/, sub/.git/"
+	for pattern, want := range map[string]string{
+		"*":               all,
+		"**":              all,
+		".":               all,
+		"./":              all,
+		".git":            " | .git/",
+		".git/":           " | .git/",
+		".git/config":     " | .git/",
+		".git/hooks/*":    " | .git/",
+		"*/.g*":           " | sub/.git/",
+		"lib/.G*/config":  " | lib/.GIT/",
+		"sub":             "sub/b.txt | sub/.git/",
+		"a.txt":           "a.txt | ",
+		".g*":             ".gitignore | .git/",
+		"none":            " | ",
+		"../*/.git/con*g": " | ",
+	} {
+		var buf bytes.Buffer
+		if err := collectArtifacts("", "", work, []string{pattern}, &buf); err != nil {
+			t.Fatal(err)
+		}
+		names, _ := packed(t, &buf)
+		var files, gits []string
+		for _, n := range names {
+			if strings.HasSuffix(n, "/") {
+				gits = append(gits, n)
+			} else {
+				files = append(files, n)
+			}
+		}
+		slices.Sort(files)
+		slices.Sort(gits)
+		if got := strings.Join(files, ", ") + " | " + strings.Join(gits, ", "); got != want {
+			t.Errorf("%s: %q, want %q", pattern, got, want)
+		}
+	}
+}
+
+func writeTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for p, content := range files {
+		p = filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

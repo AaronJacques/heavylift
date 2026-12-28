@@ -501,7 +501,6 @@ func runServe() int {
 	}
 	go keepAwake(ctx)
 	go watchForWake(ctx)
-	go jobsAwake.keep(ctx)   // Windows stays awake until a job's result is with the coordinator
 	go watchLid(ctx, cfg)    // a closed lid wins over jobs (a Windows laptop)
 	go watchSleep(ctx, cfg)  // its jobs move before the machine sleeps (Linux)
 	go keepMacImages(ctx)    // a Mac downloads the VM images it runs jobs in
@@ -524,7 +523,7 @@ func runServe() int {
 	}
 	rememberLink(&cfg, linkConfigPath(), logf)
 	logf("takt worker: %s connecting to %s", cfg.Name, strings.Join(cfg.Addresses(), ", "))
-	err = link.Serve(ctx, cfg, hello, Handler(cfg.Name), logf)
+	err = link.Serve(ctx, cfg, hello, Handler(ctx, cfg.Name), logf)
 	if ctx.Err() != nil && !goodbyeSent.Load() && systemShuttingDown() {
 		sayGoodbye(cfg)
 	}
@@ -959,6 +958,21 @@ func receiveSnapshot(repoID string, refs []string, stdin io.Reader) error {
 // leave one there, with files nobody asked for.
 const artifactsPack = "artifacts.tgz"
 
+// packFailedSuffix ends the name of the file that is there in place of a pack
+// that failed, with the reason in it: the Linux VM's, or what a Windows VM's
+// artifacts, which have no pack, came to grief on. The VM's own checkout is
+// gone by then, so nobody can look again.
+const packFailedSuffix = ".failed"
+
+// notPacked leaves err as the reason why the pack isn't there.
+func notPacked(pack string, err error) {
+	_ = os.WriteFile(pack+packFailedSuffix, []byte(err.Error()), 0o600)
+}
+
+// errNotPacked is that reason, as the coordinator hears it: asking again won't
+// help.
+var errNotPacked = errors.New("couldn't get them out of the job's VM")
+
 // collectArtifacts writes a gzipped tar of the files matching patterns in
 // a job's checkout (or workDir) to out, but none from its data folders. A job
 // whose checkout was in the Linux VM has its pack from there already.
@@ -975,6 +989,12 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 			}
 			if !os.IsNotExist(err) {
 				return err
+			}
+			switch why, err := os.ReadFile(filepath.Join(run, artifactsPack+packFailedSuffix)); {
+			case err == nil && len(why) > 0:
+				return fmt.Errorf("%w: %s", errNotPacked, why)
+			case !os.IsNotExist(err): // empty when the disk was full
+				return fmt.Errorf("%w: its log says why", errNotPacked)
 			}
 		}
 		dir = filepath.Join(paths.CacheDir(), "worktrees", repoID, jobID)
@@ -993,8 +1013,10 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 // packArtifacts writes a gzipped tar of the files under dir that patterns
 // match, a folder's files all of them, to out, and says how many: nothing
 // at all for none. It leaves out the folders isData says are a job's data,
-// and what a link leads out of dir for. It stops between two files once ctx
-// ends.
+// what a link leads out of dir for, and git's own: a checkout is a clone, and
+// its .git would replace the submitter's. An empty folder stands for each .git
+// in the tar, so that the coordinator can say so. It stops between two files
+// once ctx ends.
 func packArtifacts(ctx context.Context, dir string, patterns []string, isData func(folder string) bool, out io.Writer) (int, error) {
 	root, err := os.OpenRoot(dir)
 	if os.IsNotExist(err) {
@@ -1004,8 +1026,20 @@ func packArtifacts(ctx context.Context, dir string, patterns []string, isData fu
 		return 0, err
 	}
 	defer root.Close()
-	var files []string
+	var files, gits []string
 	seen := map[string]bool{}
+	isGit := func(p string) bool {
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return false
+		}
+		git := gitship.GitPart(rel)
+		if git != "" && !seen[git] {
+			seen[git] = true
+			gits = append(gits, git)
+		}
+		return git != ""
+	}
 	add := func(p string) {
 		if rel, err := filepath.Rel(dir, p); err == nil && !strings.HasPrefix(rel, "..") && !seen[rel] {
 			seen[rel] = true
@@ -1030,7 +1064,7 @@ func packArtifacts(ctx context.Context, dir string, patterns []string, isData fu
 			for p := m; !in && len(p) > len(dir); p = filepath.Dir(p) {
 				in = isData(p)
 			}
-			if in {
+			if in || isGit(m) {
 				continue
 			}
 			if st.Mode().IsRegular() {
@@ -1041,10 +1075,10 @@ func packArtifacts(ctx context.Context, dir string, patterns []string, isData fu
 				// A folder (takt.yml's "artifacts: tmp/screenshots/")
 				// brings back the files in it.
 				_ = filepath.WalkDir(m, func(p string, d fs.DirEntry, err error) error {
-					if err == nil && d.IsDir() && isData(p) {
+					if err == nil && d.IsDir() && (isData(p) || isGit(p)) {
 						return fs.SkipDir
 					}
-					if err == nil && d.Type().IsRegular() {
+					if err == nil && d.Type().IsRegular() && !isGit(p) {
 						add(p)
 					}
 					return nil
@@ -1052,7 +1086,7 @@ func packArtifacts(ctx context.Context, dir string, patterns []string, isData fu
 			}
 		}
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && len(gits) == 0 {
 		return 0, nil
 	}
 	// gzip writes a few hundred bytes at a time, each a call to Windows when
@@ -1065,6 +1099,11 @@ func packArtifacts(ctx context.Context, dir string, patterns []string, isData fu
 			return 0, err
 		}
 		if err := packFile(tw, root, rel); err != nil {
+			return 0, err
+		}
+	}
+	for _, rel := range gits {
+		if err := tw.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel) + "/", Mode: 0o755, Typeflag: tar.TypeDir}); err != nil {
 			return 0, err
 		}
 	}

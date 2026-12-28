@@ -408,6 +408,37 @@ func TestExtractTarStaysInItsDirectory(t *testing.T) {
 	}
 }
 
+// The guest has a .git of its own, a shallow one. It never lands on the
+// checkout's, which borrows the mirror's objects, and one that a job made in
+// the guest leaves an empty folder, by which the coordinator says so.
+func TestExtractTarLeavesGitAlone(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, n := range []string{".git/HEAD", ".GIT/config", "lib/.git/config", "sub/.git", "out.txt"} {
+		_ = tw.WriteHeader(&tar.Header{Name: n, Typeflag: tar.TypeReg, Size: 5, Mode: 0o644})
+		_, _ = tw.Write([]byte("guest"))
+	}
+	_ = tw.Close()
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{".git/HEAD": "host", "sub/.git": "host"})
+	if n, err := extractTar(&buf, dir); err != nil || n != 1 {
+		t.Fatalf("%d %v", n, err)
+	}
+	for p, want := range map[string]string{".git/HEAD": "host", "sub/.git": "host", "out.txt": "guest"} {
+		if b, err := os.ReadFile(filepath.Join(dir, p)); string(b) != want {
+			t.Errorf("%s is %q, want %q (%v)", p, b, want, err)
+		}
+	}
+	for _, p := range []string{".git/config", "lib/.git/config"} {
+		if _, err := os.Stat(filepath.Join(dir, p)); err == nil {
+			t.Errorf("the guest's %s was written", p)
+		}
+	}
+	if st, err := os.Stat(filepath.Join(dir, "lib", ".git")); err != nil || !st.IsDir() {
+		t.Errorf("nothing says that lib/.git was left out: %v", err)
+	}
+}
+
 // The checkout goes in as w/..., its shallow git as w/.git/..., the script
 // as takt/job.ps1; the checkout's own .git (borrowing the mirror's objects)
 // stays behind, and a symlink becomes a file naming its target.

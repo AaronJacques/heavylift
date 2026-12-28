@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"takt.now/takt/internal/gitship"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/paths"
 )
@@ -55,7 +56,7 @@ func (c *Coordinator) keepArtifacts(jobID string, data []byte) ([]string, error)
 	if !artifactJobID.MatchString(jobID) {
 		return nil, fmt.Errorf("bad job id %q", jobID)
 	}
-	names, err := artifactNames(data)
+	names, _, err := artifactNames(data)
 	if err != nil {
 		return nil, err
 	}
@@ -77,20 +78,29 @@ func (c *Coordinator) keepArtifacts(jobID string, data []byte) ([]string, error)
 	return names, os.Rename(tmp, c.artifactPath(jobID))
 }
 
-// artifactNames are the regular files in an artifacts tarball.
-func artifactNames(data []byte) ([]string, error) {
-	var names []string
-	err := eachArtifact(bytes.NewReader(data), func(rel string, _ int64, _ io.Reader) error {
+// artifactNames are the regular files in an artifacts tarball, and each .git
+// that was left out of them.
+func artifactNames(data []byte) (names, gits []string, err error) {
+	err = eachArtifact(bytes.NewReader(data), func(rel string, _ int64, _ io.Reader) error {
 		names = append(names, rel)
 		return nil
+	}, func(git string) error {
+		gits = append(gits, filepath.ToSlash(git)) // for people, as they write artifacts
+		return nil
 	})
-	return names, err
+	return names, gits, err
 }
 
 // eachArtifact calls fn for each regular file in a gzipped tar read from r,
 // with its path cleaned and anything absolute or outside skipped. fn reads
 // the file's body from the tar as it streams: nothing is held in memory.
-func eachArtifact(r io.Reader, fn func(rel string, size int64, body io.Reader) error) error {
+//
+// Git's own files are skipped too, a worktree's and a submodule's included:
+// written, they would replace the submitter's repository with the job's clone,
+// or have it run what a job put in its config or hooks. Workers leave them out,
+// but for older ones. leftOut, unless nil, hears of each .git once, there or
+// left out by the worker (an empty folder).
+func eachArtifact(r io.Reader, fn func(rel string, size int64, body io.Reader) error, leftOut func(git string) error) error {
 	br := bufio.NewReader(r)
 	if _, err := br.Peek(1); err == io.EOF {
 		return nil // no artifacts
@@ -101,6 +111,7 @@ func eachArtifact(r io.Reader, fn func(rel string, size int64, body io.Reader) e
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
+	said := map[string]bool{}
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -109,11 +120,20 @@ func eachArtifact(r io.Reader, fn func(rel string, size int64, body io.Reader) e
 		if err != nil {
 			return err
 		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
 		rel := filepath.Clean(hdr.Name)
 		if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if git := gitship.GitPart(rel); git != "" {
+			if leftOut != nil && !said[git] {
+				said[git] = true
+				if err := leftOut(git); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
 		if err := fn(rel, hdr.Size, tr); err != nil {
@@ -123,7 +143,7 @@ func eachArtifact(r io.Reader, fn func(rel string, size int64, body io.Reader) e
 }
 
 // writeArtifacts writes an artifacts tarball's files under destRoot, but
-// for those takt.yml's exclude keeps as they are (keptFiles).
+// for those that must stay as they are here (leftOut).
 func writeArtifacts(destRoot string, data []byte) ([]string, error) {
 	return writeArtifactsFrom(destRoot, bytes.NewReader(data))
 }
@@ -140,14 +160,14 @@ func writeArtifactsFrom(destRoot string, r io.Reader) ([]string, error) {
 			written = append(written, rel)
 		}
 		return err
-	})
+	}, nil)
 	if err != nil {
 		return written, err
 	}
 	waited, kept, err := g.finish()
 	written = append(written, waited...)
-	if err == nil && len(kept) > 0 {
-		err = kept
+	if err == nil {
+		err = g.left(kept)
 	}
 	return written, err
 }
@@ -160,7 +180,7 @@ func (c *Coordinator) putArtifacts(j model.Job, data []byte) (files []string, ke
 		return files, true, err
 	}
 	files, err = writeArtifacts(j.WorkDir, data)
-	if err != nil && !errors.As(err, new(keptFiles)) {
+	if err != nil && !errors.As(err, new(leftOut)) {
 		if _, kerr := c.keepArtifacts(j.ID, data); kerr == nil {
 			err = fmt.Errorf("%w (they are kept: takt artifacts %s writes them once that is put right)", err, j.ID)
 		}
@@ -229,7 +249,7 @@ func (c *Client) DeliverArtifacts(ctx context.Context, j model.Job) ([]string, e
 	// Streamed from the coordinator into the files: a job's artifacts can
 	// be gigabytes of screenshots, never held in this process's memory.
 	written, err := writeArtifactsFrom(j.WorkDir, resp.Body)
-	if err != nil && !errors.As(err, new(keptFiles)) {
+	if err != nil && !errors.As(err, new(leftOut)) {
 		return written, err
 	}
 	if del, err := c.newRequest(ctx, "DELETE", "/jobs/"+url.PathEscape(j.ID)+"/artifacts", nil); err == nil {

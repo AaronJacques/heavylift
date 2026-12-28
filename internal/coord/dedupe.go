@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -225,7 +226,9 @@ func (c *Coordinator) takeResultLocked(aj, orig model.Job) bool {
 		}
 		if err := c.shareArtifacts(aj, data); err != nil {
 			fmt.Fprintf(os.Stderr, "takt: artifacts of %s for attached job %s: %v\n", orig.ID, aj.ID, err)
-			return false
+			if !errors.As(err, new(leftOut)) { // a run of its own would leave them out again
+				return false
+			}
 		}
 	}
 	aj = endedAs(aj, orig)

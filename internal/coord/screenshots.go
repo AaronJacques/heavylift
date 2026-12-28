@@ -73,8 +73,8 @@ func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(logFile, "\ntakt: warning collecting artifacts: %v\n", err)
-		// Only what exclude keeps wasn't written: the others came back.
-		if len(collected) == 0 || !errors.As(err, new(keptFiles)) {
+		// Only what must stay as it is wasn't written: the others came back.
+		if len(collected) == 0 || !errors.As(err, new(leftOut)) {
 			c.noteArtifactsMissing(j, err)
 		}
 	}
@@ -84,23 +84,33 @@ func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j
 	case len(collected) > 0:
 		_, _ = fmt.Fprintf(logFile, "\ntakt: collected %d artifact(s): %s\n", len(collected), strings.Join(collected, ", "))
 	}
-	if err == nil || errors.As(err, new(keptFiles)) {
-		if nothing = broughtNothing(declared, data); nothing != "" {
-			_, _ = fmt.Fprintf(logFile, "\ntakt: %s\n", nothing)
+	if err == nil || errors.As(err, new(leftOut)) {
+		if names, gits, err := artifactNames(data); err == nil {
+			if len(gits) > 0 {
+				_, _ = fmt.Fprintf(logFile, "\ntakt: left out %s: artifacts never bring git's own files back, which would replace those of your repository\n", someOf(gits))
+			}
+			if nothing = broughtNothing(declared, names); nothing != "" {
+				_, _ = fmt.Fprintf(logFile, "\ntakt: %s\n", nothing)
+			}
 		}
 	}
 	return collected, data, nothing
 }
 
-// broughtNothing says which of a job's artifact patterns no file in data, the
-// tarball that came back, is there for: neither a match itself nor in a folder
+// someOf lists names, but no more than a line takes.
+func someOf(names []string) string {
+	const most = 5
+	if len(names) <= most {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:most], ", "), len(names)-most)
+}
+
+// broughtNothing says which of a job's artifact patterns none of names, the
+// files that came back, is there for: neither a match itself nor in a folder
 // that is. It gives no reason, as the worker's answer has none. What exclude
 // keeps from being written did come back.
-func broughtNothing(patterns []string, data []byte) string {
-	names, err := artifactNames(data)
-	if err != nil {
-		return ""
-	}
+func broughtNothing(patterns, names []string) string {
 	came := map[string]bool{} // the files, and the folders they are in
 	for _, n := range names {
 		for n = filepath.ToSlash(n); !came[n]; n = path.Dir(n) {

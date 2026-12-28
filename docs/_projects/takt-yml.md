@@ -89,7 +89,13 @@ Flags on the command line win over a job's keys. `--feature`, `--env`, `--artifa
 
 `artifacts` and `--artifact` take paths, globs and folders, relative to the folder the job was submitted from. A folder brings back every file in it, however deep. `**` goes no deeper than `*`, so name the folder instead. An empty folder doesn't come back. When an artifact brings no file back, the job's log names it, and for a job that passed `takt run` and `takt wait` do too.
 
-A link comes back as the file it leads to, when that file is in the checkout. A link that leads out of the checkout brings nothing back, and neither does one with an absolute path, wherever it leads.
+A link comes back as the file it leads to, when that file is in the checkout. A link that leads out of the checkout brings nothing back, and neither does one with an absolute path, wherever it leads. A link counts only when an artifact matches it itself: `out/*` brings back the file `out/latest` leads to, but `out` leaves the link out, and the log does not say so. For a link to a folder, name what is in it (`out/latest/*`).
+
+Git's own files never come back, whether an artifact names them or a `*` takes them in: neither `.git` nor that of a submodule or of another repository in the checkout. They would replace those of your repository. Nor is a file written where a link in your checkout leads to them (`cfg -> .git/config`). The job's log says what was left out.
+
+Every file an artifact matches is written over yours, also one of the repository that the job never changed: `*` puts back the state from when you submitted the job, over what you edited since. So name results only (`out/`, `report.html`).
+
+A native Windows job usually has a link as a file, and one in a Windows VM always does: its target's name is all that is in it. Where your checkout has that link, the file is left out, and the log says so.
 
 Bring back results, not data sets: the coordinator holds all of a job's artifacts in memory, twice for a job from a subfolder, until they are written.
 
