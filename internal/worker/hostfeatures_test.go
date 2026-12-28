@@ -3,6 +3,7 @@ package worker
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -18,13 +19,18 @@ func TestHostFeaturesFindBrowserAndShims(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, f := range []string{filepath.Join(bin, "chromium"), filepath.Join(shims, "ruby")} {
+	browser := "chromium"
+	if runtime.GOOS == "windows" {
+		browser += ".exe"
+	}
+	for _, f := range []string{filepath.Join(bin, browser), filepath.Join(shims, "ruby")} {
 		if err := os.WriteFile(f, []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv("PATH", bin)
 	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir) // Windows' HOME
 	got := appendHostFeatures([]string{"linux", "docker"})
 	for _, want := range []string{"browser", "chrome", "ruby", "postgres"} {
 		if !slices.Contains(got, want) {

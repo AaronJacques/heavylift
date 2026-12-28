@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -108,6 +109,9 @@ func TestProjectOfAHomeFolderIsNone(t *testing.T) {
 func TestShipProjectSaysGitIsMissing(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
+	if runtime.GOOS == "windows" && gitship.FindGit() {
+		t.Skip("git isn't missing here: on Windows Takt finds it without the PATH")
+	}
 	ctx := t.Context()
 	j := model.Job{Command: "true", WorkDir: dir}
 	if _, err := ShipProject(ctx, NewClient(t.TempDir()), nil, &j); err == nil || !strings.Contains(err.Error(), "git isn't installed on this machine") || j.Here {

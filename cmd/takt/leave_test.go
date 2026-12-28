@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -55,6 +56,9 @@ func TestPersonLeftovers(t *testing.T) {
 	}
 	_ = os.Remove(filepath.Join(bin, "takt"))
 	if err := os.Symlink("/usr/local/bin/takt", filepath.Join(bin, "takt")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("a link needs a right that this account lacks:", err)
+		}
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(home, ".config", "takt")

@@ -125,7 +125,7 @@ func TestPairingRevealIsBound(t *testing.T) {
 		t.Fatal("unrevealed requests show as waiting for approval")
 	}
 	old := pairRevealWait
-	pairRevealWait = 0
+	pairRevealWait = -1 // over at once, even while the clock shows the same time
 	defer func() { pairRevealWait = old }()
 	time.Sleep(time.Millisecond)
 	if r, err = c.askPair(PairRequest{Machine: "laptop", Commit: PairCommit(mine)}, "x"); err != nil {

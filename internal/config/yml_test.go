@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -268,7 +269,11 @@ func TestApplyNamedJobFlagsWin(t *testing.T) {
 }
 
 func TestLoadYAMLWithIsFromTheFilesFolder(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"takt.yml": "with: ../lib\njobs:\n  test:\n    run: cargo test\n    with: [../ui, /abs/tools]\n"})
+	abs := "/abs/tools"
+	if runtime.GOOS == "windows" {
+		abs = `C:\abs\tools`
+	}
+	dir := writeFiles(t, map[string]string{"takt.yml": "with: ../lib\njobs:\n  test:\n    run: cargo test\n    with: [../ui, " + abs + "]\n"})
 	cfg, _, err := FindAndLoad(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -277,12 +282,12 @@ func TestLoadYAMLWithIsFromTheFilesFolder(t *testing.T) {
 	if !reflect.DeepEqual(cfg.With, []string{filepath.Join(parent, "lib")}) {
 		t.Fatalf("with %v", cfg.With)
 	}
-	if !reflect.DeepEqual(cfg.Jobs["test"].With, []string{filepath.Join(parent, "ui"), "/abs/tools"}) {
+	if !reflect.DeepEqual(cfg.Jobs["test"].With, []string{filepath.Join(parent, "ui"), abs}) {
 		t.Fatalf("job with %v", cfg.Jobs["test"].With)
 	}
 	j := model.Job{WithDirs: []string{"../x"}}
 	cfg.Jobs["test"].Apply(&j)
-	if !reflect.DeepEqual(j.WithDirs, []string{filepath.Join(parent, "ui"), "/abs/tools", "../x"}) {
+	if !reflect.DeepEqual(j.WithDirs, []string{filepath.Join(parent, "ui"), abs, "../x"}) {
 		t.Fatalf("applied %v", j.WithDirs)
 	}
 	if _, err := LoadYAML(filepath.Join(writeFiles(t, map[string]string{"takt.yml": "with: ~/lib\n"}), "takt.yml")); err == nil || !strings.Contains(err.Error(), "relative to takt.yml") {

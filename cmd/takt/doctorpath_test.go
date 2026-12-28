@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -11,6 +12,9 @@ import (
 // A takt earlier on PATH than the package's, which the package manager
 // never updates, gets a warning with the command that removes it.
 func TestDoctorWarnsAboutATaktBeforeThePackages(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("doctor only looks for this on Linux (shadowChecks)")
+	}
 	dir := t.TempDir()
 	pkg := filepath.Join(dir, "usr", "bin", "takt")
 	os.MkdirAll(filepath.Dir(pkg), 0o755)

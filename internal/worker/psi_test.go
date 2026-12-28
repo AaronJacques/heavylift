@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -24,6 +25,9 @@ func writePSI(t *testing.T, dir string, avg10, avg60 float64) {
 // the host's PSI showed as 32%, while nothing else waited.
 func fakeCgroupTree(t *testing.T) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no cgroups, and no worker there reads them (machineMemPressure)")
+	}
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "cgroup.controllers"), []byte("cpu memory pids\n"), 0o644); err != nil {
 		t.Fatal(err)

@@ -13,12 +13,12 @@ import (
 func TestQEMUCandidatesOnASystemInstall(t *testing.T) {
 	env := map[string]string{"ProgramFiles": "/pf", "LOCALAPPDATA": "/u/me/AppData/Local", "USERPROFILE": "/u/me", "SCOOP": "/u/me/scoop"}
 	get := func(k string) string { return env[k] }
-	perUser := strings.Join(qemuCandidatesFor(get, false), " ")
-	system := strings.Join(qemuCandidatesFor(get, true), " ")
+	perUser := filepath.ToSlash(strings.Join(qemuCandidatesFor(get, false), " "))
+	system := filepath.ToSlash(strings.Join(qemuCandidatesFor(get, true), " "))
 	if !strings.Contains(perUser, "/u/me/scoop") {
 		t.Fatalf("per user: %s", perUser)
 	}
-	if strings.Contains(system, "/u/me") || !strings.Contains(system, filepath.Join("/pf", "qemu")) {
+	if strings.Contains(system, "/u/me") || !strings.Contains(system, "/pf/qemu") {
 		t.Fatalf("system: %s", system)
 	}
 	if !inAProfile("/Users/me/scoop/shims/qemu-system-x86_64.exe", "/Users") || inAProfile("/pf/qemu/qemu-system-x86_64.exe", "/Users") {
