@@ -115,13 +115,17 @@ type ExecResult struct {
 	InfraError    string  `json:"infra_error,omitempty"`
 	FailReason    string  `json:"fail_reason,omitempty"`
 	// NoRun says, with RunnerGone, that this machine never took a start of
-	// the attempt, so nothing of it ran here. A worker from before it says
-	// nothing either way.
+	// the attempt, so nothing of it ran here. With another InfraError the
+	// machine did, but its Linux VM never began the job. A worker from before
+	// it says nothing either way.
 	NoRun bool `json:"no_run,omitempty"`
 	// VMGone says, with InfraError, that the machine's Linux VM had taken the
 	// job and ended without its result, as it does when the machine shuts
 	// down.
 	VMGone bool `json:"vm_gone,omitempty"`
+	// MayRun says, with VMGone, that the Linux VM didn't answer whether the
+	// job has ended there: it may still run.
+	MayRun bool `json:"may_run,omitempty"`
 	// OOMKills is how many of the job's processes the kernel killed at its
 	// memory cap while the job went on (memory.events' oom_kill).
 	OOMKills int `json:"oom_kills,omitempty"`

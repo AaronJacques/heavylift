@@ -19,6 +19,12 @@ import (
 // (`takt worker vm-stop`, vmstop_unix.go). It never starts the VM for that:
 // one that is down runs nothing. The note stays until the VM has answered,
 // with the job's result or that all of it has ended, and Reap asks again.
+//
+// The call that hands a job over can fail before it reached the VM, and the
+// host can't tell. The VM can: the takt there notes that a job begins before
+// anything of it runs, and a stop looks for that note once it has left its
+// own (vmstop_unix.go). Only a job without one never began, and may be started
+// again. When the VM doesn't answer, the job may still run there.
 
 // vmMark is in the runtime directory of an attempt handed to the VM, and
 // names the takt there that runs it.
@@ -35,7 +41,8 @@ var vmRun func(ctx context.Context, argv ...string) ([]byte, error)
 // vmStopResult is what `takt worker vm-stop` answers.
 type vmStopResult struct {
 	Stopped bool   `json:"stopped"`
-	Left    string `json:"left,omitempty"` // what still runs there, for people
+	Never   bool   `json:"never,omitempty"` // with Stopped: nothing of it began there, or will
+	Left    string `json:"left,omitempty"`  // what still runs there, for people
 }
 
 // vmJobArgs is the command line that runs attempt key in the VM with the
@@ -46,7 +53,7 @@ func vmJobArgs(bin, key string) []string {
 
 // handToVM has run give the job to the takt at bin in the VM. run says
 // whether the VM answered with the job's result; without one the job may
-// still run there, and is ended.
+// still run there, and is ended. The job is never handed over again here.
 func handToVM(req ExecRequest, bin string, run func() (ExecResult, bool)) ExecResult {
 	key := AttemptKey(req.JobID, req.Attempt)
 	mark := filepath.Join(JobRuntimeDir(req.JobID, req.Attempt), vmMark)
@@ -58,21 +65,25 @@ func handToVM(req ExecRequest, bin string, run func() (ExecResult, bool)) ExecRe
 	res, answered := run()
 	if !answered {
 		res.VMGone = res.InfraError != TimedOut // else it was stopped
-		if err := stopInVM(bin, key); err != nil {
+		never, err := stopInVM(bin, key)
+		if err != nil {
 			if !errors.Is(err, errVMNotRunning) {
 				res.InfraError += "; " + err.Error()
+				res.MayRun = true
 			}
 			return res
 		}
+		res.NoRun = never && res.VMGone
 	}
 	_ = os.Remove(mark)
 	return res
 }
 
-// stopInVM has the takt at bin in the VM end attempt key.
-func stopInVM(bin, key string) error {
+// stopInVM has the takt at bin in the VM end attempt key, and says whether
+// that never began there.
+func stopInVM(bin, key string) (never bool, err error) {
 	if vmRun == nil {
-		return errVMNotRunning
+		return false, errVMNotRunning
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), vmStopWait)
 	defer cancel()
@@ -80,11 +91,11 @@ func stopInVM(bin, key string) error {
 	var res vmStopResult
 	switch {
 	case errors.Is(err, errVMNotRunning):
-		return err
+		return false, err
 	case json.Unmarshal(out, &res) == nil && res.Stopped:
-		return nil
+		return res.Never, nil
 	case res.Left != "":
-		return errors.New("in the Linux VM: " + res.Left)
+		return false, errors.New("in the Linux VM: " + res.Left)
 	}
 	why := "no answer"
 	var exit *exec.ExitError
@@ -93,7 +104,7 @@ func stopInVM(bin, key string) error {
 	} else if err != nil {
 		why = err.Error()
 	}
-	return fmt.Errorf("couldn't confirm that it ended in the Linux VM (%s)", why)
+	return false, fmt.Errorf("couldn't confirm that it ended in the Linux VM (%s)", why)
 }
 
 func lastLine(s string) string {
@@ -109,7 +120,7 @@ func stopMarked(dir string) error {
 	if err != nil {
 		return nil
 	}
-	switch err := stopInVM(string(bin), filepath.Base(dir)); {
+	switch _, err := stopInVM(string(bin), filepath.Base(dir)); {
 	case errors.Is(err, errVMNotRunning):
 		return nil // the mark stays: its containers are still there once it runs
 	case err != nil:

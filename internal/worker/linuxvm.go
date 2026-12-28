@@ -678,8 +678,8 @@ func runVMContainer() int {
 		fmt.Fprintln(os.Stderr, "worker vm-container: invalid request on stdin")
 		return 2
 	}
-	if fileExists(vmStoppedFile(AttemptKey(vr.Request.JobID, vr.Request.Attempt))) {
-		_ = json.NewEncoder(os.Stdout).Encode(ExecResult{ExitCode: 1, InfraError: "stopped before it began in the Linux VM"})
+	if err := beginVMJob(AttemptKey(vr.Request.JobID, vr.Request.Attempt)); err != nil {
+		_ = json.NewEncoder(os.Stdout).Encode(ExecResult{ExitCode: 1, InfraError: err.Error(), NoRun: true})
 		return 0
 	}
 	// A stop's TERM ends the job in order, its checkout here removed too.

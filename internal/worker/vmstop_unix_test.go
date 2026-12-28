@@ -21,7 +21,8 @@ import (
 
 // fakeLinuxVM is a Linux VM that is this machine, with a home and a docker
 // of its own: tart exec runs its command here, with takt this test's own
-// program (actAsTakt). Its docker runs script for build and start, with $D
+// program (actAsTakt). With $D/no-start a job never gets there, with $D/no-stop
+// no stop does. Its docker runs script for build and start, with $D
 // the folder fakeLinuxVM returns, and keeps a container in $D/container
 // until rm. An empty $D/down is a VM that doesn't run.
 func fakeLinuxVM(t *testing.T, script string) (dir string) {
@@ -50,6 +51,10 @@ export HOME=`+shellQuote(vm)+` XDG_CACHE_HOME=`+shellQuote(filepath.Join(vm, "ca
 export D=`+shellQuote(dir)+` PATH=`+shellQuote(filepath.Join(vm, "bin"))+`:/usr/bin:/bin
 [ "$1" = /usr/bin/env ] && { export "$2"; shift 2; }
 echo "$*" >> "$D/vm-calls"
+case "$*" in # a call that breaks off before the VM ran anything, or that nobody answers
+*vm-container*) [ -e "$D/no-start" ] && { echo "the connection broke off" >&2; exit 1; } ;;
+*vm-stop*) [ -e "$D/no-stop" ] && { echo "nobody answers" >&2; exit 1; } ;;
+esac
 [ "$1" = /vm/takt ] || { echo "no $1 here" >&2; exit 127; }
 shift
 out=$(mktemp "$HOME/out.XXXXXX") # as in a VM, ending tart ends nothing in there
@@ -196,15 +201,122 @@ func TestReapEndsAContainerInTheLinuxVM(t *testing.T) {
 // A stop can arrive in the VM before the job does, which then never begins.
 func TestAVMStopOvertakesItsJob(t *testing.T) {
 	dir := fakeLinuxVM(t, "")
-	if err := stopInVM("/vm/takt", ownJob("j-late")+"-r0"); err != nil {
-		t.Fatal(err)
+	key := ownJob("j-late") + "-r0"
+	stop := func() {
+		t.Helper()
+		if never, err := stopInVM("/vm/takt", key); err != nil || !never {
+			t.Fatalf("the VM says never %v, %v", never, err)
+		}
 	}
+	stop()
 	_, done := inFakeVM(t, context.Background(), ownJob("j-late"), 0)
-	if res := <-done; !strings.Contains(res.InfraError, "stopped before it began") {
+	if res := <-done; !strings.Contains(res.InfraError, "stopped before it began") || !res.NoRun {
 		t.Errorf("%+v", res)
+	}
+	stop() // asked once more, it says the same
+	notes := filepath.Join(os.Getenv("HOME"), "vm")
+	for name, want := range map[string]bool{"vm-stopped": true, "vm-begun": false} {
+		found := false
+		_ = filepath.WalkDir(notes, func(path string, _ os.DirEntry, _ error) error {
+			found = found || strings.HasSuffix(path, filepath.Join(name, key))
+			return nil
+		})
+		if found != want {
+			t.Errorf("the note in %s is there: %v, want %v", name, found, want)
+		}
 	}
 	if calls := readString(filepath.Join(dir, "docker-calls")); strings.Contains(calls, "create") || strings.Contains(calls, "build") {
 		t.Errorf("it began:\n%s", calls)
+	}
+}
+
+// The call that hands a job over can break off before the VM ran anything.
+// Then the VM says that the job never began, and nobody hands it over again.
+func TestAJobTheLinuxVMNeverBeganSaysSo(t *testing.T) {
+	dir := fakeLinuxVM(t, "")
+	_ = os.WriteFile(filepath.Join(dir, "no-start"), nil, 0o600)
+	run, done := inFakeVM(t, context.Background(), ownJob("j-nostart"), 0)
+	if res := <-done; !res.NoRun || !res.VMGone || res.MayRun || !strings.Contains(res.InfraError, "the connection broke off") {
+		t.Errorf("%+v", res)
+	}
+	if fileExists(filepath.Join(run, vmMark)) {
+		t.Error("the VM answered, and the mark is still there")
+	}
+	if calls := readString(filepath.Join(dir, "vm-calls")); strings.Count(calls, "vm-container") != 1 {
+		t.Errorf("handed over more than once:\n%s", calls)
+	}
+}
+
+// A job that began and lost its takt there is not one that never began, nor
+// is one that only its container tells of: a takt from before the note ran it.
+func TestAJobEndedInTheLinuxVMIsNotOneThatNeverBegan(t *testing.T) {
+	fakeLinuxVM(t, "kill -9 $PPID; exit 1") // the takt there
+	_, done := inFakeVM(t, context.Background(), ownJob("j-began"), 0)
+	if res := <-done; res.NoRun || !res.VMGone || res.MayRun {
+		t.Errorf("%+v", res)
+	}
+	dir := fakeLinuxVM(t, "")
+	_ = os.WriteFile(filepath.Join(dir, "container"), []byte("c1"), 0o600)
+	if never, err := stopInVM("/vm/takt", ownJob("j-oldtakt")+"-r0"); never || err != nil {
+		t.Errorf("never %v, %v", never, err)
+	}
+}
+
+// When the VM doesn't answer the stop either, the job may still run there.
+// The mark stays, and Takt asks again later.
+func TestAnUnansweredStopSaysTheJobMayStillRun(t *testing.T) {
+	noOtherReapers(t)
+	dir := fakeLinuxVM(t, `touch "$D/no-stop"; kill -9 $PPID; exit 1`)
+	job := ownJob("20991231-000000-0000b444")
+	run, done := inFakeVM(t, context.Background(), job, 0)
+	if res := <-done; !res.MayRun || !res.VMGone || res.NoRun || !strings.Contains(res.InfraError, "couldn't confirm that it ended in the Linux VM (nobody answers)") {
+		t.Errorf("%+v", res)
+	}
+	if !fileExists(filepath.Join(run, vmMark)) {
+		t.Fatal("the mark is gone, so nobody asks again")
+	}
+	_ = os.Remove(filepath.Join(dir, "no-stop"))
+	if res := Reap(nil, 0, ""); !slices.Equal(res.Reaped, []string{AttemptKey(job, 0)}) || fileExists(filepath.Join(run, vmMark)) {
+		t.Errorf("asked again, it reaped %v", res.Reaped)
+	}
+}
+
+// Whichever way a job and its stop overtake each other in the VM, a job runs
+// only if no stop says that it never began: else it would run twice.
+func TestNoJobRunsThatAStopSaysNeverBegan(t *testing.T) {
+	for name, tc := range map[string]struct {
+		runs, never bool
+		play        func(begin, stop func(), between func(func()))
+	}{
+		"the stop first":          {false, true, func(begin, stop func(), _ func(func())) { stop(); begin() }},
+		"the job first":           {true, false, func(begin, stop func(), _ func(func())) { begin(); stop() }},
+		"the stop amid the job's": {false, false, func(begin, stop func(), between func(func())) { between(stop); begin() }},
+		"the job amid the stop's": {false, true, func(begin, stop func(), between func(func())) { between(begin); stop() }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CACHE_HOME", "")
+			fakeDockerCLI(t, "exit 0\n")
+			job := ownJob("j-overtake")
+			var runs, never bool
+			begin := func() { runs = beginVMJob(AttemptKey(job, 0)) == nil }
+			stop := func() {
+				var err error
+				if never, err = stopVMJob(job, 0); err != nil {
+					t.Error(err)
+				}
+			}
+			t.Cleanup(func() { betweenVMNotes = func() {} })
+			tc.play(begin, stop, func(do func()) {
+				betweenVMNotes = func() { betweenVMNotes = func() {}; do() }
+			})
+			if runs && never {
+				t.Error("it runs, and the stop says that it never began")
+			}
+			if runs != tc.runs || never != tc.never {
+				t.Errorf("runs %v, never %v; want %v, %v", runs, never, tc.runs, tc.never)
+			}
+		})
 	}
 }
 
