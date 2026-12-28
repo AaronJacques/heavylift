@@ -158,20 +158,21 @@ Takt knows a copy by its content, also when Git ignores the file on the list. It
 
 It compares within one repository only. A copy of the project's `prod.json` in a submodule or in a `with` repository is sent, and so is the other way round, so list it in the repository that has it.
 
-It can't tell a harmless copy from a secret either. If `README.md.orig` was committed once and `README.md` still has that content, `"*.orig"` stops every job. When the content is no secret, the message says what to do:
+It can't tell a harmless copy from a secret either. If `README.md.orig` was committed once and `README.md` still has that content, `"*.orig"` stops every job. The message names both files. Do one of these with the file that would be sent:
 
-| The file on the list | Do |
-| :--- | :--- |
-| Is in the checkout, like a `prod.json` that once held what `prod.example.json` does | Change something in the other file. An empty line is enough, as Takt compares whole files. Write no entry with `!` for the one on the list: that would send the file itself, with what it holds now. |
-| Is gone, like `README.md.orig` here | Name it at the end of the list, by its path from the top: |
+- Take that content out of it, or move it out of the checkout.
+- Give it a name that the list keeps here.
+- When the content is no secret, change something in it. An empty line is enough, as Takt compares whole files.
+
+For a file that must stay as it is, such as a picture, moving and renaming are left. There is one more way, and no message speaks of it, as only the project's owner can decide on it: an entry with `!` at the end of the list, with the path from the top.
 
 ```yaml
 exclude:
   - "*.orig"
-  - "!/README.md.orig"   # what it held may go
+  - "!/README.md.orig"   # the owner lets this file go
 ```
 
-With `/` first, the entry holds for that one file only: for all it ever held, and for the file itself should it come back. Below an excluded folder the file still stays here with what it holds now, and only what it held before may go under another name. `takt run` and `takt doctor` name every file that an entry with `!` lets go, a `.env.example` after `".env*"` too.
+**With it the owner lets the file itself go, with whatever it holds.** Takt sends it from wherever there is one, today or later: from another branch, after a merge, or from a submodule. Below an excluded folder the file still stays here with what it holds now, and only what it held before may go under another name. `takt doctor` names every file that an entry with `!` lets go, a `.env.example` after `".env*"` too, and `takt run` names the first 20.
 
 | The clone | What Takt can compare with |
 | :--- | :--- |

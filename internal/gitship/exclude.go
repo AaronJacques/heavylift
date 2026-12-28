@@ -614,7 +614,7 @@ func (e Excludes) drop(repoRoot string, env []string, head []indexEntry) (Snapsh
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if err := e.refuse(repoRoot, append(ignored, twins...)); err != nil {
+	if err := e.refuse(append(ignored, twins...)); err != nil {
 		return Snapshot{}, err
 	}
 	for _, en := range entries {
@@ -861,18 +861,14 @@ type twin struct {
 	when        string // the commit in which the other one had it, "" for now
 	by          ExcludeRule
 	pattern     string // of by, that keeps the other one here
-	here        bool   // an entry for the other one would name a file of the checkout
 }
-
-// entry is the one that lets go what the file that stays held.
-func (t twin) entry() string { return LetsGo(path.Join(t.by.Prefix, t.stays)) }
 
 // refuse is the error for those of twins that no entry of e lets go, nil when
 // there are none: an entry that is ! and the very path of the file that stays,
 // after the one that keeps it, says that what it once held is no secret. What
 // it holds now goes by no entry. For .gitignore, such an entry does nothing
 // below an excluded folder.
-func (e Excludes) refuse(repoRoot string, twins []twin) error {
+func (e Excludes) refuse(twins []twin) error {
 	if len(twins) == 0 {
 		return nil
 	}
@@ -939,129 +935,37 @@ func (e Excludes) refuse(repoRoot string, twins []twin) error {
 	if len(left) == 0 {
 		return nil
 	}
-	entries := map[string][]string{} // by prefix
-	for _, t := range left {
-		if t.when != "" {
-			entries[t.by.Prefix] = append(entries[t.by.Prefix], t.entry())
-		}
-	}
-	for prefix, all := range entries {
-		here, err := NamesOnDisk(repoRoot, prefix, all)
-		if err != nil {
-			return err
-		}
-		for i, t := range left {
-			left[i].here = left[i].here || t.by.Prefix == prefix && here[t.entry()]
-		}
-	}
 	return twinsError(left)
-}
-
-// NamesOnDisk says which of entries (LetsGo) name a file that is in repoRoot
-// now, git's or not: not only the one meant, when a name reads as a pattern
-// too or is a folder's by now. prefix is where repoRoot is for the entries.
-func NamesOnDisk(repoRoot, prefix string, entries []string) (map[string]bool, error) {
-	if len(entries) == 0 {
-		return nil, nil
-	}
-	files, err := FilesOnDisk(repoRoot)
-	if err != nil {
-		return nil, err
-	}
-	names := map[string]bool{}
-	err = Excludes{{Prefix: prefix}}.eachRule(files, func(_ ExcludeRule, n *nameSet) error {
-		there := func(patterns []string) (bool, error) {
-			hit, err := n.match(patterns)
-			for f := range hit {
-				// Git's index has files that were deleted since.
-				if _, err := os.Lstat(filepath.Join(repoRoot, filepath.FromSlash(f))); err == nil {
-					return true, nil
-				}
-			}
-			return false, err
-		}
-		var all []string
-		for _, e := range entries {
-			all = append(all, strings.TrimPrefix(e, "!"))
-		}
-		if any, err := there(all); err != nil || !any { // most often
-			return err
-		}
-		for i, e := range entries {
-			if _, ok := names[e]; ok {
-				continue
-			}
-			if names[e], err = there(all[i : i+1]); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return names, err
 }
 
 // twinsError names the files and the ways out. It never says to exclude the
 // file that travels: that may be README.md, and what stays its README.md.orig.
-// It offers an entry only when that names no file of the checkout: whoever
-// does as it says must not send one. Twins with another way out wait until
-// these are gone.
+// Nor does it speak of an entry that lets the other one go: that would send the
+// file itself, from wherever there is one: another branch, or a submodule.
 func twinsError(twins []twin) error {
-	is := func(kind int) func(t twin) bool {
-		return func(t twin) bool {
-			return kind == 0 && t.when == "" || kind == 1 && t.when != "" && t.here || kind == 2
-		}
-	}
-	kind := 0
-	for !slices.ContainsFunc(twins, is(kind)) {
-		kind++
-	}
-	twins = slices.DeleteFunc(twins, func(t twin) bool { return !is(kind)(t) })
 	first := twins[0]
 	had := "has the content of " + first.stays
 	if first.when != "" {
 		had = "has the content that " + first.stays + " had in " + first.when
 	}
-	var more, back []string
-	for i, t := range twins {
-		if t.by.File != first.by.File || len(more) == 10 {
-			continue
-		}
-		if i > 0 {
-			more = append(more, fmt.Sprintf("%s (%s)", t.goes, t.stays))
-		}
-		if b := fmt.Sprintf("%q", t.entry()); !slices.Contains(back, b) {
-			back = append(back, b)
-		}
-	}
 	also := ""
 	if len(twins) > 1 {
-		if rest := len(twins) - 1 - len(more); rest > 0 {
+		var more []string
+		for _, t := range twins[1:min(len(twins), 11)] {
+			more = append(more, fmt.Sprintf("%s (%s)", t.goes, t.stays))
+		}
+		if rest := len(twins) - 11; rest > 0 {
 			more = append(more, fmt.Sprintf("and %d more", rest))
 		}
 		also = " The same goes for " + strings.Join(more, ", ") + "."
 	}
-	keep := fmt.Sprintf("take it out of %s, move %[1]s out of this checkout, or give it a name that exclude keeps here", first.goes)
-	noEntry := fmt.Sprintf("Write no entry with ! for %s: it would send what is in this checkout now", first.stays)
-	var do string
-	switch kind {
-	case 0:
-		do = fmt.Sprintf("Take that content out of %s, move %[1]s out of this checkout, or give it a name that exclude keeps here. %s", first.goes, noEntry)
-	case 1:
-		do = fmt.Sprintf("If that content is secret, %s. Only if it is no secret, change something in %s, an empty line is enough. %s", keep, first.goes, noEntry)
-	default:
-		do = fmt.Sprintf("If the content is secret, %s. Only if it is no secret, add %s at the end of exclude in %s", keep, strings.Join(back, ", "), first.by.File)
-	}
-	return fmt.Errorf("%s %s, and exclude (%q in %s) keeps that file on this machine.%s %s", first.goes, had, first.pattern, first.by.File, also, do)
+	return fmt.Errorf("%s %s, and exclude (%q in %s) keeps that file on this machine.%s %s", first.goes, had, first.pattern, first.by.File, also, WaysOut(first.goes))
 }
 
-// LetsGo is the entry that says what the file at p, from the repository's
-// top, held is no secret. It lets the file itself go too, should there be one
-// again. The / keeps it from naming others below.
-func LetsGo(p string) string {
-	if strings.Contains(p, "/") {
-		return "!" + p
-	}
-	return "!/" + p
+// WaysOut says what to do about a file that travels with the content of one
+// that stays.
+func WaysOut(goes string) string {
+	return fmt.Sprintf("If that content is secret, take it out of %s, move %[1]s out of this checkout, or give it a name that exclude keeps here. Only if it is no secret, change something in %[1]s, an empty line is enough", goes)
 }
 
 func splitZ(s string) []string {

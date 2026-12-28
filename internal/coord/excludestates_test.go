@@ -58,7 +58,8 @@ func shipFrom(dir, state string, with ...string) (model.Job, error) {
 	return j, err
 }
 
-// refused wants dir's job refused with each of say, and nothing sent.
+// refused wants dir's job refused with each of say, and nothing sent. No message
+// speaks of an entry that lets a file go: whoever acts on it would send that.
 func refused(t *testing.T, dir, state string, with []string, say ...string) {
 	t.Helper()
 	_, err := shipFrom(dir, state, with...)
@@ -70,6 +71,9 @@ func refused(t *testing.T, dir, state string, with []string, say ...string) {
 		if !strings.Contains(err.Error(), s) {
 			t.Errorf("%q isn't in: %v", s, err)
 		}
+	}
+	if strings.Contains(err.Error(), `"!`) {
+		t.Errorf("it offers an entry: %v", err)
 	}
 	if stores, _ := filepath.Glob(filepath.Join(state, "repos", "*")); len(stores) > 0 {
 		t.Errorf("sent %v", stores)
@@ -89,14 +93,14 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 		main, old, state := cloneWithAnOldBranch(t)
 		write(t, main, map[string]string{"takt.yml": "exclude: [prod.json, '*.pem', '!keys/*.pem', keys/live.pem]\n"})
 		write(t, old, map[string]string{"takt.yml": "exclude: [prod.json, '*.pem', '!keys/*.pem']\n"})
-		refused(t, old, state, nil, "keys/live.pem", `write "!keys/live.pem" as the first entry`)
+		refused(t, old, state, nil, "keys/live.pem", `Add "keys/live.pem" to exclude in `+filepath.Join(old, "takt.yml"))
 	})
 	t.Run("a ! that is wider than the other list's", func(t *testing.T) {
 		main, old, state := cloneWithAnOldBranch(t)
 		write(t, old, map[string]string{"keys/dev.pem": "dev\n", "takt.yml": "exclude: [prod.json, '*.pem', '!keys/*.pem']\n"})
 		write(t, main, map[string]string{"takt.yml": "exclude: [prod.json, '*.pem', '!keys/dev.pem']\n"})
 		gitIn(t, main, "commit", "-q", "--amend", "-am", "list")
-		refused(t, old, state, nil, "keys/live.pem would", "may be older than that list", `"!*.pem"`)
+		refused(t, old, state, nil, "keys/live.pem would", "may be older than that list", `Take that entry out, or write "/keys/live.pem" after it`)
 	})
 	t.Run("a ! for another file", func(t *testing.T) {
 		_, old, state := cloneWithAnOldBranch(t)
@@ -106,7 +110,7 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 	t.Run("only !, and one takes nothing back", func(t *testing.T) {
 		_, old, state := cloneWithAnOldBranch(t)
 		write(t, old, map[string]string{"takt.yml": "exclude: ['!prod.json', '!keys']\n"})
-		refused(t, old, state, nil, "keys/live.pem", `exclude "keys/" in`, `write "!keys/" as the first entry`)
+		refused(t, old, state, nil, "keys/live.pem", `exclude "keys/" in`, `Add "keys/" to exclude in `+filepath.Join(old, "takt.yml"))
 	})
 	t.Run("only !, and not all of the other list", func(t *testing.T) {
 		_, old, state := cloneWithAnOldBranch(t)
@@ -237,18 +241,18 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 	for name, list := range map[string]string{"no list": "", "a shorter list": "keys/", "main's list": "config/prod/"} {
 		t.Run("the file has its old name here, "+name, func(t *testing.T) {
 			_, old, state := moved(t, list)
-			want := []string{"prod.json has the content of config/prod/prod.json", `"!config/prod/" as the first entry`, `"config/prod/" and "!config/prod/prod.json" as the last ones`}
+			want := []string{"prod.json has the content of config/prod/prod.json", `exclude "config/prod/" in`}
 			if name == "main's list" {
-				want = []string{"prod.json has the content that config/prod/prod.json had in another commit", `add "!config/prod/prod.json" at the end`}
+				want = []string{"prod.json has the content that config/prod/prod.json had in another commit", filepath.Join(old, "takt.yml")}
 			}
-			refused(t, old, state, nil, append(want, filepath.Join(old, "takt.yml"))...)
+			refused(t, old, state, nil, append(want, "take it out of prod.json, move prod.json out of this checkout, or give it a name that exclude keeps here", "change something in prod.json, an empty line is enough")...)
 		})
 	}
 	t.Run("the file had its old name in the history", func(t *testing.T) {
 		_, old, state := moved(t, "")
 		gitIn(t, old, "rm", "-q", "prod.json")
 		gitIn(t, old, "commit", "-qm", "gone")
-		refused(t, old, state, nil, "prod.json in the git history has the content of", "bring that exclude into "+filepath.Join(old, "takt.yml"))
+		refused(t, old, state, nil, "prod.json in the git history has the content of", "Bring that exclude into "+filepath.Join(old, "takt.yml"))
 	})
 	// main has *.orig on its list, and a README.md.orig like the README.md here.
 	t.Run("a harmless copy, until the list lets it go", func(t *testing.T) {
@@ -257,13 +261,13 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 		gitIn(t, main, "add", "-A")
 		gitIn(t, main, "commit", "-q", "--amend", "-m", "list")
 		write(t, old, map[string]string{"README.md": "hello\n"})
-		refused(t, old, state, nil, "README.md has the content of README.md.orig", `write "!*.orig" as the first entry`, `"*.orig" and "!/README.md.orig" as the last ones`)
+		refused(t, old, state, nil, "README.md has the content of README.md.orig", "change something in README.md, an empty line is enough")
 		write(t, old, map[string]string{"takt.yml": "exclude: ['*.orig']\n"})
 		_, err := shipFrom(old, state)
 		if err == nil || !strings.Contains(err.Error(), "README.md has the content that README.md.orig had") || strings.Contains(err.Error(), `"README.md"`) || strings.Contains(err.Error(), "!README.md\"") {
 			t.Errorf("%v", err)
 		}
-		// As the first message says.
+		// As the project's owner may decide, by the manual.
 		write(t, old, map[string]string{"takt.yml": "exclude: ['!*.orig', '*.orig', '!/README.md.orig']\n", "b.orig": "stays\n"})
 		if j, err := shipFrom(old, state); err != nil || j.Excluded != 1 {
 			t.Errorf("%+v %v", j, err)
@@ -276,10 +280,7 @@ func TestAListElsewhereInTheCloneStopsTheJob(t *testing.T) {
 		gitIn(t, main, "add", "-A")
 		gitIn(t, main, "commit", "-q", "--amend", "-m", "list")
 		write(t, old, map[string]string{"example.txt": "changeme\n", "takt.yml": "exclude: [prod.json, '*.pem']\n"})
-		_, err := shipFrom(old, state)
-		if err == nil || !strings.Contains(err.Error(), "example.txt has the content") || strings.Contains(err.Error(), `"!`) || !strings.Contains(err.Error(), "change something in example.txt") {
-			t.Errorf("%v", err)
-		}
+		refused(t, old, state, nil, "example.txt has the content", "change something in example.txt")
 	})
 	t.Run("beside one that can't be read", func(t *testing.T) {
 		main, old, state := cloneWithAnOldBranch(t)
@@ -326,13 +327,9 @@ func TestDoingAsTheMessagesSayKeepsAnExcludedFileHere(t *testing.T) {
 	}
 	// The placeholder is no secret, and the message still has no entry for it.
 	refused(t, main, state, nil, "prod.example.json has the content that prod.json had in the last commit", "change something in prod.example.json")
-	_, err := shipFrom(main, state)
-	if strings.Contains(err.Error(), `"!`) {
-		t.Errorf("it offers an entry: %v", err)
-	}
-	// One that has it all the same, from an older message.
+	// One that has an entry all the same, from an older message.
 	write(t, main, map[string]string{"takt.yml": "exclude: [prod.json, keys/, '!/prod.json']\n"})
-	_, err = shipFrom(main, state)
+	_, err := shipFrom(main, state)
 	if err == nil || !strings.Contains(err.Error(), "prod.json would be sent") || !strings.Contains(err.Error(), `Take that entry out, or write "/prod.json" after it`) {
 		t.Fatalf("%v", err)
 	}
@@ -372,6 +369,39 @@ func TestDoingAsTheMessagesSayKeepsAnExcludedFileHere(t *testing.T) {
 	}
 	if said := strings.Join(notes.Lines(), "\n"); !strings.Contains(said, `so they are sent: prod.json ("!/prod.json")`) {
 		t.Errorf("takt run: %s", said)
+	}
+}
+
+// The file is on main only, and what a message says on another branch sends it
+// neither there nor from main once the two are merged.
+func TestDoingAsAMessageSaysOnABranchWithoutTheFileKeepsItHere(t *testing.T) {
+	for name, list := range map[string]string{"with the list": "exclude: [prod.json, keys/]\n", "with a shorter one": "exclude: keys/\n"} {
+		t.Run(name, func(t *testing.T) {
+			main, old, state := cloneWithAnOldBranch(t)
+			// old had what prod.json held first, under another name.
+			gitIn(t, old, "rm", "-rq", "--cached", "prod.json", "keys")
+			gitIn(t, old, "clean", "-fdq")
+			write(t, old, map[string]string{"example.json": "secret\n", "takt.yml": list})
+			gitIn(t, old, "add", "-A")
+			gitIn(t, old, "commit", "-qm", "example")
+			refused(t, old, state, nil, "example.json has the content", "change something in example.json, an empty line is enough")
+
+			write(t, old, map[string]string{"example.json": "secret\n\n"})
+			gitIn(t, old, "commit", "-qam", "as the message says")
+			if _, err := shipFrom(old, state); err != nil {
+				t.Fatal(err)
+			}
+			write(t, main, map[string]string{"prod.json": "MARK-real\n"})
+			gitIn(t, main, "commit", "-qam", "real")
+			gitIn(t, main, "merge", "-q", "-s", "ours", "-m", "merge", "old")
+			gitIn(t, main, "checkout", "-q", "old", "--", "example.json")
+			if j, err := shipFrom(main, state); err != nil || j.Excluded != 2 {
+				t.Errorf("%d stayed, %v", j.Excluded, err)
+			}
+			if found, n := holding(t, state, []string{"MARK-real"}); len(found) > 0 || n == 0 {
+				t.Errorf("%v in %d", found, n)
+			}
+		})
 	}
 }
 

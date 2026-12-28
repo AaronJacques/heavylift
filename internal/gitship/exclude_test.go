@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -345,7 +344,7 @@ func TestAnExcludedFilesPastIsFoundUnderAnyPattern(t *testing.T) {
 		git("mv", "keys/live", "b.txt")
 		git("commit", "-qm", "moved")
 		ex := Excludes{{File: "takt.yml", Prefix: "vendor/lib", Patterns: []string{"vendor/*/keys/"}}}
-		if _, err := TakeSnapshot(dir, ex); err == nil || !strings.Contains(err.Error(), `add "!vendor/lib/keys/live" at the end`) {
+		if _, err := TakeSnapshot(dir, ex); err == nil || !strings.Contains(err.Error(), "b.txt has the content that keys/live had") || strings.Contains(err.Error(), `"!`) {
 			t.Errorf("%v", err)
 		}
 		ex[0].Patterns = append(ex[0].Patterns, "!vendor/lib/keys/live")
@@ -430,7 +429,8 @@ func TestAnExcludedFilesPastIsFoundInEveryCommit(t *testing.T) {
 }
 
 // A copy that is no secret stops the project only until its list says so. The
-// message names both files and the entry, and never says to exclude README.md.
+// message names both files, and never says to exclude README.md. The entry that
+// lets it go is for the project's owner, in the manual.
 func TestAHarmlessCopyIsLetGoByName(t *testing.T) {
 	take := func(dir string, patterns ...string) error {
 		_, err := TakeSnapshot(dir, Excludes{{File: "webapp/takt.yml", Patterns: patterns}})
@@ -443,18 +443,18 @@ func TestAHarmlessCopyIsLetGoByName(t *testing.T) {
 	if err == nil {
 		t.Fatal("nothing was said")
 	}
-	for _, want := range []string{"README.md has the content that README.md.orig had", `"*.orig" in webapp/takt.yml`, "docs/a.md (docs/a.md.bak)", `add "!/README.md.orig", "!docs/a.md.bak" at the end`, "give it a name that exclude keeps here", "Only if it is no secret"} {
+	for _, want := range []string{"README.md has the content that README.md.orig had", `"*.orig" in webapp/takt.yml`, "docs/a.md (docs/a.md.bak)", "move README.md out of this checkout, or give it a name that exclude keeps here", "Only if it is no secret, change something in README.md, an empty line is enough"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("%q isn't in: %v", want, err)
 		}
 	}
-	for _, never := range []string{`"README.md"`, `"/README.md"`, "exclude it too", "exclude README.md"} {
+	for _, never := range []string{`"README.md"`, `"/README.md"`, "exclude it too", "exclude README.md", `"!`} {
 		if strings.Contains(err.Error(), never) {
 			t.Errorf("%q is in: %v", never, err)
 		}
 	}
 	if err := take(dir, "*.orig", "*.bak", "!/README.md.orig", "!docs/a.md.bak"); err != nil {
-		t.Errorf("as the message says: %v", err)
+		t.Errorf("the owner lets it go: %v", err)
 	}
 	// Such an entry lets only that file go, and only after the one that keeps it.
 	if err := take(dir, "*.orig", "*.bak", "!/README.md.orig"); err == nil || !strings.Contains(err.Error(), "docs/a.md has") {
@@ -478,27 +478,54 @@ func TestAHarmlessCopyIsLetGoByName(t *testing.T) {
 	}
 }
 
-// Whoever does what the message says sends no file of the checkout: no entry
-// is offered that names one, and what it says instead lets the job go.
-func TestNoMessageOffersToSendAFileThatIsHere(t *testing.T) {
+// Whoever does what the message says sends no file that exclude names, wherever
+// there is one: it speaks of no entry that would let one go, and what it says
+// instead lets the job go.
+func TestNoMessageOffersToSendAFileThatExcludeNames(t *testing.T) {
 	const held, holds = "changeme", "a real secret"
+	type repo struct {
+		dir string
+		git func(...string) string
+		put func(name, body string)
+	}
+	// now puts name into the next commit.
+	now := func(name string) func(*testing.T, repo) {
+		return func(_ *testing.T, r repo) { r.put(name, holds) }
+	}
 	for name, c := range map[string]struct {
-		was     string // held it once
-		now     string // is in the checkout, "" for no file
-		pattern string
-		ignored bool
-		edited  bool // since the last commit
-		offers  string
+		was     string                 // held it once
+		pattern string                 // names it
+		then    func(*testing.T, repo) // before the next commit
+		last    func(repo)             // after it
 	}{
-		"the file":                     {was: "prod.json", now: "prod.json", pattern: "prod.json"},
-		"the file, edited":             {was: "prod.json", now: "prod.json", pattern: "prod.json", edited: true},
-		"in another case":              {was: "prod.json", now: "Prod.json", pattern: "prod.json"},
-		"below a folder":               {was: "prod/x.json", now: "prod/x.json", pattern: "prod/"},
-		"git ignores it by now":        {was: "prod.json", now: "prod.json", pattern: "prod.json", ignored: true},
-		"a folder by now":              {was: "prod", now: "prod/key.json", pattern: "prod"},
-		"a name that is a pattern too": {was: "[ab].json", now: "a.json", pattern: "*.json"},
-		"another file, in a folder":    {was: "prod.json", now: "app/prod.json", pattern: "prod.json", offers: `"!/prod.json"`},
-		"none":                         {was: "prod.json", pattern: "prod.json", offers: `"!/prod.json"`},
+		"the file":                     {was: "prod.json", pattern: "prod.json", then: now("prod.json")},
+		"the file, edited":             {was: "prod.json", pattern: "prod.json", last: func(r repo) { r.put("prod.json", holds) }},
+		"in another case":              {was: "prod.json", pattern: "prod.json", then: now("Prod.json")},
+		"below a folder":               {was: "prod/x.json", pattern: "prod/", then: now("prod/x.json")},
+		"a folder by now":              {was: "prod", pattern: "prod", then: now("prod/key.json")},
+		"a name that is a pattern too": {was: "[ab].json", pattern: "*.json", then: now("a.json")},
+		"another file, in a folder":    {was: "prod.json", pattern: "prod.json", then: now("app/prod.json")},
+		"none":                         {was: "prod.json", pattern: "prod.json"},
+		"git ignores it by now": {was: "prod.json", pattern: "prod.json", then: func(_ *testing.T, r repo) {
+			r.put(".gitignore", "/prod.json\n")
+			r.put("prod.json", holds)
+		}},
+		"in a submodule by now": {was: "vendor/lib/prod.json", pattern: "prod.json", then: func(t *testing.T, r repo) {
+			lib, _, _ := excludeRepo(t, map[string]string{"prod.json": holds})
+			r.git("rm", "-rq", "--cached", "vendor/lib")
+			_ = os.RemoveAll(filepath.Join(r.dir, "vendor"))
+			r.git("-c", "protocol.file.allow=always", "submodule", "-q", "add", lib, "vendor/lib")
+		}},
+		"not in a sparse checkout": {was: "config/prod.json", pattern: "prod.json", then: now("config/prod.json"), last: func(r repo) {
+			r.git("sparse-checkout", "set", "--no-cone", "/*", "!/config/")
+		}},
+		"on another branch only": {was: "prod.json", pattern: "prod.json", last: func(r repo) {
+			r.git("checkout", "-qb", "other")
+			r.put("prod.json", holds)
+			r.git("add", "-A")
+			r.git("commit", "-qm", "other")
+			r.git("checkout", "-q", "-")
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -506,40 +533,29 @@ func TestNoMessageOffersToSendAFileThatIsHere(t *testing.T) {
 				t.Skip("git add reads it as a pattern there")
 			}
 			dir, git, put := excludeRepo(t, map[string]string{c.was: held, "example.txt": held, "a.txt": "a"})
-			_ = os.Remove(filepath.Join(dir, c.was))
-			if c.ignored {
-				put(".gitignore", "/"+c.now+"\n")
+			if err := os.Remove(filepath.Join(dir, c.was)); err != nil {
+				t.Fatal(err)
 			}
-			if c.now != "" && !c.edited {
-				put(c.now, holds)
+			r := repo{dir, git, put}
+			if c.then != nil {
+				c.then(t, r)
 			}
 			git("add", "-A")
-			git("commit", "-qm", "two")
-			if c.edited {
-				put(c.now, holds)
+			git("commit", "-q", "--allow-empty", "-m", "two")
+			if c.last != nil {
+				c.last(r)
 			}
-			list := []string{c.pattern}
 			take := func() (Snapshot, error) {
-				return TakeSnapshot(dir, Excludes{{File: "webapp/takt.yml", Patterns: list}})
+				return TakeSnapshot(dir, Excludes{{File: "webapp/takt.yml", Patterns: []string{c.pattern}}})
 			}
 			_, err := take()
 			if err == nil || !strings.Contains(err.Error(), "example.txt has the content that "+c.was+" had in ") {
 				t.Fatalf("%v", err)
 			}
-			said := regexp.MustCompile(`"![^"]*"`).FindAllString(err.Error(), -1)
-			if strings.Join(said, " ") != c.offers {
-				t.Fatalf("offers %v, want %q: %v", said, c.offers, err)
+			if strings.Contains(err.Error(), "!") || !strings.Contains(err.Error(), "change something in example.txt, an empty line is enough") {
+				t.Errorf("it says %v", err)
 			}
-			if c.offers != "" {
-				list = append(list, strings.Trim(c.offers, `"`))
-			} else {
-				for _, want := range []string{"change something in example.txt, an empty line is enough", "Write no entry with ! for " + c.was} {
-					if !strings.Contains(err.Error(), want) {
-						t.Errorf("%q isn't in: %v", want, err)
-					}
-				}
-				put("example.txt", held+"\n")
-			}
+			put("example.txt", held+"\n")
 			s, err := take()
 			if err != nil {
 				t.Fatalf("as the message says: %v", err)
