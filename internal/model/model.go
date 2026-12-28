@@ -1200,6 +1200,8 @@ type Job struct {
 	// VMStartRequeues counts the times it went back to the queue because its
 	// machine's Linux VM never began it.
 	VMStartRequeues int `json:"vm_start_requeues,omitempty"`
+	// VMStartFailed is the machine that did so last.
+	VMStartFailed string `json:"vm_start_failed,omitempty"`
 
 	// UnwaitedSince is since when nobody has waited for a queued job that
 	// machines needn't stay awake for all the while. Live in Status only.

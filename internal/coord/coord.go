@@ -816,7 +816,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
 	// The coordinator's own, never the request's.
 	j.SubmitHash, j.Starting, j.Held, j.RunnerLost, j.HandedBack = "", false, false, 0, false
-	j.VMStartRequeues = 0
+	j.VMStartRequeues, j.VMStartFailed = 0, ""
 	j.LimitThere = false
 	j.OnFallback, j.Stopping, j.StopUnheard = false, nil, false
 	j.QueueAt, j.QueueIn, j.MoveUp, j.MoveDown = time.Time{}, "", "", ""
@@ -2161,9 +2161,14 @@ func (c *Coordinator) retriesElsewhere(j model.Job, m model.Machine) bool {
 // fitsElsewhere says whether an online machine other than m, and than those
 // that failed j a moment ago, can statically fit it.
 func (c *Coordinator) fitsElsewhere(j model.Job, m model.Machine) bool {
+	return len(c.othersFor(j, m)) > 0
+}
+
+// othersFor are the machines that fitsElsewhere is about.
+func (c *Coordinator) othersFor(j model.Job, m model.Machine) []model.Machine {
 	machines, err := c.fleet()
 	if err != nil {
-		return false
+		return nil
 	}
 	now := time.Now()
 	j.TriedMachines, j.TriedAt = append(slices.Clone(j.TriedMachines), m.Name), now
@@ -2172,8 +2177,8 @@ func (c *Coordinator) fitsElsewhere(j model.Job, m model.Machine) bool {
 	c.mu.Lock()
 	c.sealedForLocked(probe)
 	c.mu.Unlock()
-	return slices.ContainsFunc(sched.PlaceableOn(machines, probe[0], n, now), func(cand model.Machine) bool {
-		return sched.MachineFitsStatic(cand, probe[0], n, now)
+	return slices.DeleteFunc(slices.Clone(sched.PlaceableOn(machines, probe[0], n, now)), func(cand model.Machine) bool {
+		return !sched.MachineFitsStatic(cand, probe[0], n, now)
 	})
 }
 

@@ -315,6 +315,9 @@ func refuseStatic(m model.Machine, j model.Job, n model.Needs, now time.Time) Re
 		return Refusal{State: OfflineState(m, now)}
 	}
 	if triedRecently(j, m, now) {
+		if j.VMStartRequeues > 0 && j.Retries == 0 {
+			return Refusal{State: "already tried, its Linux VM failed to take the job"}
+		}
 		return Refusal{State: "already tried after infra failure"}
 	}
 	if r := refuseFeatures(m, j, n); r != (Refusal{}) {
