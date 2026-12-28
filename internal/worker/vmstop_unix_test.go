@@ -307,6 +307,47 @@ func TestAnUnansweredStopSaysTheJobMayStillRun(t *testing.T) {
 	}
 }
 
+// A runner that dies on the host leaves its job running in the VM. Whoever
+// hears that it is gone has it stopped there first, and learns that the job may
+// still run when the VM doesn't say that it ended: nobody may start it again.
+func TestALostRunnersJobIsStoppedInTheLinuxVM(t *testing.T) {
+	noOtherReapers(t)
+	dir := fakeLinuxVM(t, "daemon build.pid; sleep 60")
+	job := ownJob("20991231-000000-0000b555")
+	run, done := inFakeVM(t, context.Background(), job, 0) // nothing here is its runner: no pid
+	pid := jobPID(t, dir, "build.pid")
+	attach := func() ExecResult {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		res, ok := Attach(ctx, job, 0, 0, io.Discard)
+		if !ok {
+			t.Fatal("nobody says that the runner is gone")
+		}
+		return res
+	}
+	silent := filepath.Join(dir, "no-stop")
+	_ = os.WriteFile(silent, nil, 0o600)
+	want := RunnerGone + "; couldn't confirm that it ended in the Linux VM (nobody answers)"
+	if res := attach(); !res.MayRun || !res.VMGone || res.NoRun || res.InfraError != want || !processRunning(pid) || !fileExists(filepath.Join(run, vmMark)) {
+		t.Errorf("the VM doesn't answer: %+v", res)
+	}
+	_ = os.Remove(silent)
+	if res := attach(); res != (ExecResult{ExitCode: 1, InfraError: RunnerGone}) {
+		t.Errorf("the VM ended it: %+v", res)
+	}
+	if gone(t, dir, "build.pid"); fileExists(filepath.Join(run, vmMark)) {
+		t.Error("the VM answered, and the mark is still there")
+	}
+	<-done
+	// A VM that is down runs nothing.
+	_ = os.WriteFile(filepath.Join(run, vmMark), []byte("/vm/takt"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "down"), nil, 0o600)
+	if res := attach(); res != (ExecResult{ExitCode: 1, InfraError: RunnerGone}) {
+		t.Errorf("the VM is down: %+v", res)
+	}
+}
+
 // Whichever way a job and its stop overtake each other in the VM, a job runs
 // only if no stop says that it never began: else it would run twice.
 func TestNoJobRunsThatAStopSaysNeverBegan(t *testing.T) {

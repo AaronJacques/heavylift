@@ -160,10 +160,11 @@ func TestAJobThatMayStillRunIsNotRunElsewhere(t *testing.T) {
 		said   string
 		starts int
 	}{
-		"no answer":                       {true, call, 1},
-		"no answer, by an older worker":   {false, call + "; couldn't confirm that it ended in the Linux VM (no answer)", 1},
-		"still there, by an older worker": {false, call + "; in the Linux VM: still there: container c9", 1},
-		"ended there":                     {false, call, 2},
+		"no answer":                         {true, call, 1},
+		"no answer, by an older worker":     {false, call + "; couldn't confirm that it ended in the Linux VM (no answer)", 1},
+		"still there, by an older worker":   {false, call + "; in the Linux VM: still there: container c9", 1},
+		"no answer, and its runner is gone": {true, worker.RunnerGone + "; couldn't confirm that it ended in the Linux VM (no answer)", 1},
+		"ended there":                       {false, call, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeWorker() // both machines: whichever takes it
