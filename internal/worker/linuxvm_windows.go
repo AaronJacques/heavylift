@@ -430,7 +430,12 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 		bin += "-canary" // never replaces the distro's live takt
 	}
 	return inVMWithData(ctx, func() ExecResult {
-		return handToVM(req, bin, func() (ExecResult, bool) { return runWSLJob(ctx, bin, vr, out) })
+		run := func() (ExecResult, bool) { return runWSLJob(ctx, bin, vr, out) }
+		hand := func(run func() (ExecResult, bool)) ExecResult { return handToVM(req, bin, run) }
+		if req.CanaryVersion != "" {
+			return hand(run)
+		}
+		return notingWSLFailure(run, hand)
 	})
 }
 
