@@ -814,6 +814,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
 	// The coordinator's own, never the request's.
 	j.SubmitHash, j.Starting, j.Held, j.RunnerLost, j.HandedBack = "", false, false, 0, false
+	j.VMStartRequeues = 0
 	j.LimitThere = false
 	j.OnFallback, j.Stopping, j.StopUnheard = false, nil, false
 	j.QueueAt, j.QueueIn, j.MoveUp, j.MoveDown = time.Time{}, "", "", ""
@@ -1702,6 +1703,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 	var res worker.ExecResult
 	var attached time.Time
 	timedOut, dropped, unseen := false, false, missed != nil
+	shutDown := false // m said so while its link was away
 	atStart := unseen && missed != errRestarted
 	if atStart {
 		dropped = true
@@ -1713,6 +1715,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 			j = c.leaveLimitThere(j)
 		}
 		if dropped {
+			shutDown = shutDown || !c.hostNow(m).ShutDownAt.IsZero()
 			linked, over := c.waitForRun(ctx, j, m, logFile)
 			if over {
 				return
@@ -1791,7 +1794,10 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		c.requeue(j.ID, m, "the coordinator restarted before this job started on "+m.Name+"; back to the queue", RequeueStopWait)
 		return
 	}
-	if unseen && time.Since(attached) < RunnerLostWithin && runVanished(res) && c.requeueRunnerLost(j, m, res) {
+	if c.requeueForVMStart(j, m, res) {
+		return
+	}
+	if unseen && time.Since(attached) < RunnerLostWithin && runVanished(res) && (!res.MayRun || shutDown) && c.requeueRunnerLost(j, m, res) {
 		return
 	}
 	if c.endedWithItsMachine(ctx, j, m, res, logFile) {
@@ -1839,6 +1845,9 @@ func runVanished(res worker.ExecResult) bool {
 // ShutdownWait is how long a job whose run vanished waits to see whether its
 // machine is shutting down. A PC that restarts for an update ends the run
 // well before the worker and its link.
+//
+// A job that began in the machine's Linux VM, or may have, runs again only
+// then: no other machine gets it.
 var ShutdownWait = 2 * time.Minute
 
 // endedWithItsMachine sends j back to the queue when its run on m, followed
@@ -1849,7 +1858,7 @@ func (c *Coordinator) endedWithItsMachine(ctx context.Context, j model.Job, m mo
 	m = c.hostOf(m)
 	cur, _, _ := c.store.GetJob(j.ID)
 	if !runVanished(res) || cur.Here || cur.RunnerLost >= RunnerLostRequeues ||
-		cur.Attempt() != j.Attempt() || cur.State != model.StateRunning || c.retriesElsewhere(cur, m) {
+		cur.Attempt() != j.Attempt() || cur.State != model.StateRunning || !res.VMGone && c.retriesElsewhere(cur, m) {
 		return false
 	}
 	fmt.Fprintf(logFile, "\ntakt: the job's run on %s ended without a result; Takt waits up to %s to see whether %s is shutting down\n", m.Name, ShutdownWait, m.Name)
@@ -1859,6 +1868,9 @@ func (c *Coordinator) endedWithItsMachine(ctx context.Context, j model.Job, m mo
 		}
 	}
 	c.markOffline(m.Name) // before the hub's own word of it, as requeueForLink does
+	if res.MayRun && !c.saidGoodbye(m) {
+		return false // its worker may only be restarting, and the VM go on
+	}
 	why := m.Name + " shut down and ended this job's run; back to the queue"
 	fmt.Fprintf(logFile, "takt: %s\n", why)
 	_, ok := c.updateRun(j, func(cur *model.Job) {
@@ -1908,6 +1920,10 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 		res.FailReason = fmt.Sprintf("killed: memory cap %s reached", worker.FormatMemCap(capMem))
 	}
 	if res.InfraError != "" {
+		if res.VMGone {
+			c.infraFailure(cur, m, res.InfraError+vmLostWords(res), res.PeakMemMB, false)
+			return
+		}
 		c.handleInfraFailure(cur, m, res.InfraError, res.PeakMemMB)
 		return
 	}
@@ -2057,6 +2073,12 @@ func (c *Coordinator) handleMemoryCapOOM(j model.Job, m model.Machine, capMemMB,
 }
 
 func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason string, peakMemMB int) {
+	c.infraFailure(j, m, reason, peakMemMB, true)
+}
+
+// infraFailure ends j's run on m, which failed for reason, or, with again,
+// has another machine run it once more if one can.
+func (c *Coordinator) infraFailure(j model.Job, m model.Machine, reason string, peakMemMB int, again bool) {
 	m = c.hostOf(m) // history, sizing and failures count against the physical machine
 	if c.isStopping() {
 		// Stopping is what broke it off: the next coordinator attaches to
@@ -2104,7 +2126,7 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 		return
 	}
 
-	if c.retriesElsewhere(j, m) {
+	if again && c.retriesElsewhere(j, m) {
 		c.updateRun(j, func(cur *model.Job) {
 			cur.TriedMachines, cur.TriedAt = append(cur.TriedMachines, m.Name), now
 			cur.Retries++

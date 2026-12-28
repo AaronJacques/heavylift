@@ -1193,6 +1193,9 @@ type Job struct {
 	// RunnerLost counts the times it went back to the queue because its
 	// machine restarted under it and lost its run.
 	RunnerLost int `json:"runner_lost,omitempty"`
+	// VMStartRequeues counts the times it went back to the queue because its
+	// machine's Linux VM never began it.
+	VMStartRequeues int `json:"vm_start_requeues,omitempty"`
 
 	// UnwaitedSince is since when nobody has waited for a queued job that
 	// machines needn't stay awake for all the while. Live in Status only.
