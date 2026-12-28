@@ -49,10 +49,8 @@ var (
 const (
 	deviceNotifyCallback   = 2      // DEVICE_NOTIFY_CALLBACK
 	pbtPowerSettingChange  = 0x8013 // PBT_POWERSETTINGCHANGE
-	esContinuous           = 0x80000000
-	esSystemRequired       = 0x00000001
-	lidActionDoNothing     = 0 // the lid close action's "Do nothing"
-	powerBroadcastLidBytes = 4 // the lid switch setting's data: a DWORD, 0 closed, 1 open
+	lidActionDoNothing     = 0      // the lid close action's "Do nothing"
+	powerBroadcastLidBytes = 4      // the lid switch setting's data: a DWORD, 0 closed, 1 open
 )
 
 // deviceNotifySubscribeParameters is DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS.
@@ -186,8 +184,11 @@ var awake struct {
 
 // keepSystemAwake keeps Windows from sleeping by its own idle timer while
 // work runs, as a power request (ES_SYSTEM_REQUIRED; never the display),
-// and returns the func that lets it sleep again. A closed lid whose action
-// sleeps Windows ends the request at once. It changes no power setting.
+// and returns the func that lets it sleep again, once its idle time has passed
+// anew (awakeSteps). A process that ends right after may not get to that, so
+// the worker holds it too for the jobs its runners run (jobawake.go). A closed
+// lid whose action sleeps Windows ends the request at once. It changes no power
+// setting.
 func keepSystemAwake() func() {
 	startLidWatch()
 	awake.once.Do(func() {
@@ -231,15 +232,10 @@ func holdAwake() {
 	runtime.LockOSThread()
 	held := false
 	for range awake.kick {
-		want := awakeHolders() > 0 && !lidSleeps()
-		if want == held {
-			continue
+		var tell []uintptr
+		tell, held = awakeSteps(held, awakeHolders(), lidSleeps())
+		for _, state := range tell {
+			procSetThreadExecutionState.Call(state)
 		}
-		if want {
-			procSetThreadExecutionState.Call(esContinuous | esSystemRequired)
-		} else {
-			procSetThreadExecutionState.Call(esContinuous)
-		}
-		held = want
 	}
 }

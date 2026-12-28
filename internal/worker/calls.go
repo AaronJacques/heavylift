@@ -45,7 +45,11 @@ func Calls(name string) map[string]link.Command {
 			// macOS ends by sleeping mid-job; starting a job makes it a full wake.
 			_ = stayAwake()
 			forgetGPUPeak(sanitizeUnit(req.JobID))
-			return nil, StartDetached(req)
+			err := StartDetached(req)
+			// Now, not at its next look: Windows may sleep in the second a
+			// short job ends.
+			jobsAwake.look(time.Now())
+			return nil, err
 		},
 		// attach <job> <attempt> <offset>: stream the attempt's log from
 		// offset until it ends, and answer its result.
@@ -59,6 +63,7 @@ func Calls(name string) map[string]link.Command {
 			if !ok {
 				return nil, errors.New("attach interrupted")
 			}
+			jobsAwake.answered(args[0], attempt, res)
 			res.PeakGPUMemMB = max(res.PeakGPUMemMB, gpuPeakMB(sanitizeUnit(args[0])))
 			return res, nil
 		},
@@ -132,7 +137,12 @@ func Calls(name string) map[string]link.Command {
 			if len(args) < 4 {
 				return nil, errArgs
 			}
-			return nil, collectArtifacts(args[0], args[1], args[2], args[3:], out)
+			defer holdAwakeWhile()()
+			err := collectArtifacts(args[0], args[1], args[2], args[3:], out)
+			if err == nil {
+				jobsAwake.sentArtifacts(args[1])
+			}
+			return nil, err
 		},
 		// The data folders of jobs (data.go). <side> is host or vm: where on
 		// this machine. The files of one come as its manifest names them.

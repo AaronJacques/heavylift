@@ -501,6 +501,7 @@ func runServe() int {
 	}
 	go keepAwake(ctx)
 	go watchForWake(ctx)
+	go jobsAwake.keep(ctx)   // Windows stays awake until a job's result is with the coordinator
 	go watchLid(ctx, cfg)    // a closed lid wins over jobs (a Windows laptop)
 	go watchSleep(ctx, cfg)  // its jobs move before the machine sleeps (Linux)
 	go keepMacImages(ctx)    // a Mac downloads the VM images it runs jobs in

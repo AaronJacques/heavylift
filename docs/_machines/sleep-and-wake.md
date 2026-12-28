@@ -74,7 +74,7 @@ A Mac's worker holds off idle sleep for as long as it runs, so the Mac stays in 
 
 ## A Windows PC between jobs
 
-A Windows worker keeps the PC awake while it runs any job. Between jobs, Windows' own power plan decides, and out of the box it sleeps a PC after 15 minutes idle, even plugged in, which takes it out of the fleet until someone wakes it. The machine's card then has a note that says so. To keep the PC in the fleet, set sleep when plugged in to Never in Settings, System, Power, or run:
+A Windows worker keeps the PC awake while it runs any job, and after it until the coordinator has the job's result and artifacts, for up to 10 minutes when it can't be reached. Then Windows' idle time starts over. Between jobs, Windows' own power plan decides, and out of the box it sleeps a PC after 15 minutes idle, even plugged in, which takes it out of the fleet until someone wakes it. The machine's card then has a note that says so. To keep the PC in the fleet, set sleep when plugged in to Never in Settings, System, Power, or run:
 
 ```powershell
 powercfg /change standby-timeout-ac 0
