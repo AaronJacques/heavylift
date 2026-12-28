@@ -48,6 +48,8 @@ func TestArtifactsNeverReplaceTheRepository(t *testing.T) {
 				}
 				t.Run(name, func(t *testing.T) {
 					app := gitRepo(t, map[string]string{"a.txt": "a\n", "app/b.txt": "b\n"})
+					// Git for Windows would give the worktree and the clone other line endings.
+					gitIn(t, app, "config", "core.autocrlf", "false")
 					gitIn(t, app, "remote", "add", "origin", "https://example.com/app.git")
 					if place == "worktree" {
 						tree := filepath.Join(t.TempDir(), "tree")
@@ -67,7 +69,6 @@ func TestArtifactsNeverReplaceTheRepository(t *testing.T) {
 						checkout := filepath.Join(paths.CacheDir(), "worktrees", j.RepoID, j.ID)
 						_ = os.RemoveAll(checkout)
 						t.Cleanup(func() { _ = os.RemoveAll(checkout) })
-						// With app's line endings: Git for Windows would give the clone others.
 						gitIn(t, t.TempDir(), "clone", "-q", "--no-hardlinks", "-c", "core.autocrlf=false", app, checkout)
 						gitIn(t, checkout, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "the job's own")
 						gitIn(t, checkout, "config", "core.pager", "touch run-by-the-job")
