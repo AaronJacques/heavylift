@@ -1,0 +1,4 @@
+# The same bytes on every system: Git for Windows would check text out with
+# CRLF, which the embedded files and the tests don't expect.
+* text=auto eol=lf
+docs/assets/fonts/OFL-SpaceGrotesk.txt -text

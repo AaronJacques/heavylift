@@ -22,6 +22,8 @@ func TestMain(m *testing.M) {
 	testhome.Use(dir) // nor in their home: locks, a worker's key, jobs' folders
 	os.Setenv("TAKT_CACHE_DIR", dir)
 	paths.IgnoreSystemInstall() // never the machine's real system install (/etc/takt/system.json)
+	// Nor its git settings: Git for Windows sets core.autocrlf for all.
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	// No background git gc in tests: a detached auto-gc kept writing into a
 	// test's temp repo while t.TempDir removed it ("directory not empty"),
 	// failing TestSnapshotsShipFromAnotherMachineAsBundles now and then.
