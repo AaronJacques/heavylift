@@ -119,7 +119,7 @@ func inFakeVM(t *testing.T, ctx context.Context, job string, attempt int) (run s
 // the job runs.
 func TestStopEndsABuildInTheLinuxVM(t *testing.T) {
 	dir := fakeLinuxVM(t, `[ -e "$D/second" ] && exit 0
-if [ -e "$D/first" ]; then daemon other.pid; else daemon build.pid; touch "$D/first"; fi
+if [ -e "$D/first" ]; then daemon other.pid; else touch "$D/first"; daemon build.pid; fi
 sleep 60`)
 	job := ownJob("20991231-000000-0000b111")
 	run, first := inFakeVM(t, context.Background(), job, 0)

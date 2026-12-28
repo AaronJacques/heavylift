@@ -27,12 +27,14 @@ func brokenStart(t *testing.T, f *fakeWorker, taken bool, j model.Job) (*Coordin
 	t.Helper()
 	var drop atomic.Pointer[context.CancelFunc]
 	var broken atomic.Bool
+	gone := make(chan struct{})
 	breakOnce := func(ctx context.Context) error {
 		if broken.Swap(true) {
 			return nil
 		}
 		(*drop.Load())()
 		<-ctx.Done()
+		<-gone // while the link still closes, an answer can get through
 		return errors.New("this answer never reaches the coordinator")
 	}
 	if taken {
@@ -42,6 +44,7 @@ func brokenStart(t *testing.T, f *fakeWorker, taken bool, j model.Job) (*Coordin
 	}
 	c, d := fakeFleet(t, t.TempDir(), "win-pc", f)
 	drop.Store(&d)
+	defer close(gone)
 	j, err := c.Submit(j)
 	if err != nil {
 		t.Fatal(err)
