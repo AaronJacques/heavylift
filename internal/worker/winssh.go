@@ -413,8 +413,8 @@ func artifactRoots(patterns []string) []artifactRoot {
 	return roots
 }
 
-// matchArtifacts picks the guest's files (slash-separated, within C:\w)
-// that patterns match, as filepath.Glob would on the host.
+// matchArtifacts picks the guest's files and folders (slash-separated, within
+// C:\w) that patterns match, as filepath.Glob would on the host.
 func matchArtifacts(files, patterns []string) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -430,7 +430,8 @@ func matchArtifacts(files, patterns []string) []string {
 }
 
 // fetchWindowsArtifacts copies the files patterns match out of the guest's
-// C:\w into checkout, where the coordinator collects them as from any job.
+// C:\w into checkout, where the coordinator collects them as from any job. Of
+// a folder that one matches, tar packs everything.
 func fetchWindowsArtifacts(ctx context.Context, cl *ssh.Client, patterns []string, checkout string) (int, error) {
 	roots := artifactRoots(patterns)
 	if len(roots) == 0 {
@@ -442,7 +443,7 @@ func fetchWindowsArtifacts(ctx context.Context, cl *ssh.Client, patterns []strin
 		if r.dir != "" {
 			dir += `\` + strings.ReplaceAll(r.dir, "/", `\`)
 		}
-		fmt.Fprintf(&ps, "Get-ChildItem -LiteralPath %s -Recurse -Depth %d -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }\n", psQuote(dir), r.depth)
+		fmt.Fprintf(&ps, "Get-ChildItem -LiteralPath %s -Recurse -Depth %d -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }\n", psQuote(dir), r.depth)
 	}
 	listing, err := winRunOutput(ctx, cl, powershellCommand(ps.String()), nil)
 	if err != nil {
