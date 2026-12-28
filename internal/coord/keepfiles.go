@@ -1,6 +1,7 @@
 package coord
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -46,7 +47,7 @@ func (l leftOut) Unwrap() []error { return l }
 // guard writes artifacts below root, but never where a list keeps a file:
 // what may be such a file waits in tmp until all of them are known, as git
 // answers for many paths as fast as for one. Nor does it write through a link
-// to git's own files.
+// to git's own files, or what Windows has in place of a link.
 type guard struct {
 	root    string
 	lists   config.Lists
@@ -54,6 +55,7 @@ type guard struct {
 	tmp     string            // a folder for what waits
 	waiting map[string]string // where in tmp, by path below root
 	toGit   []string          // not written: a link here leads them to git's own files
+	links   []string          // not written: a link here, whose name for its target is all they hold
 }
 
 // write puts the file rel in place, and says whether it did.
@@ -65,6 +67,19 @@ func (g *guard) write(rel string, body io.Reader) (bool, error) {
 	if leadsToGit(root, rel) {
 		g.toGit = append(g.toGit, filepath.ToSlash(rel))
 		return false, nil
+	}
+	if to, err := os.Readlink(filepath.Join(root, rel)); err == nil {
+		// Git for Windows has a link as a file with its target's name in it.
+		// Written, that name would replace what the target holds.
+		head, err := io.ReadAll(io.LimitReader(body, int64(len(to))+1))
+		if err != nil {
+			return false, err
+		}
+		if string(head) == filepath.ToSlash(to) {
+			g.links = append(g.links, filepath.ToSlash(rel))
+			return false, nil
+		}
+		body = io.MultiReader(bytes.NewReader(head), body)
 	}
 	places, err := g.places(rel)
 	if err != nil {
@@ -214,6 +229,9 @@ func (g *guard) left(kept keptFiles) error {
 	}
 	if len(g.toGit) > 0 {
 		all = append(all, fmt.Errorf("left out %s: a link in the checkout leads from there to git's own files, which artifacts never replace", someOf(g.toGit)))
+	}
+	if len(g.links) > 0 {
+		all = append(all, fmt.Errorf("left out %s: a link in the checkout, which came back as a file with only its target's name in it, as Windows has links", someOf(g.links)))
 	}
 	if len(all) == 0 {
 		return nil

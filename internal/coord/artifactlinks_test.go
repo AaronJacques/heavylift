@@ -122,6 +122,59 @@ func TestNoArtifactGoesThroughALinkToGit(t *testing.T) {
 	}
 }
 
+// Git for Windows checks a link out as a file with its target's name in it.
+// Brought back by --artifact '*', that name replaced what the target held, or,
+// for a link to a folder, no artifact was written.
+func TestALinkThatCameBackAsAFileIsLeftOut(t *testing.T) {
+	for name, list := range map[string]string{"no list": "image: alpine\n", "a list": "exclude: prod.json\n"} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"AGENTS.md": "how to work here\n", "docs/a.md": "a\n", "b.txt": "b\n", "takt.yml": list}
+			app := gitRepo(t, files)
+			write(t, app, map[string]string{"AGENTS.md": "how to work here, edited\n"})
+			linkAt(t, app, "CLAUDE.md", "AGENTS.md")
+			linkAt(t, app, "app/manual", "../docs")
+			linkAt(t, app, "gone", "nowhere")
+			linkAt(t, app, "made.txt", "b.txt")
+			linkAt(t, app, "longer.txt", "docs/a.md")
+			// The job wrote the last two itself: they go where the links lead.
+			data := artifactsTar(t, map[string]string{"CLAUDE.md": "AGENTS.md", "app/manual": "../docs", "gone": "nowhere",
+				"made.txt": "c.txt", "longer.txt": "docs/a.md and more", "result.txt": "made"})
+			_, co, _, j := passedRunOf(t, newFakeWorker(), time.Hour, func(j *model.Job) {
+				j.Submitter, j.WorkDir, j.Artifacts = "", app, []string{"*"}
+			}, func(context.Context, int) ([]byte, error) { return data, nil })
+			if done := jobIn(t, co, j.ID, model.StateDone, 20*time.Second); done.ArtifactsMissing != "" {
+				t.Errorf("missing %q", done.ArtifactsMissing)
+			}
+			for n, want := range map[string]string{"AGENTS.md": "how to work here, edited\n", "b.txt": "c.txt", "docs/a.md": "docs/a.md and more", "result.txt": "made"} {
+				if got := contents(t, app, n)[n]; got != want {
+					t.Errorf("%s is %q now, want %q", n, got, want)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(app, "nowhere")); err == nil {
+				t.Error("the target of gone was made")
+			}
+			log, err := os.ReadFile(j.LogPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := ""
+			for l := range strings.SplitSeq(string(log), "\n") {
+				if strings.Contains(l, "left out ") {
+					line += l
+				}
+			}
+			for _, n := range []string{"CLAUDE.md", "app/manual", "gone", "a link in the checkout, which came back as a file"} {
+				if !strings.Contains(line, n) {
+					t.Errorf("the log says %q, without %s", line, n)
+				}
+			}
+			if strings.Contains(line, "made.txt") {
+				t.Errorf("the log says %q", line)
+			}
+		})
+	}
+}
+
 // Whoever keeps out on another disk has a link there, and the artifacts go
 // where it leads.
 func TestArtifactsFollowTheSubmittersOwnLinks(t *testing.T) {
