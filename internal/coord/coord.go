@@ -1713,6 +1713,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 	var attached time.Time
 	timedOut, dropped, unseen := false, false, missed != nil
 	shutDown := false // m said so while its link was away
+	lost := false     // m had lost the run by the time it was asked again
 	atStart := unseen && missed != errRestarted
 	if atStart {
 		dropped = true
@@ -1753,10 +1754,13 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		cw := &countingWriter{w: logFile, base: offset, path: attachOffsetPath(j.LogPath)}
 		late := c.pastLimit(j)
 		actx, done := c.untilLimit(ctx, j, unseen)
-		if j.Starting || c.pastLimit(j) {
+		lost = false
+		if unseen || j.Starting || c.pastLimit(j) {
 			// An older worker can't say: there its first output shows that
-			// it started, and AskWait whether it ended in time.
+			// it started, AskWait whether it ended in time, and RunnerLostWithin
+			// whether it was lost before.
 			state, err := c.remoteFor(m).RunState(actx, j.ID, j.Attempt())
+			lost = err == nil && state == worker.RunLost
 			if j.Starting && err == nil && state != worker.RunNone {
 				j = c.noteStarted(j)
 			}
@@ -1810,7 +1814,8 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		c.finishJob(j, model.StateFailed, 124, 0, 0, 0, fmt.Sprintf("timeout after %ds", j.TimeoutSec), "timeout", m)
 		return
 	}
-	if endedByStop(j, res, attached) {
+	away := lost || time.Since(attached) < RunnerLostWithin
+	if endedByStop(j, res, away) {
 		c.finishStop(j, c.hostOf(m), res)
 		return
 	}
@@ -1827,7 +1832,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 	if c.requeueForVMStart(j, m, res) {
 		return
 	}
-	if unseen && time.Since(attached) < RunnerLostWithin && runVanished(res) && (!res.MayRun || shutDown) && c.requeueRunnerLost(j, m, res) {
+	if unseen && away && runVanished(res) && (!res.MayRun || shutDown) && c.requeueRunnerLost(j, m, res) {
 		return
 	}
 	if c.endedWithItsMachine(ctx, j, m, res, logFile) {
@@ -1838,7 +1843,8 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 
 // RunnerLostWithin is how soon after attaching to a run its machine says it
 // lost it, when that was while nobody followed it. One that ends later
-// ended under a machine that was there.
+// ended under a machine that was there, unless the machine said at once that
+// it had lost it: ending what is left in its Linux VM can take longer.
 var RunnerLostWithin = 30 * time.Second
 
 // RunnerLostRequeues caps how often a job goes back to the queue because

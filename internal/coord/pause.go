@@ -378,11 +378,11 @@ func lastRun(j model.Job) model.Job {
 	return run
 }
 
-// endedByStop says whether j's run, followed again since attached, ended
-// with res because of a stop whose answer never arrived. A run that goes on
-// for longer than a stop takes never got it.
-func endedByStop(j model.Job, res worker.ExecResult, attached time.Time) bool {
-	return j.StopUnheard && time.Since(attached) < RunnerLostWithin && res.OOMKills == 0 && !worker.IsCapHit(res.FailReason) &&
+// endedByStop says whether j's run ended with res because of a stop whose
+// answer never arrived. away: it ended while nobody followed it, or right
+// after. One that goes on for longer than a stop takes never got it.
+func endedByStop(j model.Job, res worker.ExecResult, away bool) bool {
+	return j.StopUnheard && away && res.OOMKills == 0 && !worker.IsCapHit(res.FailReason) &&
 		(res.InfraError == worker.RunnerGone || res.InfraError == "" && res.ExitCode != 0)
 }
 

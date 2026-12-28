@@ -3,11 +3,13 @@ package coord
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/worker"
 )
@@ -295,4 +297,33 @@ func TestAnUnsureStopBeforeAStartHoldsIt(t *testing.T) {
 	}
 	d.answer(nil)
 	startedTimes(t, f, 1)
+}
+
+// A machine that restarted lost its runs, however long its worker takes to say
+// so: it first has the Linux VM end what may be left there, which can take
+// longer than RunnerLostWithin.
+func TestARunLostInARestartIsLostThoughTheVMIsSlow(t *testing.T) {
+	setFor(t, &RunnerLostWithin, 100*time.Millisecond)
+	setFor(t, &ShutdownWait, 100*time.Millisecond)
+	f := newFakeWorker()
+	c, drop := fakeFleet(t, t.TempDir(), "win-pc", f)
+	j, err := c.Submit(shippedJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedTimes(t, f, 1)
+	drop()
+	waitFor(t, "win-pc's link to go", 20*time.Second, func() bool { return !c.hub.Connected("win-pc") })
+	f.reboot()
+	calls := f.calls("win-pc")
+	attach := calls["attach"]
+	calls["attach"] = link.Command(func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+		time.Sleep(700 * time.Millisecond) // the VM ends it
+		return attach(ctx, args, in, out)
+	})
+	linkWorkerCalls(t, c, "win-pc", false, calls)
+	startedTimes(t, f, 2)
+	if got, _, _ := c.store.GetJob(j.ID); got.State != model.StateRunning || got.RunnerLost != 1 || got.Retries != 0 {
+		t.Fatalf("got %+v", got)
+	}
 }
