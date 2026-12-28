@@ -154,7 +154,7 @@ prepare: '[ -e prod.json ] || echo "{}" > prod.json'
 
 ### Copies
 
-Takt knows a copy by its content, also when Git ignores the file on the list. It doesn't recognize one that was edited, or a build output with the content in it, so list those too; `"*.bak"` and `"*.orig"` are worth an entry. An empty file, `{}`, `[]` and `null` count as no content.
+Takt knows a copy by its content, also when Git ignores the file on the list. An ignored one is compared with the files as they are on your disk. So a copy that a sparse checkout leaves out, or that changes at that moment, isn't found, nor is one of a file in a folder that you may not open. Takt doesn't recognize an edited copy either, or a build output with the content in it, so list those too; `"*.bak"` and `"*.orig"` are worth an entry. An empty file, `{}`, `[]` and `null` count as no content.
 
 It compares within one repository only. A copy of the project's `prod.json` in a submodule or in a `with` repository is sent, and so is the other way round, so list it in the repository that has it.
 

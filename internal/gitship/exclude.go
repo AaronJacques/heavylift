@@ -719,7 +719,7 @@ func (e Excludes) ignoredTwins(repoRoot string, env []string, hit map[string]boo
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", nil // gone since
 		} else if err != nil {
-			return "", fmt.Errorf("nobody can tell whether a file that is sent is a copy of one that exclude names: %w", err)
+			return "", err
 		}
 		defer f.Close()
 		return ContentSum(io.LimitReader(f, limit))
@@ -742,7 +742,7 @@ func (e Excludes) ignoredTwins(repoRoot string, env []string, hit map[string]boo
 		}
 		begins, err := sum(stays, start)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("nobody can tell whether %s, which would be sent, is a copy of %s, which exclude names and is as big: %w. Make %[2]s readable for you, or move it out of this checkout. Only if %[1]s is no copy, add an empty line to it", bySize[size][0], stays, err)
 		}
 		alike := byStart[size][begins]
 		if begins == "" || len(alike) == 0 {

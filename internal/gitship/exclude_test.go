@@ -599,6 +599,35 @@ func TestACopyOfAnIgnoredFileStopsTheSnapshot(t *testing.T) {
 	}
 }
 
+// One that nobody can read may be a copy of what is as big, and the message says
+// what to do. It stops nothing else.
+func TestAnIgnoredFileThatCantBeRead(t *testing.T) {
+	dir, _, put := excludeRepo(t, map[string]string{"a.txt": "a", ".gitignore": "/data/\n"})
+	put("data/x", "secret")
+	if err := os.Chmod(filepath.Join(dir, "data", "x"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.Open(filepath.Join(dir, "data", "x")); err == nil {
+		f.Close()
+		t.Skip("this user reads everything")
+	}
+	ex := Excludes{{File: "takt.yml", Patterns: []string{"data/"}}}
+	put("notes.txt", "public")
+	_, err := TakeSnapshot(dir, ex)
+	if err == nil {
+		t.Fatal("nothing was said")
+	}
+	for _, want := range []string{"whether notes.txt, which would be sent, is a copy of data/x", "Make data/x readable for you, or move it out of this checkout", "Only if notes.txt is no copy, add an empty line to it"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q isn't in: %v", want, err)
+		}
+	}
+	put("notes.txt", "public\n")
+	if _, err := TakeSnapshot(dir, ex); err != nil {
+		t.Errorf("as the message says: %v", err)
+	}
+}
+
 // What is passed over at a glance is nothing that git would find.
 func TestMayNameMissesNothing(t *testing.T) {
 	paths := []string{"prod.json", "a/Prod.JSON", "keys/a.pem", "x/y/keys/b.pem", "a/c", "a/b/c", "app/[env]/k", "app/e/k", "#keys", "!x", "my keys.json", "schl\u00fcssel", "SCHLU\u0308SSEL", "a*b", "a]b", "deep/er/est/z.txt"}
