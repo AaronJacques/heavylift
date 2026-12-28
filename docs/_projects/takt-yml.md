@@ -93,6 +93,8 @@ A link comes back as the file it leads to, when that file is in the checkout. A 
 
 Git's own files never come back, whether an artifact names them or a `*` takes them in: neither `.git` nor that of a submodule or of another repository in the checkout. They would replace those of your repository. Nor is a file written where a link in your checkout leads to them (`cfg -> .git/config`). The job's log says what was left out.
 
+Every file an artifact matches is written over yours, also one of the repository that the job never changed: `*` puts back the state from when you submitted the job, over what you edited since. So name results only (`out/`, `report.html`).
+
 A native Windows job usually has a link as a file, and one in a Windows VM always does: its target's name is all that is in it. Where your checkout has that link, the file is left out, and the log says so.
 
 Bring back results, not data sets: the coordinator holds all of a job's artifacts in memory, twice for a job from a subfolder, until they are written.
