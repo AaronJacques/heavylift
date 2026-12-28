@@ -67,18 +67,24 @@ func TestWindowsRunLeavesExcludedFilesOut(t *testing.T) {
 	git("add", "-A")
 	git("commit", "-qm", "list")
 	git("checkout", "-q", "--detach", "HEAD~1")
-	put("takt.yml", "exclude: ['!prod.json']\n")
-	said, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stderr := os.Stderr
-	os.Stderr = said
-	_, all = ship()
-	os.Stderr = stderr
-	said.Close()
-	if text, err := os.ReadFile(said.Name()); err != nil || !bytes.Contains(text, []byte("so this is sent: prod.json")) || !bytes.Contains(all, []byte("MARK")) {
-		t.Errorf("said %q (%v), and the VM is given:\n%s", text, err, all)
+	// So is what the list itself lets go.
+	for list, want := range map[string]struct{ said, sent string }{
+		"['!prod.json']":                 {"so this is sent: prod.json", "MARK"},
+		"[prod.json, '*.txt', '!a.txt']": {`so they are sent: a.txt ("!a.txt")`, "kept"},
+	} {
+		put("takt.yml", "exclude: "+list+"\n")
+		said, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stderr := os.Stderr
+		os.Stderr = said
+		_, all = ship()
+		os.Stderr = stderr
+		said.Close()
+		if text, err := os.ReadFile(said.Name()); err != nil || !bytes.Contains(text, []byte(want.said)) || !bytes.Contains(all, []byte(want.sent)) {
+			t.Errorf("%s: said %q (%v), and the VM is given:\n%s", list, text, err, all)
+		}
 	}
 	for _, yml := range []string{"exclude:\n", "exclude: prdo.json\n"} {
 		put("takt.yml", yml)
