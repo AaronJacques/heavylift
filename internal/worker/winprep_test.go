@@ -223,6 +223,23 @@ func TestWindowsPrepSaysWhatWSLStillNeeds(t *testing.T) {
 	}
 }
 
+// A WSL that doesn't answer is there: setup installs nothing over it and asks
+// for no restart, but says so. What Windows itself says still counts.
+func TestWindowsPrepLeavesASilentWSLAlone(t *testing.T) {
+	silent := wslHost{Exe: true, VMP: 1, Hypervisor: true, Known: true}
+	silent.readStatus("Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED\n", 0xffffffff)
+	s := winPrepState{Arch: "amd64", Git: true, Winget: true,
+		WHPX: whpxHost{Platform: true, Hypervisor: true, QEMU: `C:\Program Files\qemu\qemu-system-x86_64.exe`}, WSL: silent}
+	want := "the Linux VM (WSL 2), where container jobs run: WSL doesn't answer: Catastrophic failure Error code: Wsl/Service/E_UNEXPECTED; restart Windows if WSL still doesn't answer in a few minutes, then run this again"
+	if p := planWindowsPrep(s); !p.empty() || len(p.Skip) != 1 || p.Skip[0] != want {
+		t.Errorf("%+v", p)
+	}
+	s.WSL.VMP = 2
+	if p := planWindowsPrep(s); prepWhats(p.Admin) != "WSL 2 and the Virtual Machine Platform feature" || !p.Restart {
+		t.Errorf("with the platform off: %+v", p)
+	}
+}
+
 // Right after setup asked for a restart, takt status and doctor said to
 // run WSL's administrator command: setup notes that it asked, and until
 // Windows restarts, what waits for it says so instead.

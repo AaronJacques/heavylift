@@ -3,6 +3,7 @@ package coord
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,18 +54,24 @@ func TestAJobItsLinuxVMNeverBeganRunsAgain(t *testing.T) {
 	}
 }
 
-// Another machine that can run the job gets it at once, whether that machine's
-// Linux VM never began it for a moment or never will: the job isn't started
-// there time and again until it is lost. One that fails it too starts it again
-// after the pauses, up to the same number of times in all.
+// Another machine with room for the job gets it at once, whether the first one's
+// Linux VM failed for a moment or for good: the job isn't started there time and
+// again until it is lost. Once both failed it they take turns after the pauses,
+// up to the same number of times in all, so one whose VM is broken doesn't lose
+// a job that the other can run.
 func TestAJobItsLinuxVMNeverBeganRunsElsewhereAtOnce(t *testing.T) {
-	for name, bothFail := range map[string]bool{"the other takes it": false, "both fail": true} {
+	for name, tc := range map[string]struct {
+		fails         []int // attempts, of six
+		pause         time.Duration
+		first, second int // starts there
+		state         model.JobState
+	}{
+		"the other takes it":        {[]int{0}, time.Hour, 1, 1, model.StateDone},
+		"the other is broken":       {[]int{0, 1}, time.Millisecond, 2, 1, model.StateDone},
+		"both fail, time and again": {[]int{0, 1, 2, 3, 4, 5}, time.Millisecond, 3, 3, model.StateLost},
+	} {
 		t.Run(name, func(t *testing.T) {
-			pause := time.Hour // only the machine that failed it would wait
-			if bothFail {
-				pause = time.Millisecond
-			}
-			setFor(t, &VMStartPause, pause)
+			setFor(t, &VMStartPause, tc.pause)
 			on := map[string]*fakeWorker{"win-pc": newFakeWorker(), "laptop": newFakeWorker()}
 			c, _ := fakeFleet(t, t.TempDir(), "win-pc", on["win-pc"])
 			linkWorkerCalls(t, c, "laptop", false, on["laptop"].calls("laptop"))
@@ -75,25 +82,76 @@ func TestAJobItsLinuxVMNeverBeganRunsElsewhereAtOnce(t *testing.T) {
 			first := jobIn(t, c, j.ID, model.StateRunning, 20*time.Second).Machine
 			other := map[string]string{"win-pc": "laptop", "laptop": "win-pc"}[first]
 			for n := range VMStartRequeues + 3 {
-				key := fmt.Sprintf("%s#%d", j.ID, n)
-				on[first].end(key, notBegun)
-				if on[other].end(key, worker.ExecResult{}); bothFail {
-					on[other].end(key, notBegun)
+				res := worker.ExecResult{}
+				if slices.Contains(tc.fails, n) {
+					res = notBegun
 				}
+				on[other].end(fmt.Sprintf("%s#%d", j.ID, n), res)
+				on[first].end(fmt.Sprintf("%s#%d", j.ID, n), res)
 			}
-			want, starts := model.StateDone, 1
-			if bothFail {
-				want, starts = model.StateLost, VMStartRequeues
-			}
-			got := jobIn(t, c, j.ID, want, 20*time.Second)
-			if len(on[first].starts()) != 1 || len(on[other].starts()) != starts || got.Retries != 0 {
+			got := jobIn(t, c, j.ID, tc.state, 20*time.Second)
+			if len(on[first].starts()) != tc.first || len(on[other].starts()) != tc.second || got.Retries != 0 {
 				t.Errorf("%s started it %d times, %s %d times: %+v", first, len(on[first].starts()), other, len(on[other].starts()), got)
 			}
-			if len(got.TriedMachines) != 1 || got.TriedMachines[0] != first || time.Since(got.TriedAt) > time.Minute {
-				t.Errorf("avoids %v since %s, want %s", got.TriedMachines, got.TriedAt, first)
+			last := []string{first, other}[(min(len(tc.fails), VMStartRequeues)-1)%2]
+			if len(got.TriedMachines) != 1 || got.TriedMachines[0] != last || time.Since(got.TriedAt) > time.Minute {
+				t.Errorf("avoids %v since %s, want %s", got.TriedMachines, got.TriedAt, last)
 			}
-			if log, _ := os.ReadFile(j.LogPath); !strings.Contains(string(log), "takt: back in the queue: "+first+"'s Linux VM failed to take the job, which never began; another machine can run it (") {
+			log, _ := os.ReadFile(j.LogPath)
+			if !strings.Contains(string(log), "takt: back in the queue: "+first+"'s Linux VM failed to take the job, which never began; another machine can run it (") {
 				t.Errorf("its log says\n%s", log)
+			}
+			if turn := strings.Contains(string(log), other+"'s Linux VM failed to take the job, which never began; another machine gets it again in "); turn != (len(tc.fails) > 1) {
+				t.Errorf("the turn is told %v:\n%s", turn, log)
+			}
+		})
+	}
+}
+
+// A machine whose Linux VM failed for a moment keeps the job while no other has
+// room: avoided, it would idle for ten minutes with the job in the queue. When
+// it fails the job again, the job waits for the other one, and its status says
+// why the first doesn't get it.
+func TestAMomentsFailureDoesntKeepAJobOffItsMachine(t *testing.T) {
+	setFor(t, &VMStartPause, time.Millisecond)
+	for name, again := range map[string]bool{"it takes the job then": false, "it fails twice in a row": true} {
+		t.Run(name, func(t *testing.T) {
+			pc, laptop := newFakeWorker(), newFakeWorker()
+			c, _ := fakeFleet(t, t.TempDir(), "win-pc", pc)
+			linkWorkerCalls(t, c, "laptop", false, laptop.calls("laptop"))
+			full, err := c.Submit(model.Job{Command: "sleep 60", Detached: true, PinMachine: "laptop", Needs: model.Needs{Cores: 1, MemMB: 14000}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			jobIn(t, c, full.ID, model.StateRunning, 20*time.Second)
+			asked := shippedJob()
+			asked.Needs.MemMB = 4096
+			asked.VMStartFailed = "win-pc" // whoever submits a job has no say in it
+			j, err := c.Submit(asked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			second := worker.ExecResult{}
+			if again {
+				second = notBegun
+			}
+			pc.end(j.ID+"#1", second)
+			pc.end(j.ID+"#0", notBegun)
+			laptop.end(j.ID+"#2", worker.ExecResult{})
+			if again {
+				waitFor(t, "the status to say why it waits", 20*time.Second, func() bool {
+					st, err := c.Status()
+					return err == nil && len(st.Queued) == 1 && strings.Contains(st.Queued[0].WaitReason, "win-pc: already tried, its Linux VM failed to take the job")
+				})
+				laptop.end(full.ID+"#0", worker.ExecResult{})
+			}
+			got := jobIn(t, c, j.ID, model.StateDone, 20*time.Second)
+			want := []int{2, 1} // starts on win-pc and laptop, with the job that filled it
+			if again {
+				want[1]++
+			}
+			if n := []int{len(pc.starts()), len(laptop.starts())}; !slices.Equal(n, want) || got.VMStartRequeues != want[1] || len(got.TriedMachines) != want[1]-1 {
+				t.Errorf("started %v times, want %v: %+v", n, want, got)
 			}
 		})
 	}
@@ -160,10 +218,11 @@ func TestAJobThatMayStillRunIsNotRunElsewhere(t *testing.T) {
 		said   string
 		starts int
 	}{
-		"no answer":                       {true, call, 1},
-		"no answer, by an older worker":   {false, call + "; couldn't confirm that it ended in the Linux VM (no answer)", 1},
-		"still there, by an older worker": {false, call + "; in the Linux VM: still there: container c9", 1},
-		"ended there":                     {false, call, 2},
+		"no answer":                         {true, call, 1},
+		"no answer, by an older worker":     {false, call + "; couldn't confirm that it ended in the Linux VM (no answer)", 1},
+		"still there, by an older worker":   {false, call + "; in the Linux VM: still there: container c9", 1},
+		"no answer, and its runner is gone": {true, worker.RunnerGone + "; couldn't confirm that it ended in the Linux VM (no answer)", 1},
+		"ended there":                       {false, call, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeWorker() // both machines: whichever takes it

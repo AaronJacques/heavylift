@@ -790,12 +790,13 @@ func TestASubmitNamesNoRunToStop(t *testing.T) {
 		t.Fatalf("a job that never ran says so: %s", raw)
 	}
 	j.Stopping, j.StopUnheard, j.OnFallback = &model.Job{ID: j.ID, State: model.StateRunning, Machine: "win-pc"}, true, true
+	j.StopUnsure = "its Linux VM didn't answer"
 	got, err := c.Submit(j)
 	if err != nil || got.SubmitHash != plain.SubmitHash {
 		t.Fatalf("the same submit is another job: %+v %v", got, err)
 	}
 	j.ID = "20261203-120000-abcdef02"
-	if got, err = c.Submit(j); err != nil || got.Stopping != nil || got.StopUnheard || got.OnFallback {
+	if got, err = c.Submit(j); err != nil || got.Stopping != nil || got.StopUnheard || got.StopUnsure != "" || got.OnFallback {
 		t.Fatalf("got %+v %v", got, err)
 	}
 }

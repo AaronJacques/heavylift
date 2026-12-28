@@ -816,9 +816,9 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	now := time.Now()
 	// The coordinator's own, never the request's.
 	j.SubmitHash, j.Starting, j.Held, j.RunnerLost, j.HandedBack = "", false, false, 0, false
-	j.VMStartRequeues = 0
+	j.VMStartRequeues, j.VMStartFailed = 0, ""
 	j.LimitThere = false
-	j.OnFallback, j.Stopping, j.StopUnheard = false, nil, false
+	j.OnFallback, j.Stopping, j.StopUnheard, j.StopUnsure = false, nil, false, ""
 	j.QueueAt, j.QueueIn, j.MoveUp, j.MoveDown = time.Time{}, "", "", ""
 	forgetResult(&j)
 	if j.ID == "" {
@@ -1151,7 +1151,7 @@ func (c *Coordinator) scheduleTick() {
 			}
 			delete(c.memShort, j.ID) // back in the queue, it counts afresh
 			delete(c.vmMemory, j.ID)
-			j.State, j.Starting, j.Held, j.StopUnheard = model.StateRunning, true, false, false
+			j.State, j.Starting, j.Held, j.StopUnheard, j.StopUnsure = model.StateRunning, true, false, false, ""
 			if j.LinkWait != "" {
 				// Its machine is back (or another took it): no longer waiting.
 				j.LinkWait, j.Reason = "", ""
@@ -1427,7 +1427,10 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		// said it had no run of it. One that reached it since (a dev server
 		// holding its port) stops before this attempt starts, rather than
 		// when the reaper finds it.
-		c.stopAttemptOn(ctx, m, j)
+		if err := c.stopAttemptOn(ctx, m, j); err != nil && !link.LinkFailed(err) {
+			c.requeue(j.ID, m, "an earlier start of this job may still run on "+m.Name+"; back to the queue", RequeueStopWait)
+			return
+		}
 	}
 	if err := c.remoteFor(m).StartDetachedJob(ctx, req); err != nil {
 		switch {
@@ -1710,6 +1713,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 	var attached time.Time
 	timedOut, dropped, unseen := false, false, missed != nil
 	shutDown := false // m said so while its link was away
+	lost := false     // m had lost the run by the time it was asked again
 	atStart := unseen && missed != errRestarted
 	if atStart {
 		dropped = true
@@ -1730,14 +1734,33 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 				break
 			}
 		}
+		if j.StopUnsure != "" {
+			ended, late := c.stopUntilEnded(ctx, j, m)
+			switch {
+			case ctx.Err() != nil || c.isStopping():
+				return
+			case ended:
+				c.finishStop(j, c.hostOf(m), worker.ExecResult{ExitCode: 1, InfraError: worker.RunnerGone})
+				return
+			case !late:
+				dropped, unseen = true, true
+				res = worker.ExecResult{ExitCode: 1, InfraError: "link: " + link.ErrNotConnected.Error()}
+				continue
+			}
+			timedOut = true
+			break
+		}
 		attached = time.Now()
 		cw := &countingWriter{w: logFile, base: offset, path: attachOffsetPath(j.LogPath)}
 		late := c.pastLimit(j)
 		actx, done := c.untilLimit(ctx, j, unseen)
-		if j.Starting || c.pastLimit(j) {
+		lost = false
+		if unseen || j.Starting || c.pastLimit(j) {
 			// An older worker can't say: there its first output shows that
-			// it started, and AskWait whether it ended in time.
+			// it started, AskWait whether it ended in time, and RunnerLostWithin
+			// whether it was lost before.
 			state, err := c.remoteFor(m).RunState(actx, j.ID, j.Attempt())
+			lost = err == nil && state == worker.RunLost
 			if j.Starting && err == nil && state != worker.RunNone {
 				j = c.noteStarted(j)
 			}
@@ -1767,6 +1790,10 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 				continue
 			}
 		}
+		if j.StopUnheard && !dropped && res.MayStillRun() {
+			j = c.noteUnsure(j, strings.Join(strings.Fields(res.InfraError), " "))
+			continue
+		}
 		// A dropped link (the worker restarting to update, a network blip)
 		// leaves the job running on the worker: attach again once the
 		// worker is back, rather than run the job a second time elsewhere.
@@ -1787,7 +1814,8 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		c.finishJob(j, model.StateFailed, 124, 0, 0, 0, fmt.Sprintf("timeout after %ds", j.TimeoutSec), "timeout", m)
 		return
 	}
-	if endedByStop(j, res, attached) {
+	away := lost || time.Since(attached) < RunnerLostWithin
+	if endedByStop(j, res, away) {
 		c.finishStop(j, c.hostOf(m), res)
 		return
 	}
@@ -1804,7 +1832,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 	if c.requeueForVMStart(j, m, res) {
 		return
 	}
-	if unseen && time.Since(attached) < RunnerLostWithin && runVanished(res) && (!res.MayRun || shutDown) && c.requeueRunnerLost(j, m, res) {
+	if unseen && away && runVanished(res) && (!res.MayRun || shutDown) && c.requeueRunnerLost(j, m, res) {
 		return
 	}
 	if c.endedWithItsMachine(ctx, j, m, res, logFile) {
@@ -1815,7 +1843,8 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 
 // RunnerLostWithin is how soon after attaching to a run its machine says it
 // lost it, when that was while nobody followed it. One that ends later
-// ended under a machine that was there.
+// ended under a machine that was there, unless the machine said at once that
+// it had lost it: ending what is left in its Linux VM can take longer.
 var RunnerLostWithin = 30 * time.Second
 
 // RunnerLostRequeues caps how often a job goes back to the queue because
@@ -2161,9 +2190,14 @@ func (c *Coordinator) retriesElsewhere(j model.Job, m model.Machine) bool {
 // fitsElsewhere says whether an online machine other than m, and than those
 // that failed j a moment ago, can statically fit it.
 func (c *Coordinator) fitsElsewhere(j model.Job, m model.Machine) bool {
+	return len(c.othersFor(j, m)) > 0
+}
+
+// othersFor are the machines that fitsElsewhere is about.
+func (c *Coordinator) othersFor(j model.Job, m model.Machine) []model.Machine {
 	machines, err := c.fleet()
 	if err != nil {
-		return false
+		return nil
 	}
 	now := time.Now()
 	j.TriedMachines, j.TriedAt = append(slices.Clone(j.TriedMachines), m.Name), now
@@ -2172,8 +2206,8 @@ func (c *Coordinator) fitsElsewhere(j model.Job, m model.Machine) bool {
 	c.mu.Lock()
 	c.sealedForLocked(probe)
 	c.mu.Unlock()
-	return slices.ContainsFunc(sched.PlaceableOn(machines, probe[0], n, now), func(cand model.Machine) bool {
-		return sched.MachineFitsStatic(cand, probe[0], n, now)
+	return slices.DeleteFunc(slices.Clone(sched.PlaceableOn(machines, probe[0], n, now)), func(cand model.Machine) bool {
+		return !sched.MachineFitsStatic(cand, probe[0], n, now)
 	})
 }
 
@@ -2516,6 +2550,9 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 		for _, m := range machines {
 			if m.Name == r.Machine && m.Online && r.Held && r.StopUnheard && r.AttachedTo == "" {
 				running[i].WaitReason = fmt.Sprintf("%s; takt cancel %s gives it up", unheardStopWords(m.Name), r.ID)
+			}
+			if m.Name == r.Machine && m.Online && r.StopUnsure != "" && r.AttachedTo == "" {
+				running[i].WaitReason = fmt.Sprintf("%s; takt cancel %s gives it up", unsureStopWords(m.Name, r.StopUnsure), r.ID)
 			}
 			if m.Name == r.Machine && !m.Online && r.AttachedTo == "" {
 				running[i].WaitReason = offlineRunWords(m, now)

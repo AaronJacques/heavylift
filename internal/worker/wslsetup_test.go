@@ -152,7 +152,8 @@ func TestAHandOverWSLFailsCounts(t *testing.T) {
 	}{
 		{never, 1},
 		{ExecResult{ExitCode: 1, InfraError: "x", VMGone: true, MayRun: true}, 2},
-		{ExecResult{ExitCode: 124, InfraError: TimedOut}, 2},        // says nothing of WSL
+		{ExecResult{ExitCode: 124, InfraError: TimedOut}, 2}, // says nothing of WSL
+		{ExecResult{ExitCode: 124, InfraError: TimedOut + "; couldn't confirm that it ended in the Linux VM (WSL doesn't answer)", MayRun: true}, 2},
 		{ExecResult{ExitCode: 1, InfraError: "x", VMGone: true}, 2}, // the VM was shut down under it
 		{ExecResult{ExitCode: 3}, 0},
 		{never, 1},

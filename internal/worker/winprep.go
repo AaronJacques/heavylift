@@ -214,7 +214,7 @@ func planWSL(p *winPrep, s winPrepState) {
 	switch {
 	case !w.Exe:
 		p.Skip = append(p.Skip, "the Linux VM (WSL 2), where container jobs run: this Windows has no WSL; update Windows")
-	case !w.Installed || w.VMP == 2 || w.WSL2Problem != "":
+	case !w.Installed && w.NoAnswer == "" || w.VMP == 2 || w.WSL2Problem != "":
 		p.Admin = append(p.Admin, winPrepStep{What: "WSL 2 and the Virtual Machine Platform feature", Why: "container jobs run in a Linux VM of Takt's own in it",
 			// The inbox WSL of an older Windows knows no --no-distribution,
 			// and the stub of a newer one may fail to fetch WSL (seen on a
@@ -234,6 +234,8 @@ func planWSL(p *winPrep, s winPrepState) {
 		p.Restart = true
 	case w.VMP == 1 && w.Known && !w.Hypervisor:
 		p.Restart = true
+	case w.NoAnswer != "":
+		p.Skip = append(p.Skip, "the Linux VM (WSL 2), where container jobs run: "+w.NoAnswer+"; "+wslNoAnswerFix+", then run this again")
 	}
 }
 

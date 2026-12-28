@@ -1183,6 +1183,11 @@ type Job struct {
 	// failure may only be that stop.
 	StopUnheard bool `json:"stop_unheard,omitempty"`
 
+	// StopUnsure is what its machine answered to that stop when it couldn't
+	// say that the run ended (its Linux VM is silent, a process won't end).
+	// Takt asks again until it can, and the job starts nowhere before.
+	StopUnsure string `json:"stop_unsure,omitempty"`
+
 	// QueueAt is its place among the jobs of its class once someone moved it
 	// (takt move): zero is CreatedAt, which stays what its waits count from.
 	// QueueIn is that class ("P1"): in another one, which a job ages into,
@@ -1200,6 +1205,8 @@ type Job struct {
 	// VMStartRequeues counts the times it went back to the queue because its
 	// machine's Linux VM never began it.
 	VMStartRequeues int `json:"vm_start_requeues,omitempty"`
+	// VMStartFailed is the machine that did so last.
+	VMStartFailed string `json:"vm_start_failed,omitempty"`
 
 	// UnwaitedSince is since when nobody has waited for a queued job that
 	// machines needn't stay awake for all the while. Live in Status only.

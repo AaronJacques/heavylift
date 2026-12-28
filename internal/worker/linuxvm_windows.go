@@ -93,23 +93,13 @@ func wslExitCode(ctx context.Context, err error) int {
 	return -1
 }
 
-var (
-	wslMu   sync.Mutex
-	wslLast wslReading
-)
+var wslLast wslReading
 
 func detectWSLHost() wslHost { return detectWSLHostFresh(false) }
 
 // detectWSLHostFresh reads what this machine has for WSL 2, at most every
 // few minutes, kept in the worker's memory; fresh reads it again now.
-func detectWSLHostFresh(fresh bool) wslHost {
-	wslMu.Lock()
-	defer wslMu.Unlock()
-	if !fresh && time.Now().Before(wslLast.next) {
-		return wslLast.host
-	}
-	return wslLast.take(readWSLHost(), time.Now())
-}
+func detectWSLHostFresh(fresh bool) wslHost { return wslLast.get(fresh, readWSLHost) }
 
 func readWSLHost() wslHost {
 	var h wslHost
@@ -439,13 +429,11 @@ func init() {
 	vmRun = wslTakt
 }
 
-// wslTakt is vmRun in the distro. A distro stopped as idle isn't asked for:
-// a job touches last-active before it is handed over.
+// wslTakt is vmRun in the distro. Only WSL knows whether that runs: a missing
+// last-active doesn't say that it is down, for a job can begin just as Takt
+// stops it as idle (stopIdleLinuxVM).
 // It asks again when WSL itself fails: a stop, all it is for, may run twice.
 func wslTakt(ctx context.Context, argv ...string) (answer []byte, err error) {
-	if !fileExists(lastActiveFile()) {
-		return nil, errVMNotRunning
-	}
 	if err := wslDistroUp(ctx); err != nil {
 		return nil, err
 	}

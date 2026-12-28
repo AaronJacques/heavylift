@@ -18,7 +18,9 @@ import (
 // attempt it hands to the VM, and has the takt in there end those it stops
 // (`takt worker vm-stop`, vmstop_unix.go). It never starts the VM for that:
 // one that is down runs nothing. The note stays until the VM has answered,
-// with the job's result or that all of it has ended, and Reap asks again.
+// with the job's result or that all of it has ended, and Reap asks again. A
+// runner that dies ends nothing in there either: whoever finds it gone has the
+// job stopped the same way first (Attach).
 //
 // The call that hands a job over can fail before it reached the VM, and the
 // host can't tell. The VM can: the takt there notes that a job begins before

@@ -46,14 +46,15 @@ func ShortOfMemory(m model.Machine) string {
 // ShedVictim picks the job running on machine to send back to the queue
 // when that machine is short of memory: the lowest priority class first,
 // and in it the one that started last, which loses the least work. Jobs
-// already going back (skip) and jobs attached to another are left out, and so
+// already going back (skip, or a stop that Takt asks for again) and jobs
+// attached to another are left out, and so
 // are --here jobs, which would run a second time: they run to their end. It
 // returns false when nothing runs there to send.
 func ShedVictim(machine string, running []model.Job, skip map[string]string) (model.Job, bool) {
 	var victim model.Job
 	found := false
 	for _, j := range running {
-		if j.Machine != machine || j.Here || j.AttachedTo != "" || !j.CommandEndedAt.IsZero() {
+		if j.Machine != machine || j.Here || j.AttachedTo != "" || j.StopUnsure != "" || !j.CommandEndedAt.IsZero() {
 			continue // it holds no memory there, or keeps it
 		}
 		if _, going := skip[j.ID]; going {

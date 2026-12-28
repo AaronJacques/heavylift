@@ -101,9 +101,11 @@ func TestAJobDoesntWaitForAVMsMemoryForever(t *testing.T) {
 func TestNoMemoryAtAllIsNoBreakInAShortage(t *testing.T) {
 	now := time.Now()
 	m, j := wslPC(now)
-	m.MemAvailMB = 2000
-	if snap := (Snapshot{Now: now, Machines: []model.Machine{m}, Queued: []model.Job{j}}); !MemShort(snap)["render"] {
-		t.Error("2000 MB free is enough for 8 GB")
+	for _, free := range []int{2000, 1500, 1} { // the last two less than admission keeps free
+		m.MemAvailMB = free
+		if snap := (Snapshot{Now: now, Machines: []model.Machine{m}, Queued: []model.Job{j}}); !MemShort(snap)["render"] || !MemShortWithoutVM(snap)["render"] {
+			t.Errorf("%d MB free is enough for 8 GB", free)
+		}
 	}
 	m.Online = false
 	if snap := (Snapshot{Now: now, Machines: []model.Machine{m}, Queued: []model.Job{j}}); MemShort(snap)["render"] {

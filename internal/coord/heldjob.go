@@ -34,7 +34,13 @@ func (c *Coordinator) staysPut(j model.Job, host model.Machine, now time.Time) b
 
 // mayGoOnThere is staysPut whatever host's link says.
 func (c *Coordinator) mayGoOnThere(j model.Job, host model.Machine, now time.Time) bool {
-	if !j.CommandEndedAt.IsZero() || !host.ShutDownAt.IsZero() || host.Asleep() && !j.Here {
+	if !j.CommandEndedAt.IsZero() || !host.ShutDownAt.IsZero() {
+		return false
+	}
+	if j.StopUnsure != "" {
+		return true // asleep, too: what it couldn't end goes on once it wakes
+	}
+	if host.Asleep() && !j.Here {
 		return false
 	}
 	if j.Here || j.Held || j.OnFallback || host.Fallback {

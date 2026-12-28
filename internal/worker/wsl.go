@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -343,8 +344,32 @@ const (
 
 // wslReading is the last reading of WSL, kept in the worker's memory.
 type wslReading struct {
-	host wslHost
-	next time.Time // when it is due again
+	mu      sync.Mutex
+	host    wslHost
+	next    time.Time // when it is due again
+	reading bool      // in the background
+}
+
+// get is the last reading. The first one, and a fresh one, is taken with read
+// now; the successor of one that is due in the background, since a WSL that
+// hangs takes half a minute to read and the coordinator's probe waits for this.
+func (r *wslReading) get(fresh bool, read func() wslHost) wslHost {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if fresh || r.next.IsZero() {
+		return r.take(read(), time.Now())
+	}
+	if !r.reading && !time.Now().Before(r.next) {
+		r.reading = true
+		go func() {
+			h := read()
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.take(h, time.Now())
+			r.reading = false
+		}()
+	}
+	return r.host
 }
 
 // take keeps h, read at now. While WSL doesn't answer, what it said last holds.

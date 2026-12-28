@@ -164,6 +164,7 @@ const TimedOut = "timeout"
 
 // Attach streams output.log starting at byte offset until result.json appears
 // or ctx is cancelled. Returns (res, true) on completion or (zero, false) if ctx was cancelled.
+// Of a job whose runner is gone it first ends what may be left in the Linux VM.
 func Attach(ctx context.Context, jobID string, attempt int, offset int64, out io.Writer) (ExecResult, bool) {
 	dir := JobRuntimeDir(jobID, attempt)
 	logPath := filepath.Join(dir, "output.log")
@@ -215,7 +216,14 @@ func Attach(ctx context.Context, jobID string, attempt int, offset int64, out io
 						return res, true
 					}
 				}
-				return ExecResult{ExitCode: 1, InfraError: RunnerGone, NoRun: !tookStart(dir)}, true
+				res := ExecResult{ExitCode: 1, InfraError: RunnerGone, NoRun: !tookStart(dir)}
+				// A job it handed to the Linux VM goes on there without it, and
+				// must not start anywhere else before the VM says that it ended.
+				if err := stopAllMarked([]string{dir}); err != nil {
+					res.InfraError += "; " + err.Error()
+					res.VMGone, res.MayRun = true, true
+				}
+				return res, true
 			}
 		} else {
 			deadSince = time.Time{}

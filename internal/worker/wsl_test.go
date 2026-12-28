@@ -489,6 +489,56 @@ func TestAFailedWSLStatusIsNoAnswer(t *testing.T) {
 	}
 }
 
+// Only the first reading of WSL is waited for: a probe that is due for another
+// one while WSL hangs has the last one at once, and one reading is on its way.
+func TestAHangingWSLHoldsUpNoProbe(t *testing.T) {
+	good := wslHost{Exe: true, Installed: true, VMP: 1, Hypervisor: true, Known: true}
+	var r wslReading
+	if h := r.get(false, func() wslHost { return good }); !h.Installed {
+		t.Fatalf("the first reading: %+v", h)
+	}
+	due := func() {
+		r.mu.Lock()
+		r.next = time.Now().Add(-time.Second)
+		r.mu.Unlock()
+	}
+	due()
+	reads, hang := make(chan bool, 9), make(chan bool)
+	defer close(hang)
+	newer := good
+	newer.Version = "2.7.8"
+	slow := func() wslHost { reads <- true; <-hang; return newer }
+	answered := make(chan wslHost, 3)
+	go func() {
+		for range 3 {
+			answered <- r.get(false, slow)
+		}
+	}()
+	for range 3 {
+		select {
+		case h := <-answered:
+			if h != good {
+				t.Errorf("meanwhile it says %+v", h)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("the probe waits for WSL")
+		}
+	}
+	<-reads
+	hang <- true
+	for end := time.Now().Add(20 * time.Second); r.get(false, slow) != newer; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the new reading is never used")
+		}
+	}
+	if len(reads) != 0 {
+		t.Errorf("%d more readings at once", len(reads))
+	}
+	if h := r.get(true, func() wslHost { return good }); h != good {
+		t.Errorf("asked afresh, it says %+v", h)
+	}
+}
+
 // A job WSL's own failure kept out of the distro never began. One that a
 // broken setup kept out is lost as before.
 func TestAJobWSLKeptOutNeverBegan(t *testing.T) {
