@@ -67,7 +67,7 @@ It is a `PreToolUse` hook on the shell tool, `takt hook pre-tool`. In Claude Cod
 | Test runners, even for one file: `bin/rails test`, `rspec`, `cargo test`, `go test`, `pytest`, `npm test`, `vitest`, `playwright test`, `xcodebuild` | `git`, `gh`, `grep`, `cat`, `sed`, `ls` and other reading and searching |
 | Builds: `cargo build`/`check`/`clippy`/`run`, Gradle, Maven, Bazel, `swift build` | `go build`, `go vet`, `go run`, `gofmt`, `cargo fmt` |
 | Containers: `docker`/`podman` `build`, `run`, `compose up` | `docker ps`, `docker exec`, `docker logs` |
-| Browsers (`chromium`, `playwright`, `cypress`), servers (`bin/dev`, `rails server`, `vite`), databases, emulators | Linters and formatters on files: `rubocop`, `eslint`, `ruff` |
+| Browsers (`chromium`, `playwright`, `cypress`), servers (`bin/dev`, `rails server`, `vite`), databases, Android emulators and iOS simulators | Linters and formatters on files: `rubocop`, `eslint`, `ruff` |
 | Renders (`hyperframes render`, `blender -b`) and evals (`promptfoo eval`) | `npm ci`, `ffprobe`, `--help` and `--version` of anything, and listings that run nothing (`rake -T`, `bin/rails -T`, `playwright test --list`) |
 | | Anything already through Takt: `takt run ...`, `takt wait` |
 

@@ -76,3 +76,11 @@ func TestSetupProjectLeavesAForeignSkill(t *testing.T) {
 		t.Fatalf("new AGENTS.md: %s", b)
 	}
 }
+
+// takt.yml's local list keeps light commands in the session, so the section
+// that agents read may not forbid them there.
+func TestTheAgentsSectionNamesWhatStaysLocal(t *testing.T) {
+	if s := AgentsMDSection("webapp"); !strings.Contains(s, "never directly in the agent session, except what `takt.yml` lists under `local`. ") {
+		t.Errorf("the section says:\n%s", s)
+	}
+}

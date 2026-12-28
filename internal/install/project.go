@@ -46,7 +46,7 @@ func ProjectSkill() string {
 // repository's AGENTS.md, markers included. project names its jobs.
 func AgentsMDSection(project string) string {
 	return agentsMDStart + "\n## Takt\n\n" +
-		"Tests, builds, browsers, servers, renders and evals run through [Takt](https://takt.now), on whichever of the team's machines has room: `takt run --name \"" + project + ": <what>\" -- <command>`, never directly in the agent session. Before the first one, run `takt skill print` and follow it. Where `takt` isn't installed, run them as usual.\n" +
+		"Tests, builds, browsers, servers, renders and evals run through [Takt](https://takt.now), on whichever of the team's machines has room: `takt run --name \"" + project + ": <what>\" -- <command>`, never directly in the agent session, except what `takt.yml` lists under `local`. Before the first one, run `takt skill print` and follow it. Where `takt` isn't installed, run them as usual.\n" +
 		agentsMDEnd + "\n"
 }
 

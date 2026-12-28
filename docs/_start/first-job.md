@@ -71,6 +71,8 @@ You end up with these files to commit, on a branch of their own:
 git switch -c takt
 ```
 
+A working branch you already have is fine.
+
 ### Find the heavy commands
 
 Read the CI workflow first: it names the commands that count, the versions and the services. Then the package scripts, the `Makefile`, `AGENTS.md`, the README and the Git hooks (`.husky/`, `.git/hooks/`, `lefthook.yml`). Sort what you find:
@@ -78,7 +80,8 @@ Read the CI workflow first: it names the commands that count, the versions and t
 | Kind | Goes |
 | :--- | :--- |
 | Takes over a minute, or starts a browser, an emulator, a database, a container, a GPU or parallel workers | A job |
-| Lint, format, type checks of a few seconds, one unit test file | Stays here |
+| Lint, format, type checks of a few seconds | Stays here |
+| One unit test file, or a whole suite that takes seconds and starts nothing else | Stays here: list it under `local` |
 | Deploys, releases, migrations, scripts that write to production, anything that needs real credentials | Never a job |
 | A server that runs until someone stops it | Not a job of this guide: start it when it is needed, as the [skill](/agents/#send-jobs-to-takt) says |
 
@@ -90,7 +93,7 @@ Read the CI workflow first: it names the commands that count, the versions and t
 - Take the versions from CI. Put in the toolchain, system libraries, `git`, and the browsers and command-line tools the tests start.
 - A database or another service the tests need goes in the devcontainer's compose file, and starts beside the job.
 - Build for amd64 and arm64: a base image that has both, and no architecture in a download address (`uname -m` tells it). If that can't be done, give the job `runs-on: amd64`.
-- Copy neither code nor credentials into it. The checkout is there when the job runs, and `prepare` installs the project's packages from the lockfile.
+- Copy neither code nor credentials into it. The checkout is there when the job runs, and `prepare` installs the project's packages from the lockfile. It runs again in every job, so its time counts for each one: what rarely changes belongs in the image.
 
 ```json
 { "build": { "dockerfile": "Dockerfile" } }
@@ -226,6 +229,7 @@ jobs:
 | :--- | :--- |
 | `run` | The command as in CI. It runs in the folder you start it from, so start jobs in `takt.yml`'s folder. |
 | `runs-on` | What it needs (`browser`, `cuda`, `amd64`, `windows`), never a machine. `takt capabilities` lists what your fleet has. |
+| `prepare` | What installs the packages. It runs in the folder the job starts in. If jobs start in a folder below too: `( cd "$(git rev-parse --show-toplevel)" && npm ci )`. |
 | `timeout` | One hour if you leave it out. The first build of the image counts, so be generous. |
 | `mem`, `cores` | Nothing at first. Takt learns them from the job's runs. |
 | `gpu-mem` | What the job needs on the card, for every GPU job. |
@@ -237,7 +241,7 @@ All keys are in [`takt.yml`](/takt-yml/).
 
 ### Move typed commands into jobs
 
-The hook knows test runners and builds by name (`npm test`, `pytest`, `cargo build`). It never reads a script, so `npm run test:e2e`, `make test` and `bash ci.sh` run here unless they are under [`move`](/takt-yml/#a-command-that-has-a-job). List every spelling that `AGENTS.md`, the README and the package scripts use. `local` keeps the light ones here, and wins.
+The hook knows test runners and builds by name (`npm test`, `pytest`, `cargo build`). It never reads a script, so `npm run test:e2e`, `make test` and `bash ci.sh` run here unless they are under [`move`](/takt-yml/#a-command-that-has-a-job), and so does `firebase emulators:exec`. List every spelling that `AGENTS.md`, the README and the package scripts use. `local` keeps the light ones here, such as a single test file, and wins.
 
 For a command whose values change, name its beginning too, as `train` does above. With `python3 train.py --epochs 1` alone, `python3 train.py --epochs 2` would run here without a word. With `python3 train.py` beside it, the hook refuses that and names `takt run train`. The beginning typed by itself starts the job as well, here with one epoch. If it means something else by itself, such as the full training, end it with the option instead: `python3 train.py --epochs`.
 
@@ -286,11 +290,11 @@ It adds a pointer to Takt's skill and a section between two `takt:` marks in `AG
 ```md
 Where `takt` is installed, the full suites run on another machine: `takt run unit`,
 `takt run e2e`, `takt run train`. They take uncommitted changes along and bring
-`test-results/` and `out/` back. Lint and single test files run here.
+`test-results/` and `out/` back. Lint and single test files run here, as `local` in `takt.yml` lists them.
 Wait for a job with `takt wait <id>`, and never start it twice.
 ```
 
-Claude Code reads `CLAUDE.md`. If the project has one, it needs a line `@AGENTS.md`.
+Claude Code reads `CLAUDE.md`. It needs a line `@AGENTS.md`: if the project has no `CLAUDE.md`, create one with that line. Then it belongs in the commit too.
 
 ### Rehearse without a machine
 
@@ -344,6 +348,7 @@ Then:
 
 - Compare the number of tests with the last CI run. Fewer means that something was skipped.
 - Look for the artifacts in your checkout.
+- Read the times in the result line. `prepare` there is the image and the container. The `prepare` of `takt.yml` is part of `run`, the job's own time.
 - Run one job a second time: the image and the packages are cached now, and Takt knows its size.
 - In an agent session in this folder, type a light and a heavy command, such as `npm run lint` and `npm test`. The first runs here. The second says `takt: ran this as Takt job <id>`.
 - Commit the files from [the table at the start](#connect-a-project). `git status --short` shows what is left.
