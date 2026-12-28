@@ -1204,6 +1204,11 @@ type Job struct {
 	// machines needn't stay awake for all the while. Live in Status only.
 	UnwaitedSince time.Time `json:"-"`
 
+	// MemShortSince is since when no machine has had the memory a queued job
+	// needs, without a break (sched.MemShort). Filled in where jobs are placed
+	// and their waits worded, never stored. Zero: since it was queued.
+	MemShortSince time.Time `json:"-"`
+
 	// LimitThere says that only its machine ends it at its time limit: a
 	// --here job that was out of sight, whose machine may have slept with it.
 	LimitThere bool `json:"limit_there,omitempty"`

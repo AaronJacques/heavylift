@@ -49,7 +49,7 @@ A machine is **feasible** for a job only if all of these hold:
 - **Disk.** At least 5% of the disk its jobs write to is free.
 - **Data.** It has all of the job's [data folders](/takt-yml/#data-folders), whole and checked. They go to a machine before the job is submitted: one that has them already, else a regular one that is awake, else one Takt wakes for it. If no machine has them any more for 5 minutes, the job ends and says to run it again.
 
-A request no machine can ever satisfy is clamped to the most the biggest feasible machine could give, and the job says so when it asked for that size (`--mem`); a size Takt chose itself, such as a Windows job's 4 GB, is clamped without a word. What Takt's own jobs hold on a machine counts as memory that comes back, and so does what its Linux VM holds in WSL 2, so a job waits for it rather than being clamped. A job whose needs no machine has, and no setting could give, is rejected at submit with the reason.
+A request no machine can ever satisfy is clamped to the most the biggest feasible machine could give. One that would fit but finds too little free memory waits, and is clamped only when the shortage has lasted two minutes without a break. A clamped job says so when it asked for that size (`--mem`); a size Takt chose itself, such as a Windows job's 4 GB, is clamped without a word. What Takt's own jobs hold on a machine counts as memory that comes back, and so does what its Linux VM holds in WSL 2, so a job waits for it rather than being clamped. A job whose needs no machine has, and no setting could give, is rejected at submit with the reason.
 
 ## Admission control
 

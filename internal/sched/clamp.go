@@ -8,7 +8,8 @@ import (
 )
 
 // ClampAfter is how long a request that fits a machine's size, but not what it
-// has free, waits before it is clamped to what the machine has.
+// has free, finds too little without a break before it is clamped to what the
+// machine has.
 const ClampAfter = 2 * time.Minute
 
 // wslComesBackMB is the memory that m's WSL VM may hold and gives back: Takt
@@ -53,17 +54,17 @@ func MemCeilingMB(m model.Machine, u Usage, j model.Job) int {
 	return ceiling
 }
 
-// ClampNeeds shrinks a request no eligible machine could ever satisfy to the
-// most the best of them can give, so it runs instead of waiting forever. It
-// returns the needs to admit with and a note saying what was clamped, or the
-// needs unchanged and "" when something can fit them (or nothing is online to
-// judge by, or the best ceiling is too small to be worth running in).
-func ClampNeeds(machines []model.Machine, used map[string]Usage, j model.Job, n model.Needs, now time.Time) (model.Needs, string) {
+// ceilings is the most that the machines which could run a job can give it.
+type ceilings struct {
+	mem, hardMem, cores int // hardMem is by their size, mem by what they have free
+	memOn, coresOn      string
+}
+
+func ceilingsFor(machines []model.Machine, used map[string]Usage, j model.Job, n model.Needs, now time.Time) ceilings {
 	probe := n
 	probe.MemMB = 0
 	probe.Cores = 1
-	bestMem, bestMemOn, hardBest := 0, "", 0
-	bestCores, bestCoresOn := 0, ""
+	var best ceilings
 	for _, m := range machines {
 		if !MachineFitsStatic(m, j, probe, now) {
 			continue
@@ -72,30 +73,64 @@ func ClampNeeds(machines []model.Machine, used map[string]Usage, j model.Job, n 
 		if InDockerVM(m, j) {
 			hard = m.Docker.MemMB
 		}
-		if hard > hardBest {
-			hardBest = hard
+		best.hardMem = max(best.hardMem, hard)
+		if c := MemCeilingMB(m, used[m.Name], j); c > best.mem {
+			best.mem, best.memOn = c, m.Name
 		}
-		if c := MemCeilingMB(m, used[m.Name], j); c > bestMem {
-			bestMem, bestMemOn = c, m.Name
-		}
-		if c := bookableCores(m); c > bestCores {
-			bestCores, bestCoresOn = c, m.Name
+		if c := bookableCores(m); c > best.cores {
+			best.cores, best.coresOn = c, m.Name
 		}
 	}
-	if bestMemOn == "" {
+	return best
+}
+
+// memShort says whether a job of memMB finds too little memory, on machines
+// that could still run it with less.
+func (c ceilings) memShort(memMB int) bool { return memMB > c.mem && c.mem >= MinLearnedMemMB }
+
+// MemShort is the queued jobs in snap that no machine has the memory for now.
+// Whoever plans keeps since when that has been so without a break, and says it
+// with Job.MemShortSince: ClampNeeds shrinks a job only once it lasts.
+func MemShort(snap Snapshot) map[string]bool {
+	used := UsageOf(snap.Machines, snap.Running, snap.History, snap.Now)
+	short := map[string]bool{}
+	for _, j := range snap.Queued {
+		n := EffectiveNeeds(j, snap.History)
+		machines, _, _ := machinesFor(snap, j, n, snap.Now)
+		if ceilingsFor(machines, used, j, n, snap.Now).memShort(n.MemMB) {
+			short[j.ID] = true
+		}
+	}
+	return short
+}
+
+// ClampNeeds shrinks a request no eligible machine could ever satisfy to the
+// most the best of them can give, so it runs instead of waiting forever. It
+// returns the needs to admit with and a note saying what was clamped, or the
+// needs unchanged and "" when something can fit them (or nothing is online to
+// judge by, or the best ceiling is too small to be worth running in).
+func ClampNeeds(machines []model.Machine, used map[string]Usage, j model.Job, n model.Needs, now time.Time) (model.Needs, string) {
+	best := ceilingsFor(machines, used, j, n, now)
+	if best.memOn == "" {
 		return n, ""
 	}
 	var notes []string
 	// Beyond every machine's size it can never fit; beyond what they have free
-	// it might, once other programs let go, so it waits ClampAfter first.
-	impossible := n.MemMB > hardBest
-	waited := !j.CreatedAt.IsZero() && now.Sub(j.CreatedAt) >= ClampAfter
+	// it might, once other programs let go, so it is clamped only when they
+	// haven't for ClampAfter. However long it has waited for something else, a
+	// moment short of memory clamps nothing.
+	impossible := n.MemMB > best.hardMem
+	since := j.MemShortSince
+	if since.IsZero() {
+		since = j.CreatedAt
+	}
+	waited := !since.IsZero() && now.Sub(since) >= ClampAfter
 	// Takt's own guess for a job it has never seen, which the job didn't
 	// ask for, isn't worth waiting for: a first `takt run -- echo` on a
 	// small machine waited two minutes for 2 GB it never needed.
 	guessed := j.Needs.MemMB == 0 && n.MemMB == DefaultMemMB
-	if n.MemMB > bestMem && bestMem >= MinLearnedMemMB && (impossible || waited || guessed) {
-		clamped := (bestMem / 256) * 256
+	if best.memShort(n.MemMB) && (impossible || waited || guessed) {
+		clamped := (best.mem / 256) * 256
 		// Its own guess, made smaller, is no news to the person: a first
 		// `takt run -- echo hello` opened with a paragraph on memory, and a
 		// first Windows job with "4096MB asked" (a Windows job's least).
@@ -103,15 +138,15 @@ func ClampNeeds(machines []model.Machine, used map[string]Usage, j model.Job, n 
 		// more is stopped at the cap, which says so, and runs again with
 		// more.
 		if j.Needs.MemMB > 0 {
-			notes = append(notes, fmt.Sprintf("%dMB asked is more than any eligible machine can give, so it runs with %dMB, the most %s can (memory cap too)", n.MemMB, clamped, bestMemOn))
+			notes = append(notes, fmt.Sprintf("%dMB asked is more than any eligible machine can give, so it runs with %dMB, the most %s can (memory cap too)", n.MemMB, clamped, best.memOn))
 		}
 		n.MemMB = clamped
 	}
 	// Elastic grants go down to half the asked cores; past twice the biggest
 	// machine nothing could ever start it.
-	if bestCores > 0 && (n.Cores+1)/2 > bestCores {
-		notes = append(notes, fmt.Sprintf("%d cores asked, %s has %d, so it runs with %d", n.Cores, bestCoresOn, bestCores, bestCores))
-		n.Cores = bestCores
+	if best.cores > 0 && (n.Cores+1)/2 > best.cores {
+		notes = append(notes, fmt.Sprintf("%d cores asked, %s has %d, so it runs with %d", n.Cores, best.coresOn, best.cores, best.cores))
+		n.Cores = best.cores
 	}
 	if len(notes) == 0 {
 		return n, ""

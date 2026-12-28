@@ -130,6 +130,7 @@ type Coordinator struct {
 	cancels             map[string]context.CancelFunc
 	runDone             map[string]chan struct{}                            // job attempt -> closed when the goroutine running it returns
 	following           map[string]int                                      // attempts whose run is followed to its end (followRun), by runKey
+	memShort            map[string]time.Time                                // queued job -> since when no machine has had memory for it, without a break
 	requeueing          map[string]string                                   // job -> why it waits: its stopped machine is still ending its last run
 	shedAt              map[string]time.Time                                // machine -> when Takt last sent a job back from it to free memory
 	stopFn              func(m model.Machine, jobID string)                 // tests replace stopping a job on a worker
@@ -1100,7 +1101,7 @@ func (c *Coordinator) scheduleTick() {
 	}
 	now := time.Now()
 	realQueued = c.failWithoutDataLocked(machines, placeable, now)
-	actions := sched.Plan(sched.Snapshot{
+	snap := sched.Snapshot{
 		Now:        now,
 		Machines:   machines,
 		Running:    running,
@@ -1108,7 +1109,9 @@ func (c *Coordinator) scheduleTick() {
 		History:    history,
 		WakeGaveUp: c.wakeGaveUpLocked(now),
 		WarmImages: warm,
-	})
+	}
+	c.noteMemShortLocked(snap)
+	actions := sched.Plan(snap)
 
 	machineByName := map[string]model.Machine{}
 	for _, m := range machines {
@@ -1145,6 +1148,7 @@ func (c *Coordinator) scheduleTick() {
 				j.ClampNote = act.ClampNote
 				fmt.Fprintf(os.Stderr, "takt: job %s clamped on %s: %s\n", j.ID, act.Machine, act.ClampNote)
 			}
+			delete(c.memShort, j.ID) // back in the queue, it counts afresh
 			j.State, j.Starting, j.Held, j.StopUnheard = model.StateRunning, true, false, false
 			if j.LinkWait != "" {
 				// Its machine is back (or another took it): no longer waiting.
@@ -2130,6 +2134,7 @@ func (c *Coordinator) infraFailure(j model.Job, m model.Machine, reason string, 
 		c.updateRun(j, func(cur *model.Job) {
 			cur.TriedMachines, cur.TriedAt = append(cur.TriedMachines, m.Name), now
 			cur.Retries++
+			cur.MemClampMB, cur.ClampNote = 0, "" // m had no more, which says nothing of another
 			cur.State, cur.Starting = model.StateQueued, false
 			cur.Machine, cur.VM, cur.PlaceNote = "", "", ""
 			cur.Reason = "retrying elsewhere after infra failure: " + reason
@@ -2392,6 +2397,7 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 	c.sealedForLocked(queued) // their wait reasons name machines without their secrets
 	for i := range queued {
 		queued[i].UnwaitedSince = c.restingSinceLocked(queued[i])
+		queued[i].MemShortSince = c.memShortSinceLocked(queued[i].ID, time.Now())
 	}
 	for i := range machines {
 		machines[i].LinkedSince = c.connectedAt[machines[i].Name]

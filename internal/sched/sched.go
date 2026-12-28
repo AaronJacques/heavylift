@@ -598,6 +598,19 @@ func awakeAs(m model.Machine) model.Machine {
 	return m
 }
 
+// machinesFor is the machines there are for j, sized n. Whether a fallback
+// machine may take it goes by the size it asks: one that may not isn't there
+// for this job at all.
+func machinesFor(snap Snapshot, j model.Job, n model.Needs, now time.Time) (machines []model.Machine, fallbackOK bool, why FallbackWhy) {
+	if !slices.ContainsFunc(snap.Machines, func(m model.Machine) bool { return m.Fallback }) {
+		return snap.Machines, false, why
+	}
+	if fallbackOK, why = FallbackFor(snap.Machines, snap.WakeGaveUp, j, n, now); !fallbackOK {
+		return WithoutFallback(snap.Machines), false, why
+	}
+	return snap.Machines, true, why
+}
+
 // Plan computes the next batch of scheduling actions from an immutable snapshot.
 func Plan(snap Snapshot) []Action {
 	now := snap.Now
@@ -618,7 +631,6 @@ func Plan(snap Snapshot) []Action {
 			regular = append(regular, m)
 		}
 	}
-	notFallback := WithoutFallback(snap.Machines)
 	used := UsageOf(snap.Machines, snap.Running, snap.History, now)
 	// What jobs held this round for a machine being woken will take on it.
 	waking := map[string]Usage{}
@@ -636,15 +648,8 @@ func Plan(snap Snapshot) []Action {
 		if j.State != model.StateQueued {
 			continue
 		}
-		// Whether a fallback machine may take it goes by the size it asks.
-		// One that may not isn't there for this job at all.
 		n := EffectiveNeeds(j, snap.History)
-		machinesFor, fallbackOK, fallbackWhy := snap.Machines, false, FallbackWhy{}
-		if len(fallback) > 0 {
-			if fallbackOK, fallbackWhy = FallbackFor(snap.Machines, snap.WakeGaveUp, j, n, now); !fallbackOK {
-				machinesFor = notFallback
-			}
-		}
+		machinesFor, fallbackOK, fallbackWhy := machinesFor(snap, j, n, now)
 		n, clampNote := ClampNeeds(machinesFor, used, j, n, now)
 
 		// 1. Every machine that takes the job now: its asked cores first,
