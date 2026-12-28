@@ -48,6 +48,9 @@ type dataFleet struct {
 	calls map[string]int
 	// onPut runs as the nth pack comes, from 1 on, before any of it is read.
 	onPut func(n int) error
+	// onMid runs in the midst of the nth pack, one of more than 64 KB: the
+	// machine is at its file then, and another pack finds that in use.
+	onMid func(n int)
 	link  context.CancelFunc
 }
 
@@ -121,6 +124,9 @@ func (f *dataFleet) join(t *testing.T) {
 		if f.slow > 0 {
 			in = &slowReader{in, f.slow}
 		}
+		if f.onMid != nil {
+			in = &midReader{Reader: in, mid: func() { f.onMid(n) }}
+		}
 		var pack bytes.Buffer
 		res, err := put(ctx, args, io.TeeReader(in, &pack), out)
 		f.mu.Lock()
@@ -163,6 +169,24 @@ type slowReader struct {
 func (r *slowReader) Read(p []byte) (int, error) {
 	time.Sleep(r.each)
 	return r.Reader.Read(p[:min(len(p), 64<<10)])
+}
+
+// midReader calls mid once more than 64 KB were read: a store reads through a
+// buffer of that size, so it is at the file's content by then.
+type midReader struct {
+	io.Reader
+	mid func()
+	got int
+}
+
+func (r *midReader) Read(p []byte) (int, error) {
+	if r.mid != nil && r.got > 64<<10 {
+		r.mid()
+		r.mid = nil
+	}
+	n, err := r.Reader.Read(p)
+	r.got += n
+	return n, err
 }
 
 // arrived is what came since the last look: how often each content did.

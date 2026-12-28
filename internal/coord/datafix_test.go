@@ -147,6 +147,14 @@ func TestTwoTransfersOfOneFile(t *testing.T) {
 			defer stop()
 			var wg sync.WaitGroup
 			begun, over := make(chan bool), make(chan bool)
+			// The first stands still in its second pack until the other waits
+			// for it, however long that one takes to get there.
+			waits, done := make(chan bool), make(chan bool)
+			f.onMid = func(n int) {
+				if n == 2 {
+					<-waits
+				}
+			}
 			f.hook(func(n int) error {
 				if n == 2 {
 					close(begun)
@@ -166,20 +174,27 @@ func TestTwoTransfersOfOneFile(t *testing.T) {
 			case <-over:
 				t.Fatal("it ended before its second pack")
 			}
-			if stops { // once the other waits for it, however long that one takes to get there
-				go func() {
-					for ctx.Err() == nil {
-						f.mu.Lock()
-						waits := f.looks[1] > 0
-						f.mu.Unlock()
-						if waits {
+			go func() {
+				defer close(waits)
+				for {
+					f.mu.Lock()
+					looked := f.looks[1] > 0
+					f.mu.Unlock()
+					if looked {
+						if stops {
 							stop()
 						}
-						time.Sleep(10 * time.Millisecond)
+						return
 					}
-				}()
-			}
+					select {
+					case <-done: // it never waited, which shows below
+						return
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+			}()
 			j, _, err := f.ship(t, two, nil)
+			close(done)
 			wg.Wait()
 			if err != nil {
 				t.Fatalf("the second: %v", err)
