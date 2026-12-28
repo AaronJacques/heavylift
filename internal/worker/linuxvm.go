@@ -752,7 +752,7 @@ func runVMJob(ctx context.Context, vr vmJobRequest, out io.Writer) ExecResult {
 }
 
 // packArtifactsTo packs the files under dir that patterns match into the
-// file to, which is there only once it is whole, and only with a file in it.
+// file to, which is there only once it is whole, and only with something in it.
 // The names in it never touch the host's own disk, where Windows would refuse
 // some and take A.txt and a.txt for one.
 func packArtifactsTo(ctx context.Context, to, dir string, patterns []string) (n int, err error) {
@@ -763,13 +763,14 @@ func packArtifactsTo(ctx context.Context, to, dir string, patterns []string) (n 
 	}
 	// Its data isn't in the checkout: a container has it mounted.
 	n, err = packArtifacts(ctx, dir, patterns, func(string) bool { return false }, f)
+	size, _ := f.Seek(0, io.SeekCurrent)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil && n > 0 {
+	if err == nil && size > 0 {
 		err = os.Rename(tmp, to)
 	}
-	if err != nil || n == 0 {
+	if err != nil || size == 0 {
 		_ = os.Remove(tmp)
 	}
 	return n, err

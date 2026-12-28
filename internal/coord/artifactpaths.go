@@ -80,6 +80,13 @@ func artifactsFromSubmitDir(j model.Job, data []byte) ([]byte, error) {
 		}
 		_, err := io.Copy(tw, body)
 		return err
+	}, func(git string) error { // as its worker says it, for artifactNames
+		git, in := strings.CutPrefix(filepath.ToSlash(git), sub+"/")
+		if !in {
+			return nil
+		}
+		n++
+		return tw.WriteHeader(&tar.Header{Name: git + "/", Mode: 0o755, Typeflag: tar.TypeDir})
 	})
 	if err != nil {
 		return nil, err

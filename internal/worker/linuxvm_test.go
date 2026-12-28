@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -127,19 +128,6 @@ func runtimeDirOf(t *testing.T, id string, attempt int) string {
 	return dir
 }
 
-func writeTree(t *testing.T, root string, files map[string]string) {
-	t.Helper()
-	for p, content := range files {
-		p = filepath.Join(root, filepath.FromSlash(p))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 // A job in a container of a Windows machine brought back no folder: only the
 // files its patterns named themselves were copied out of the distro. It gets
 // what a job natively on any machine gets.
@@ -192,6 +180,33 @@ func TestAVMJobsArtifactsAreThoseOfANativeJob(t *testing.T) {
 		n := len(strings.Split(c.want, ", "))
 		if said := strings.Contains(log, "takt: copied "+strconv.Itoa(n)+" artifact file(s) out of the Linux VM"); said != (c.want != "") {
 			t.Errorf("%s: the log says %q", c.patterns, log)
+		}
+	}
+}
+
+// The checkout in the VM is a clone: everything in it, asked for as "*",
+// brought its .git too, which replaced the submitter's.
+func TestAVMJobsArtifactsLeaveGitOut(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	mirror := vmMirror(t)
+	for i, pattern := range []string{"*", ".", ".git"} {
+		pack, log := vmJobMaking(context.Background(), t, mirror, "20991231-000000-0000a1a"+strconv.Itoa(i), []string{pattern}, func(checkout string) {
+			if _, err := os.Stat(filepath.Join(checkout, ".git", "HEAD")); err != nil {
+				t.Errorf("the checkout is no clone: %v", err)
+			}
+			writeTree(t, checkout, map[string]string{"result.txt": "made"})
+		})
+		f, err := os.Open(pack)
+		if err != nil {
+			t.Fatalf("%s: %v; the log says %s", pattern, err, log)
+		}
+		names, got := packed(t, f)
+		f.Close()
+		if !slices.Contains(names, ".git/") || slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, ".git/") && n != ".git/" }) {
+			t.Errorf("%s: packed %q", pattern, names)
+		}
+		if pattern != ".git" && got["result.txt"] != "made" {
+			t.Errorf("%s: the result isn't among %q", pattern, names)
 		}
 	}
 }

@@ -483,7 +483,8 @@ func fetchWindowsArtifacts(ctx context.Context, cl *ssh.Client, patterns []strin
 }
 
 // extractTar writes a tar's regular files under dir, refusing any path
-// that would land outside it.
+// that would land outside it or in git's own folder. For that one it makes the
+// folder, if there is none: whoever packs dir says that it was left out.
 func extractTar(r io.Reader, dir string) (int, error) {
 	tr := tar.NewReader(r)
 	n := 0
@@ -500,6 +501,10 @@ func extractTar(r io.Reader, dir string) (int, error) {
 		}
 		rel := path.Clean(filepath.ToSlash(h.Name))
 		if path.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, "../") || strings.Contains(rel, ":") {
+			continue
+		}
+		if git := gitship.GitPart(rel); git != "" {
+			_ = os.MkdirAll(filepath.Join(dir, filepath.FromSlash(git)), 0o755)
 			continue
 		}
 		dst := filepath.Join(dir, filepath.FromSlash(rel))

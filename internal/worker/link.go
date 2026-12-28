@@ -993,8 +993,10 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 // packArtifacts writes a gzipped tar of the files under dir that patterns
 // match, a folder's files all of them, to out, and says how many: nothing
 // at all for none. It leaves out the folders isData says are a job's data,
-// and what a link leads out of dir for. It stops between two files once ctx
-// ends.
+// what a link leads out of dir for, and git's own: a checkout is a clone, and
+// its .git would replace the submitter's. An empty folder stands for each .git
+// in the tar, so that the coordinator can say so. It stops between two files
+// once ctx ends.
 func packArtifacts(ctx context.Context, dir string, patterns []string, isData func(folder string) bool, out io.Writer) (int, error) {
 	root, err := os.OpenRoot(dir)
 	if os.IsNotExist(err) {
@@ -1004,8 +1006,20 @@ func packArtifacts(ctx context.Context, dir string, patterns []string, isData fu
 		return 0, err
 	}
 	defer root.Close()
-	var files []string
+	var files, gits []string
 	seen := map[string]bool{}
+	isGit := func(p string) bool {
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return false
+		}
+		git := gitship.GitPart(rel)
+		if git != "" && !seen[git] {
+			seen[git] = true
+			gits = append(gits, git)
+		}
+		return git != ""
+	}
 	add := func(p string) {
 		if rel, err := filepath.Rel(dir, p); err == nil && !strings.HasPrefix(rel, "..") && !seen[rel] {
 			seen[rel] = true
@@ -1030,7 +1044,7 @@ func packArtifacts(ctx context.Context, dir string, patterns []string, isData fu
 			for p := m; !in && len(p) > len(dir); p = filepath.Dir(p) {
 				in = isData(p)
 			}
-			if in {
+			if in || isGit(m) {
 				continue
 			}
 			if st.Mode().IsRegular() {
@@ -1041,10 +1055,10 @@ func packArtifacts(ctx context.Context, dir string, patterns []string, isData fu
 				// A folder (takt.yml's "artifacts: tmp/screenshots/")
 				// brings back the files in it.
 				_ = filepath.WalkDir(m, func(p string, d fs.DirEntry, err error) error {
-					if err == nil && d.IsDir() && isData(p) {
+					if err == nil && d.IsDir() && (isData(p) || isGit(p)) {
 						return fs.SkipDir
 					}
-					if err == nil && d.Type().IsRegular() {
+					if err == nil && d.Type().IsRegular() && !isGit(p) {
 						add(p)
 					}
 					return nil
@@ -1052,7 +1066,7 @@ func packArtifacts(ctx context.Context, dir string, patterns []string, isData fu
 			}
 		}
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && len(gits) == 0 {
 		return 0, nil
 	}
 	// gzip writes a few hundred bytes at a time, each a call to Windows when
@@ -1065,6 +1079,11 @@ func packArtifacts(ctx context.Context, dir string, patterns []string, isData fu
 			return 0, err
 		}
 		if err := packFile(tw, root, rel); err != nil {
+			return 0, err
+		}
+	}
+	for _, rel := range gits {
+		if err := tw.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel) + "/", Mode: 0o755, Typeflag: tar.TypeDir}); err != nil {
 			return 0, err
 		}
 	}

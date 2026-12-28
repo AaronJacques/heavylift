@@ -99,7 +99,7 @@ func TestArtifactsComeBackAfterADroppedLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if names, err := artifactNames(kept); err != nil || len(names) != 1 || names[0] != "out.txt" {
+	if names, _, err := artifactNames(kept); err != nil || len(names) != 1 || names[0] != "out.txt" {
 		t.Fatalf("kept %v %v", names, err)
 	}
 }
@@ -243,14 +243,14 @@ func TestAnArtifactThatExcludeKeepsDidComeBack(t *testing.T) {
 // Which patterns brought something is judged by the names that came back, as
 // the worker matched them.
 func TestWhichArtifactsBroughtNothing(t *testing.T) {
-	data := artifactsTar(t, map[string]string{"out/m.txt": "m", "out/tb/train/events.1": "e", "with space/16.txt": "x"})
+	names := []string{"out/m.txt", "out/tb/train/events.1", "with space/16.txt"}
 	for _, p := range []string{"out", "out/", "./out", "/out/m.txt", "out/*", "out/**", "o*/tb", "out/tb/*", "out/*/train/events.?", "with space", ".", `out\tb`, `out\*.txt`} {
-		if got := broughtNothing([]string{p}, data); got != "" {
+		if got := broughtNothing([]string{p}, names); got != "" {
 			t.Errorf("%s: %q", p, got)
 		}
 	}
 	for _, p := range []string{"m.txt", "**/events.1", "out/*.xml", "out2/tb", "../out", "Out"} {
-		if got, want := broughtNothing([]string{p, "out", p}, data), "no file came back for artifact "+p; got != want {
+		if got, want := broughtNothing([]string{p, "out", p}, names), "no file came back for artifact "+p; got != want {
 			t.Errorf("%s: %q, want %q", p, got, want)
 		}
 	}

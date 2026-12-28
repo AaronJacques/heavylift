@@ -91,6 +91,8 @@ Flags on the command line win over a job's keys. `--feature`, `--env`, `--artifa
 
 A link comes back as the file it leads to, when that file is in the checkout. A link that leads out of the checkout brings nothing back, and neither does one with an absolute path, wherever it leads.
 
+Git's own files never come back, whether an artifact names them or a `*` takes them in: neither `.git` nor that of a submodule or of another repository in the checkout. They would replace those of your repository. The job's log says what was left out.
+
 Bring back results, not data sets: the coordinator holds all of a job's artifacts in memory, twice for a job from a subfolder, until they are written.
 
 ## Build against another local repository
