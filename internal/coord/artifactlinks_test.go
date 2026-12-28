@@ -11,19 +11,25 @@ import (
 	"time"
 
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/testlink"
 )
 
 // linkAt makes a link at name in dir that names to, or skips the test: Windows
-// lets only some people make one.
+// lets only some people make one to a file.
 func linkAt(t *testing.T, dir, name, to string) {
+	t.Helper()
+	if err := tryLinkAt(t, dir, name, to); err != nil {
+		t.Skip(err)
+	}
+}
+
+func tryLinkAt(t *testing.T, dir, name, to string) error {
 	t.Helper()
 	p := filepath.Join(dir, filepath.FromSlash(name))
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.FromSlash(to), p); err != nil {
-		t.Skip(err)
-	}
+	return testlink.Make(filepath.FromSlash(to), p)
 }
 
 // contents are the files in dir by their path from it, with what is in them.
@@ -182,8 +188,12 @@ func TestArtifactsFollowTheSubmittersOwnLinks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			app, disk := gitRepo(t, map[string]string{"takt.yml": list, ".gitignore": "out\n"}), t.TempDir()
 			linkAt(t, app, "out", disk)
-			linkAt(t, app, "latest.txt", "real.txt")
 			names := []string{"latest.txt", "out/a.txt", "out/new/b.txt"}
+			real := "real.txt"
+			if err := tryLinkAt(t, app, "latest.txt", real); err != nil {
+				t.Log(err)
+				real = "latest.txt"
+			}
 			written, err := writeArtifacts(app, artifactsTar(t, map[string]string{"latest.txt": "l", "out/a.txt": "a", "out/new/b.txt": "b"}))
 			for i := range written {
 				written[i] = filepath.ToSlash(written[i])
@@ -195,8 +205,8 @@ func TestArtifactsFollowTheSubmittersOwnLinks(t *testing.T) {
 			if got := contents(t, disk, "a.txt", "new/b.txt"); got["a.txt"] != "a" || got["new/b.txt"] != "b" {
 				t.Errorf("the other disk has %q", got)
 			}
-			if got := contents(t, app, "real.txt")["real.txt"]; got != "l" {
-				t.Errorf("real.txt is %q", got)
+			if got := contents(t, app, real)[real]; got != "l" {
+				t.Errorf("%s is %q", real, got)
 			}
 			if to, err := os.Readlink(filepath.Join(app, "out")); err != nil || to != disk {
 				t.Errorf("out leads to %q now, %v", to, err)

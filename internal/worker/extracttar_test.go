@@ -6,7 +6,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+
+	"takt.now/takt/internal/testlink"
 )
 
 // tarOf is a tar of files, name and content in turn, in their order.
@@ -39,8 +42,11 @@ func TestExtractTarFollowsNoLink(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(filepath.FromSlash(to), p); err != nil {
-			t.Skip(err)
+		if err := testlink.Make(filepath.FromSlash(to), p); err != nil {
+			if runtime.GOOS != "windows" {
+				t.Fatal(err)
+			}
+			t.Log(err) // one to a file: what comes is new then
 		}
 	}
 	files := []string{
