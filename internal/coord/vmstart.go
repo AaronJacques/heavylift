@@ -85,15 +85,6 @@ func (c *Coordinator) requeueForVMStart(j model.Job, m model.Machine, res worker
 	return true
 }
 
-// vmLostWords says why a job whose call into its machine's Linux VM ended
-// without a result isn't run again.
-func vmLostWords(res worker.ExecResult) string {
-	if res.MayRun {
-		return "; it may still run there, so Takt doesn't start it again"
-	}
-	return "; it may have begun there, so Takt doesn't start it again"
-}
-
 // saidGoodbye says whether m, whose link has gone, said that it shuts down:
 // its Linux VM, and all that ran there, goes with it.
 func (c *Coordinator) saidGoodbye(m model.Machine) bool {

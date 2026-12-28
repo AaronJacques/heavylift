@@ -269,8 +269,12 @@ func TestAnUnansweredStopSaysTheJobMayStillRun(t *testing.T) {
 	dir := fakeLinuxVM(t, `touch "$D/no-stop"; kill -9 $PPID; exit 1`)
 	job := ownJob("20991231-000000-0000b444")
 	run, done := inFakeVM(t, context.Background(), job, 0)
-	if res := <-done; !res.MayRun || !res.VMGone || res.NoRun || !strings.Contains(res.InfraError, "couldn't confirm that it ended in the Linux VM (nobody answers)") {
+	res := <-done
+	if !res.MayRun || !res.VMGone || res.NoRun || !strings.Contains(res.InfraError, "couldn't confirm that it ended in the Linux VM (nobody answers)") {
 		t.Errorf("%+v", res)
+	}
+	if res.MayRun = false; !res.MayStillRun() { // as a worker from before MayRun says it
+		t.Errorf("not understood without MayRun: %+v", res)
 	}
 	if !fileExists(filepath.Join(run, vmMark)) {
 		t.Fatal("the mark is gone, so nobody asks again")

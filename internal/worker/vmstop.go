@@ -95,7 +95,7 @@ func stopInVM(bin, key string) (never bool, err error) {
 	case json.Unmarshal(out, &res) == nil && res.Stopped:
 		return res.Never, nil
 	case res.Left != "":
-		return false, errors.New("in the Linux VM: " + res.Left)
+		return false, errors.New(vmLeft + res.Left)
 	}
 	why := "no answer"
 	var exit *exec.ExitError
@@ -104,7 +104,19 @@ func stopInVM(bin, key string) (never bool, err error) {
 	} else if err != nil {
 		why = err.Error()
 	}
-	return false, fmt.Errorf("couldn't confirm that it ended in the Linux VM (%s)", why)
+	return false, fmt.Errorf(vmUnconfirmed+" (%s)", why)
+}
+
+// What stopInVM's errors start with, of a job that may still run in the VM.
+const (
+	vmUnconfirmed = "couldn't confirm that it ended in the Linux VM"
+	vmLeft        = "in the Linux VM: "
+)
+
+// MayStillRun says whether the job of r may still run in its machine's Linux
+// VM. A worker from before MayRun says so only in its words.
+func (r ExecResult) MayStillRun() bool {
+	return r.MayRun || !r.NoRun && (strings.Contains(r.InfraError, "; "+vmUnconfirmed) || strings.Contains(r.InfraError, "; "+vmLeft))
 }
 
 func lastLine(s string) string {

@@ -145,12 +145,25 @@ func TestACancelledJobDoesNotComeBackAfterItsPause(t *testing.T) {
 	}
 }
 
-// A job that began in a machine's Linux VM, or may have, never starts a second
-// time, though another machine could take it: neither when the VM doesn't say
-// whether it still runs, nor when it says that it ended it.
+// A job that may still run in a machine's Linux VM never starts a second time,
+// though another machine could take it. A worker from before MayRun says that
+// only in its words.
+//
+// One that the VM says it ended, or whose VM runs no more, can't run twice: the
+// other machine takes it, as it does when a runner is lost without a VM.
 func TestAJobThatMayStillRunIsNotRunElsewhere(t *testing.T) {
 	setFor(t, &ShutdownWait, 300*time.Millisecond)
-	for name, mayRun := range map[string]bool{"no answer": true, "ended there": false} {
+	const call = "Linux VM (WSL 2): exit status 1"
+	for name, tc := range map[string]struct {
+		mayRun bool
+		said   string
+		starts int
+	}{
+		"no answer":                       {true, call, 1},
+		"no answer, by an older worker":   {false, call + "; couldn't confirm that it ended in the Linux VM (no answer)", 1},
+		"still there, by an older worker": {false, call + "; in the Linux VM: still there: container c9", 1},
+		"ended there":                     {false, call, 2},
+	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeWorker() // both machines: whichever takes it
 			c, _ := fakeFleet(t, t.TempDir(), "win-pc", f)
@@ -161,20 +174,45 @@ func TestAJobThatMayStillRunIsNotRunElsewhere(t *testing.T) {
 			}
 			startedTimes(t, f, 1)
 			f.end(j.ID+"#1", worker.ExecResult{})
-			f.end(j.ID+"#0", worker.ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): exit status 1", VMGone: true, MayRun: mayRun})
+			f.end(j.ID+"#0", worker.ExecResult{ExitCode: 1, InfraError: tc.said, VMGone: true, MayRun: tc.mayRun})
 			waitFor(t, "the job to end", 20*time.Second, func() bool {
 				got, _, _ := c.store.GetJob(j.ID)
 				return got.State.Terminal()
 			})
 			got, _, _ := c.store.GetJob(j.ID)
-			want := "it may have begun there"
-			if mayRun {
-				want = "it may still run there"
+			want := model.StateDone
+			if tc.starts == 1 {
+				want = model.StateLost
 			}
-			if len(f.starts()) != 1 || got.State != model.StateLost || !strings.Contains(got.Reason, want) {
+			if len(f.starts()) != tc.starts || got.State != want || tc.starts == 1 && !strings.Contains(got.Reason, "it may still run there") {
 				t.Errorf("started %v, %s: %s", f.starts(), got.State, got.Reason)
 			}
 		})
+	}
+}
+
+// With no other machine such a job runs again only when an older worker's
+// machine said that it shuts down, too: a link that goes is no proof.
+func TestAnOlderWorkersJobThatMayStillRunIsNotRunAfterItsLinkWent(t *testing.T) {
+	setFor(t, &GoodbyeWait, 300*time.Millisecond)
+	f := newFakeWorker()
+	c, drop := fakeFleet(t, t.TempDir(), "win-pc", f)
+	j, err := c.Submit(shippedJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedTimes(t, f, 1)
+	f.end(j.ID+"#0", worker.ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): exit status 1; couldn't confirm that it ended in the Linux VM (no answer)", VMGone: true})
+	waitFor(t, "the VM's end to be noticed", 20*time.Second, func() bool {
+		log, _ := os.ReadFile(j.LogPath)
+		return strings.Contains(string(log), "to see whether win-pc is shutting down")
+	})
+	drop()
+	jobIn(t, c, j.ID, model.StateLost, 20*time.Second)
+	linkWorkerCalls(t, c, "win-pc", false, f.calls("win-pc"))
+	time.Sleep(300 * time.Millisecond)
+	if n := len(f.starts()); n != 1 {
+		t.Errorf("started %d times", n)
 	}
 }
 
