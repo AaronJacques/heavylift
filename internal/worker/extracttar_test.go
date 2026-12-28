@@ -74,8 +74,9 @@ func TestExtractTarFollowsNoLink(t *testing.T) {
 	}
 }
 
-// Something else on the host puts a link in the folder's place between the look
-// at it and the write: the file goes nowhere then, or into the checkout.
+// Something else on the host puts a link in the place of a folder or a file
+// between the look at it and the write: what comes goes nowhere then, or into
+// the checkout.
 func TestExtractTarNeverLosesARaceToALink(t *testing.T) {
 	above := t.TempDir()
 	dir := filepath.Join(above, "checkout")
@@ -94,11 +95,16 @@ func TestExtractTarNeverLosesARaceToALink(t *testing.T) {
 			}
 			_ = os.RemoveAll(out)
 			_ = os.Symlink([]string{filepath.Join("..", "outside"), ".git"}[i%2], out)
+			for range 4 {
+				_ = os.Symlink(filepath.Join(".git", "config"), filepath.Join(dir, "cfg"))
+			}
 		}
 	}()
 	in := tarOf(t, "out/config", "guest", "out/x", "guest").Bytes()
+	file := tarOf(t, "cfg", "guest").Bytes()
 	for range 3000 {
 		_, _ = extractTar(bytes.NewReader(in), dir) // refused, or written
+		_, _ = extractTar(bytes.NewReader(file), dir)
 	}
 	close(stop)
 	<-done
