@@ -79,9 +79,6 @@ func wslRunOnce(ctx context.Context, timeout time.Duration, args ...string) (str
 	return decodeWSLOutput(out), wslExitCode(ctx, err)
 }
 
-// wslOutOfTime is the exit code of a wsl.exe that had to be ended.
-const wslOutOfTime = -2
-
 // wslExitCode is the exit code of a wsl.exe that ran under ctx and ended with
 // err: -1 when it didn't run, as when it failed itself.
 func wslExitCode(ctx context.Context, err error) int {
@@ -97,14 +94,9 @@ func wslExitCode(ctx context.Context, err error) int {
 	return -1
 }
 
-// wslCacheTTL is how long a reading of WSL is reused, as for the Hypervisor
-// Platform: what it finds changes only when someone installs something.
-const wslCacheTTL = 5 * time.Minute
-
 var (
 	wslMu   sync.Mutex
-	wslAt   time.Time
-	wslLast wslHost
+	wslLast wslReading
 )
 
 func detectWSLHost() wslHost { return detectWSLHostFresh(false) }
@@ -114,11 +106,10 @@ func detectWSLHost() wslHost { return detectWSLHostFresh(false) }
 func detectWSLHostFresh(fresh bool) wslHost {
 	wslMu.Lock()
 	defer wslMu.Unlock()
-	if !fresh && !wslAt.IsZero() && time.Since(wslAt) < wslCacheTTL {
-		return wslLast
+	if !fresh && time.Now().Before(wslLast.next) {
+		return wslLast.host
 	}
-	wslLast, wslAt = readWSLHost(), time.Now()
-	return wslLast
+	return wslLast.take(readWSLHost(), time.Now())
 }
 
 func readWSLHost() wslHost {
@@ -135,10 +126,7 @@ func readWSLHost() wslHost {
 		return h
 	}
 	ctx := context.Background()
-	status, code := wslRun(ctx, 15*time.Second, "--status")
-	h.Installed = code == 0 && !wslNotInstalled(status)
-	h.NeedsUpdate = !h.Installed && wslNeedsUpdate(status)
-	h.WSL2Problem = parseWSLStatus(status)
+	h.readStatus(wslRun(ctx, 15*time.Second, "--status"))
 	if v, code := wslRunOnce(ctx, 15*time.Second, "--version"); code == 0 { // the inbox WSL doesn't know it
 		h.Version = parseWSLVersion(v)
 	}
@@ -358,7 +346,7 @@ func linuxVMReadiness() []model.ReadyItem {
 		return nil
 	}
 	if !linuxVMOn() {
-		if h := detectWSLHost(); h.Exe && !h.Installed {
+		if h := detectWSLHost(); h.Exe && !h.Installed && h.NoAnswer == "" {
 			return []model.ReadyItem{wslMissingNote(h)}
 		}
 		return nil
@@ -568,8 +556,8 @@ func ensureWSLDistro(ctx context.Context, out io.Writer, canary bool) error {
 	if unlock, err := filelock.Lock(filepath.Join(dir, "boot.lock")); err == nil {
 		defer unlock()
 	}
-	if missing, fix := detectWSLHost().problem(); missing != "" {
-		return fmt.Errorf("%s; do this once on this machine: %s", missing, fix)
+	if err := detectWSLHost().err(); err != nil {
+		return err
 	}
 	exists, err := wslDistroExists(ctx)
 	if err != nil {

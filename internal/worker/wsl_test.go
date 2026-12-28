@@ -422,6 +422,70 @@ func TestAFailedWSLListIsNoAnswer(t *testing.T) {
 	}
 }
 
+// A `wsl --status` that failed doesn't say that WSL isn't installed. What it
+// said last holds meanwhile, and it is asked again soon. A job that finds no
+// answer at all never began, and isn't told to install WSL.
+func TestAFailedWSLStatusIsNoAnswer(t *testing.T) {
+	now := time.Now()
+	base := wslHost{Exe: true, VMP: 1, Hypervisor: true, Known: true}
+	read := func(out string, code int) wslHost {
+		h := base
+		h.readStatus(out, code)
+		return h
+	}
+	const failure = "Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED\n"
+	for _, tc := range []struct {
+		out      string
+		code     int
+		noAnswer string
+		missing  string
+	}{
+		{"Default Version: 2\n", 0, "", ""},
+		{failure, 0xffffffff, "WSL doesn't answer: Catastrophic failure Error code: Wsl/Service/E_UNEXPECTED", ""},
+		{"", -1, "WSL doesn't answer", ""},
+		{"", wslOutOfTime, "WSL doesn't answer", ""},
+		// Answers, whatever the code.
+		{"The Windows Subsystem for Linux is not installed. You can install by running 'wsl.exe --install'.\n", 1, "", "WSL isn't installed"},
+		{"The Windows Subsystem for Linux is not installed.\n", 0xffffffff, "", "WSL isn't installed"},
+		{"WSL must be updated to the latest version. wsl.exe --update\n", 0xffffffff, "", "WSL needs an update before it runs"},
+		{"", 1, "", "WSL isn't installed"},
+	} {
+		h := read(tc.out, tc.code)
+		if want := tc.noAnswer + tc.missing; h.NoAnswer != tc.noAnswer {
+			t.Errorf("%q, code %d: no answer %q, want %q", tc.out, tc.code, h.NoAnswer, tc.noAnswer)
+		} else if missing, _ := h.problem(); missing != want {
+			t.Errorf("%q, code %d: misses %q, want %q", tc.out, tc.code, missing, want)
+		}
+		if err := h.err(); err != nil && wslNotHandedOver(err).NoRun != (tc.noAnswer != "") || (err == nil) != (tc.noAnswer+tc.missing == "") {
+			t.Errorf("%q, code %d: %v", tc.out, tc.code, err)
+		}
+	}
+
+	good, silent := read("", 0), read(failure, 0xffffffff)
+	var r wslReading
+	if h := r.take(silent, now); h.NoAnswer == "" || r.next != now.Add(wslNoAnswerTTL) {
+		t.Errorf("with nothing known yet: %+v, asked again at %s", h, r.next)
+	}
+	if h := r.take(good, now); h.err() != nil || r.next != now.Add(wslCacheTTL) {
+		t.Errorf("answered: %+v", h)
+	}
+	if h := r.take(silent, now); h.err() != nil || r.next != now.Add(wslNoAnswerTTL) {
+		t.Errorf("no answer after a good one: %+v, asked again at %s", h, r.next)
+	}
+	pending := silent
+	if pending.RestartPending = true; r.take(pending, now).err() != nil {
+		t.Error("a restart that Windows wants for something else counts as WSL's")
+	}
+	off := silent
+	off.VMP = 2 // Windows itself says so
+	if missing, _ := r.take(off, now).problem(); !strings.Contains(missing, "Virtual Machine Platform feature is off") || r.next != now.Add(wslCacheTTL) {
+		t.Errorf("with the platform turned off it misses %q", missing)
+	}
+	if h := r.take(read("", 1), now); h.Installed || h.err() == nil {
+		t.Errorf("uninstalled: %+v", h)
+	}
+}
+
 // A job WSL's own failure kept out of the distro never began. One that a
 // broken setup kept out is lost as before.
 func TestAJobWSLKeptOutNeverBegan(t *testing.T) {

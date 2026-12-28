@@ -70,6 +70,9 @@ func touchLinuxVMActive() {
 // distro: that is no answer to what it was asked.
 var errWSLCall = errors.New("WSL doesn't answer")
 
+// wslOutOfTime is the exit code of a wsl.exe that had to be ended.
+const wslOutOfTime = -2
+
 // wslCallFailed says whether wsl.exe's exit code is its own failure. What it
 // runs in Linux ends with 0 to 255; wsl.exe itself with -1, which Windows
 // hands on as 4294967295.
@@ -280,6 +283,8 @@ const (
 	// wslRestartFix is all there is to do while Windows waits for the
 	// restart that finishes what setup turned on.
 	wslRestartFix = "restart Windows"
+	// wslNoAnswerFix is for a WSL that Takt has had no answer from yet.
+	wslNoAnswerFix = "restart Windows if WSL still doesn't answer in a few minutes"
 	// wslWaitsForRestart is what WSL lacks then.
 	wslWaitsForRestart = "WSL waits for the restart Windows needs to finish setting it up"
 )
@@ -327,7 +332,67 @@ type wslHost struct {
 	// RestartPending: Windows waits for a restart to finish what was
 	// turned on (WindowsRestartPending), WSL's features among it.
 	RestartPending bool
+	// NoAnswer is what WSL's own failure said instead of answering `wsl
+	// --status`: whether it is Installed isn't known then.
+	NoAnswer string
 }
+
+// readStatus reads what `wsl --status` printed and its exit code.
+func (h *wslHost) readStatus(out string, code int) {
+	h.Installed = code == 0 && !wslNotInstalled(out)
+	h.NeedsUpdate = !h.Installed && wslNeedsUpdate(out)
+	h.WSL2Problem = parseWSLStatus(out)
+	h.NoAnswer = ""
+	if (code == wslOutOfTime || wslCallFailed(code)) && !wslNotInstalled(out) && !h.NeedsUpdate && h.WSL2Problem == "" {
+		h.NoAnswer = errWSLCall.Error()
+		if said := oneLine(lastLines(out, 2)); said != "" {
+			h.NoAnswer += ": " + said
+		}
+	}
+}
+
+// err is nil when h has everything for Takt's WSL 2 distro. It is errWSLCall
+// when nothing is known to be missing, but WSL didn't answer.
+func (h wslHost) err() error {
+	switch missing, fix := h.problem(); missing {
+	case "":
+		return nil
+	case h.NoAnswer:
+		return fmt.Errorf("%w%s", errWSLCall, strings.TrimPrefix(h.NoAnswer, errWSLCall.Error()))
+	default:
+		return fmt.Errorf("%s; do this once on this machine: %s", missing, fix)
+	}
+}
+
+// wslCacheTTL is how long a reading of WSL is reused, as for the Hypervisor
+// Platform: what it finds changes only when someone installs something. One
+// that WSL didn't answer is taken again after wslNoAnswerTTL.
+const (
+	wslCacheTTL    = 5 * time.Minute
+	wslNoAnswerTTL = 30 * time.Second
+)
+
+// wslReading is the last reading of WSL, kept in the worker's memory.
+type wslReading struct {
+	host wslHost
+	next time.Time // when it is due again
+}
+
+// take keeps h, read at now. While WSL doesn't answer, what it said last holds.
+func (r *wslReading) take(h wslHost, now time.Time) wslHost {
+	r.next = now.Add(wslCacheTTL)
+	missing, _ := h.problem()
+	silent := h.NoAnswer != "" && missing == h.NoAnswer
+	if silent {
+		r.next = now.Add(wslNoAnswerTTL)
+	}
+	if !silent || !r.host.Installed {
+		r.host = h
+	}
+	return r.host
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // problem says what h lacks for Takt's WSL 2 distro and what fixes it, in
 // the order to do it; both are "" when it has everything.
@@ -344,7 +409,7 @@ func (h wslHost) problem() (missing, fix string) {
 	if firmwareOff {
 		add("virtualization is off in the firmware", firmwareFix)
 	}
-	if h.RestartPending && !firmwareOff && (!h.Installed || h.VMP == 2 || h.WSL2Problem != "" || (h.VMP == 1 && h.Known && !h.Hypervisor)) {
+	if h.RestartPending && !firmwareOff && (!h.Installed && h.NoAnswer == "" || h.VMP == 2 || h.WSL2Problem != "" || (h.VMP == 1 && h.Known && !h.Hypervisor)) {
 		// Whatever else it lacks may come with the restart: the install
 		// command now would only ask for the same restart.
 		return wslWaitsForRestart, wslRestartFix
@@ -352,7 +417,7 @@ func (h wslHost) problem() (missing, fix string) {
 	switch {
 	case !h.Installed && h.NeedsUpdate:
 		add("WSL needs an update before it runs", wslUpdateFix)
-	case !h.Installed:
+	case !h.Installed && h.NoAnswer == "":
 		add("WSL isn't installed", wslInstallFix)
 	case h.VMP == 2:
 		add("the Virtual Machine Platform feature is off, so WSL can't run WSL 2", wslVMPFix)
@@ -360,6 +425,8 @@ func (h wslHost) problem() (missing, fix string) {
 		add("WSL can't run WSL 2 ("+h.WSL2Problem+")", wslVMPFix)
 	case h.VMP == 1 && h.Known && !h.Hypervisor && !firmwareOff:
 		add("the Virtual Machine Platform is on but its hypervisor isn't running", whpxRestartFix)
+	case h.NoAnswer != "" && !firmwareOff:
+		add(h.NoAnswer, wslNoAnswerFix)
 	}
 	return strings.Join(miss, "; "), strings.Join(fixes, ", then ")
 }
