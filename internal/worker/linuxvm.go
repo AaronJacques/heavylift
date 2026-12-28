@@ -759,7 +759,7 @@ func runVMJob(ctx context.Context, vr vmJobRequest, out io.Writer) ExecResult {
 func packArtifactsTo(ctx context.Context, to, dir string, patterns []string) (n int, err error) {
 	defer func() {
 		if err != nil { // after what was packed is gone: the disk may be full
-			_ = os.WriteFile(to+packFailedSuffix, []byte(err.Error()), 0o600)
+			notPacked(to, err)
 		}
 	}()
 	tmp := to + ".tmp"

@@ -643,11 +643,7 @@ func runInWindowsVM(ctx context.Context, img winImage, jobsDir string, req ExecR
 		return res
 	}
 	if len(req.Artifacts) > 0 {
-		if n, err := fetchWindowsArtifacts(ctx, cl, req.Artifacts, checkout); err != nil {
-			fmt.Fprintf(out, "takt: couldn't copy the artifacts out of the Windows VM: %v\n", err)
-		} else if n > 0 {
-			fmt.Fprintf(out, "takt: copied %d artifact(s) out of the Windows VM\n", n)
-		}
+		bringWindowsArtifacts(ctx, cl, req, checkout, out)
 	}
 	return res
 }

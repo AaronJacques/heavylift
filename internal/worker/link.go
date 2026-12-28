@@ -959,12 +959,19 @@ func receiveSnapshot(repoID string, refs []string, stdin io.Reader) error {
 const artifactsPack = "artifacts.tgz"
 
 // packFailedSuffix ends the name of the file that is there in place of a pack
-// that failed, with the reason in it. The checkout is gone by then, so nobody
-// can look again.
+// that failed, with the reason in it: the Linux VM's, or what a Windows VM's
+// artifacts, which have no pack, came to grief on. The VM's own checkout is
+// gone by then, so nobody can look again.
 const packFailedSuffix = ".failed"
 
-// errNotPacked is a pack that failed in the Linux VM: asking again won't help.
-var errNotPacked = errors.New("the Linux VM couldn't pack them")
+// notPacked leaves err as the reason why the pack isn't there.
+func notPacked(pack string, err error) {
+	_ = os.WriteFile(pack+packFailedSuffix, []byte(err.Error()), 0o600)
+}
+
+// errNotPacked is that reason, as the coordinator hears it: asking again won't
+// help.
+var errNotPacked = errors.New("couldn't get them out of the job's VM")
 
 // collectArtifacts writes a gzipped tar of the files matching patterns in
 // a job's checkout (or workDir) to out, but none from its data folders. A job

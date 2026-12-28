@@ -3,11 +3,13 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -23,14 +25,17 @@ import (
 	"unicode/utf16"
 
 	"golang.org/x/crypto/ssh"
+
+	"takt.now/takt/internal/paths"
 )
 
 var listsFiles = regexp.MustCompile(`^Get-ChildItem -LiteralPath 'C:\\w(.*)' -Recurse -Depth (\d+)( -File)? -Force `)
 
 // winGuest is an SSH client to a stand-in for a Windows guest whose C:\w is
 // dir: it answers the listing fetchWindowsArtifacts asks PowerShell for, and
-// has this system's tar, bsdtar on a Mac as on Windows, pack from there.
-func winGuest(t *testing.T, dir string) *ssh.Client {
+// has this system's tar, bsdtar on a Mac as on Windows, pack from there. With
+// cut, the connection breaks after that many bytes of the pack.
+func winGuest(t *testing.T, dir string, cut ...int64) *ssh.Client {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -81,6 +86,12 @@ func winGuest(t *testing.T, dir string) *ssh.Client {
 		cmd := exec.Command("tar", strings.Fields(tar)...)
 		cmd.Env = append(os.Environ(), "COPYFILE_DISABLE=1") // no ._ files from a Mac's
 		cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = dir, ch, ch, ch.Stderr()
+		if len(cut) > 0 {
+			cmd.Stdout = nil
+			pack, err := cmd.Output()
+			_, _ = ch.Write(pack[:min(cut[0], int64(len(pack)))])
+			return errors.Join(err, errors.New("the connection broke"))
+		}
 		return cmd.Run()
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -174,5 +185,33 @@ func TestWindowsVMArtifactsTakeFolders(t *testing.T) {
 		if !maps.Equal(got, wanted) {
 			t.Errorf("%s brings %q, want %q", patterns, got, wanted)
 		}
+	}
+}
+
+// A connection that broke while the artifacts came out of a Windows VM left the
+// file it broke in, which came back as if it were whole, with the repository's
+// own files in place of those that never came. Only the log said why.
+func TestWindowsVMArtifactsThatBrokeOffAreNone(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	const id = "20991231-000000-0000a1a1"
+	guest, checkout := t.TempDir(), filepath.Join(paths.CacheDir(), "worktrees", "r1", id)
+	writeTree(t, guest, map[string]string{"out/big.bin": strings.Repeat("x", 100_000)})
+	writeTree(t, checkout, map[string]string{"out/old.txt": "the repository's"})
+	run := JobRuntimeDir(id, 0)
+	if err := os.MkdirAll(run, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(run) })
+	var log, out bytes.Buffer
+	req := ExecRequest{JobID: id, RepoID: "r1", Artifacts: []string{"out"}}
+	bringWindowsArtifacts(context.Background(), winGuest(t, guest, 40_000), req, checkout, &log)
+	if st, err := os.Stat(filepath.Join(checkout, "out", "big.bin")); err == nil {
+		t.Errorf("%d bytes of the file are left", st.Size())
+	}
+	if !strings.Contains(log.String(), "couldn't copy the artifacts out of the Windows VM: out/big.bin: ") {
+		t.Errorf("the log says %q", log.String())
+	}
+	if err := collectArtifacts("r1", id, "", req.Artifacts, &out); !errors.Is(err, errNotPacked) || !strings.Contains(err.Error(), "out/big.bin") || out.Len() > 0 {
+		t.Errorf("%d bytes came back: %v", out.Len(), err)
 	}
 }

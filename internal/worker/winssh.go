@@ -482,6 +482,20 @@ func fetchWindowsArtifacts(ctx context.Context, cl *ssh.Client, patterns []strin
 	return n, xerr
 }
 
+// bringWindowsArtifacts is fetchWindowsArtifacts for a job, with a word in its
+// log. When it fails, the coordinator hears why as it asks for the artifacts
+// (packFailedSuffix): what is in checkout then is a part of them at most, beside
+// the repository's own files of the same names.
+func bringWindowsArtifacts(ctx context.Context, cl *ssh.Client, req ExecRequest, checkout string, out io.Writer) {
+	n, err := fetchWindowsArtifacts(ctx, cl, req.Artifacts, checkout)
+	if err != nil {
+		fmt.Fprintf(out, "takt: couldn't copy the artifacts out of the Windows VM: %v\n", err)
+		notPacked(filepath.Join(JobRuntimeDir(req.JobID, req.Attempt), artifactsPack), err)
+	} else if n > 0 {
+		fmt.Fprintf(out, "takt: copied %d artifact(s) out of the Windows VM\n", n)
+	}
+}
+
 // extractTar writes a tar's regular files under dir, refusing any path
 // that would land outside it or in git's own folder. For that one it makes the
 // folder, if there is none: whoever packs dir says that it was left out.
@@ -582,7 +596,7 @@ func stepInto(in *os.Root, name string) (*os.Root, error) {
 }
 
 // replaceFile writes r to a new file name in the folder in, in place of a file
-// or a link of that name.
+// or a link of that name. A file that didn't come whole goes again.
 func replaceFile(in *os.Root, name string, r io.Reader) error {
 	if err := removeFile(in, name); err != nil {
 		return err
@@ -594,6 +608,9 @@ func replaceFile(in *os.Root, name string, r io.Reader) error {
 	_, err = io.Copy(f, r)
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err != nil {
+		_ = in.Remove(name)
 	}
 	return err
 }
