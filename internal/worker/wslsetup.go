@@ -2,6 +2,7 @@ package worker
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,9 +42,13 @@ func loadLinuxVMSetup() linuxVMSetup {
 	return st
 }
 
-// recordLinuxVMSetup remembers how a setup went: err nil when it worked.
+// recordLinuxVMSetup remembers how a setup went: err nil when it worked. That
+// WSL didn't answer says nothing against a distro that has worked.
 func recordLinuxVMSetup(err error, now time.Time) {
 	st := loadLinuxVMSetup()
+	if errors.Is(err, errWSLCall) && st.Done && st.Error == "" {
+		return
+	}
 	st.At, st.Version = now, model.BuildVersion
 	if err == nil {
 		st.Done, st.Error = true, ""

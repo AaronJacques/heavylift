@@ -19,7 +19,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,20 +61,40 @@ func wslCmd(ctx context.Context, args ...string) *exec.Cmd {
 }
 
 // wslRun runs wsl.exe with args for at most timeout and returns what it
-// printed, decoded, and its exit code (-1 when it didn't run).
-func wslRun(ctx context.Context, timeout time.Duration, args ...string) (string, int) {
+// printed, decoded, and its exit code (wslExitCode). It tries again when
+// wsl.exe itself failed.
+func wslRun(ctx context.Context, timeout time.Duration, args ...string) (out string, code int) {
+	_ = wslAgain(ctx, func() error {
+		out, code = wslRunOnce(ctx, timeout, args...)
+		return wslCallError(out, code)
+	})
+	return out, code
+}
+
+// wslRunOnce is wslRun for what must not run twice.
+func wslRunOnce(ctx context.Context, timeout time.Duration, args ...string) (string, int) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, err := wslCmd(ctx, args...).CombinedOutput()
-	code := 0
+	return decodeWSLOutput(out), wslExitCode(ctx, err)
+}
+
+// wslOutOfTime is the exit code of a wsl.exe that had to be ended.
+const wslOutOfTime = -2
+
+// wslExitCode is the exit code of a wsl.exe that ran under ctx and ended with
+// err: -1 when it didn't run, as when it failed itself.
+func wslExitCode(ctx context.Context, err error) int {
 	var exit *exec.ExitError
 	switch {
+	case err == nil:
+		return 0
+	case ctx.Err() != nil:
+		return wslOutOfTime // Windows says 1, as a program in Linux may
 	case errors.As(err, &exit):
-		code = exit.ExitCode()
-	case err != nil:
-		code = -1
+		return exit.ExitCode()
 	}
-	return decodeWSLOutput(out), code
+	return -1
 }
 
 // wslCacheTTL is how long a reading of WSL is reused, as for the Hypervisor
@@ -120,11 +139,11 @@ func readWSLHost() wslHost {
 	h.Installed = code == 0 && !wslNotInstalled(status)
 	h.NeedsUpdate = !h.Installed && wslNeedsUpdate(status)
 	h.WSL2Problem = parseWSLStatus(status)
-	if v, code := wslRun(ctx, 15*time.Second, "--version"); code == 0 {
+	if v, code := wslRunOnce(ctx, 15*time.Second, "--version"); code == 0 { // the inbox WSL doesn't know it
 		h.Version = parseWSLVersion(v)
 	}
 	if h.Installed {
-		h.Distro = wslDistroExists(ctx)
+		h.Distro, _ = wslDistroExists(ctx)
 	}
 	return h
 }
@@ -163,14 +182,27 @@ func wslServicePresent() bool {
 	return false
 }
 
-func wslDistroExists(ctx context.Context) bool {
-	out, _ := wslRun(ctx, 30*time.Second, "--list", "--quiet")
-	return slices.Contains(parseWSLList(out), LinuxVMName)
+// wslDistroExists says whether Takt's distro is imported, wslDistroRunning
+// whether it runs. An error is no answer: it may, or may not.
+func wslDistroExists(ctx context.Context) (bool, error) {
+	return wslListed(wslRun(ctx, 30*time.Second, "--list", "--quiet"))
 }
 
-func wslDistroRunning(ctx context.Context) bool {
-	out, _ := wslRun(ctx, 30*time.Second, "--list", "--running", "--quiet")
-	return slices.Contains(parseWSLList(out), LinuxVMName)
+func wslDistroRunning(ctx context.Context) (bool, error) {
+	return wslListed(wslRun(ctx, 30*time.Second, "--list", "--running", "--quiet"))
+}
+
+// wslDistroUp is nil while Takt's distro runs, and errVMNotRunning when it
+// doesn't.
+func wslDistroUp(ctx context.Context) error {
+	if !fileExists(wslExe()) {
+		return errVMNotRunning
+	}
+	running, err := wslDistroRunning(ctx)
+	if err == nil && !running {
+		err = errVMNotRunning
+	}
+	return err
 }
 
 // probeLinuxVMHost is what the coordinator learns about running the Linux
@@ -368,7 +400,7 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 			recordLinuxVMSetup(err, time.Now())
 			expireStaticProbe()
 		}
-		return ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): " + err.Error()}
+		return wslNotHandedOver(err)
 	}
 	if req.CanaryVersion == "" {
 		if st := loadLinuxVMSetup(); !st.Done || st.Error != "" {
@@ -380,8 +412,13 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	// a system install the distro is the service account's, and so is this
 	// worker's wsl.exe, which reaches it as root the same way.
 	noteHostSkew(req.SentAt, time.Now(), out)
-	if err := syncGuestClock(ctx, wslRoot, time.Now, out); err != nil {
-		return ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): " + err.Error()}
+	// All of it again when WSL fails: the time a single call sets or reads
+	// would be off by the wait.
+	if err := wslAgain(ctx, func() error { return syncGuestClock(ctx, wslRoot, time.Now, out) }); err != nil {
+		if ctx.Err() != nil {
+			return ExecResult{ExitCode: 124, InfraError: "timeout"}
+		}
+		return wslNotHandedOver(err)
 	}
 	if winBuildRunning(windowsImageDir()) {
 		// Seen: a build unpacking small packages for 2 minutes while the
@@ -416,19 +453,24 @@ func init() {
 
 // wslTakt is vmRun in the distro. A distro stopped as idle isn't asked for:
 // a job touches last-active before it is handed over.
-func wslTakt(ctx context.Context, argv ...string) ([]byte, error) {
-	if !fileExists(wslExe()) || !fileExists(filepath.Join(linuxVMStateDir(), "last-active")) {
+// It asks again when WSL itself fails: a stop, all it is for, may run twice.
+func wslTakt(ctx context.Context, argv ...string) (answer []byte, err error) {
+	if !fileExists(filepath.Join(linuxVMStateDir(), "last-active")) {
 		return nil, errVMNotRunning
 	}
-	switch list, code := wslRun(ctx, 30*time.Second, "--list", "--running", "--quiet"); {
-	case slices.Contains(parseWSLList(list), LinuxVMName):
-	case code < 0:
-		return nil, errors.New("WSL doesn't answer")
-	default:
-		return nil, errVMNotRunning
+	if err := wslDistroUp(ctx); err != nil {
+		return nil, err
 	}
-	out, err := wslCmd(ctx, wslExecArgs(wslUser, argv...)...).Output()
-	return []byte(decodeWSLOutput(out)), err
+	err = wslAgain(ctx, func() error {
+		out, err := wslCmd(ctx, wslExecArgs(wslUser, argv...)...).Output()
+		said := decodeWSLOutput(out)
+		answer = []byte(said)
+		if failed := wslCallError(said, wslExitCode(ctx, err)); failed != nil {
+			return failed
+		}
+		return err
+	})
+	return answer, err
 }
 
 // wslDataReady is when the distro was last known to be set up for data: a
@@ -448,8 +490,8 @@ func wslData(ctx context.Context, start bool, args []string, in io.Reader, out i
 		if err := readyWSLForData(ctx); err != nil {
 			return err
 		}
-	} else if !fileExists(wslExe()) || !wslDistroRunning(ctx) {
-		return errVMNotRunning
+	} else if err := wslDistroUp(ctx); err != nil {
+		return err
 	}
 	cmd := wslCmd(ctx, wslDataArgs(args...)...)
 	cmd.Stdout = out
@@ -514,11 +556,7 @@ func runWSLJob(ctx context.Context, bin string, vr vmJobRequest, out io.Writer) 
 	if ctx.Err() != nil {
 		return ExecResult{ExitCode: 124, InfraError: "timeout"}, false
 	}
-	msg := "no result from the Linux VM"
-	if err != nil {
-		msg = err.Error()
-	}
-	return ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): " + msg + ": " + strings.TrimSpace(lastLines(decodeWSLOutput([]byte(stderr.String())), 3))}, false
+	return ExecResult{ExitCode: 1, InfraError: wslNoResult(err, result.Bytes(), stderr.buf)}, false
 }
 
 // ensureWSLDistro makes Takt's distro the first time, sets it up, starts
@@ -533,16 +571,24 @@ func ensureWSLDistro(ctx context.Context, out io.Writer, canary bool) error {
 	if missing, fix := detectWSLHost().problem(); missing != "" {
 		return fmt.Errorf("%s; do this once on this machine: %s", missing, fix)
 	}
-	if !wslDistroExists(ctx) {
+	exists, err := wslDistroExists(ctx)
+	if err != nil {
+		return err
+	}
+	if !exists {
 		if err := importWSLDistro(ctx, out); err != nil {
 			return err
 		}
 	}
-	if !wslDockerAnswers(ctx) {
+	docker, err := wslDockerAnswers(ctx)
+	if err != nil {
+		return err
+	}
+	if !docker {
 		mem, cores, note := linuxVMSize()
 		fmt.Fprintln(out, wslStartLine(mem, cores, note, wslConfigPath()))
 		if o, code := wslScript(ctx, "root", wslProvisionScript(coordinatorHostsLine(ctx))); code != 0 {
-			return fmt.Errorf("setting the distro up: %s", lastLines(o, 3))
+			return wslScriptError("setting the distro up", o, code)
 		}
 		keeper := exec.Command(wslExe(), wslExecArgs("root", "/bin/sh", wslDockerd)...)
 		keeper.Env = append(os.Environ(), "WSL_UTF8=1")
@@ -550,7 +596,13 @@ func ensureWSLDistro(ctx context.Context, out io.Writer, canary bool) error {
 			return fmt.Errorf("starting Docker in the distro: %v", err)
 		}
 		deadline := time.Now().Add(2 * time.Minute)
-		for !wslDockerAnswers(ctx) {
+		for {
+			if docker, err = wslDockerAnswers(ctx); err != nil {
+				return err
+			}
+			if docker {
+				break
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -578,47 +630,66 @@ func ensureWSLDistro(ctx context.Context, out io.Writer, canary bool) error {
 		return fmt.Errorf("WSL can't see %s (Takt's cache must be on a local drive; TAKT_CACHE_DIR moves it)", staged)
 	}
 	if o, code := wslScript(ctx, "root", wslTaktInstallScript(src, model.BuildVersion, canary)); code != 0 {
-		return fmt.Errorf("installing takt %s in the distro: %s", model.BuildVersion, lastLines(o, 3))
+		return wslScriptError("installing takt "+model.BuildVersion+" in the distro", o, code)
 	}
 	return nil
 }
 
+// wslScriptError is a script's failure in the distro, or WSL's own.
+func wslScriptError(doing, out string, code int) error {
+	if err := wslCallError(out, code); err != nil {
+		return fmt.Errorf("%s: %w", doing, err)
+	}
+	return fmt.Errorf("%s: %s", doing, lastLines(out, 3))
+}
+
 // wslScript runs a shell script in the distro as user, from stdin (a
 // command line through wsl.exe would need Windows' quoting and the
-// shell's), and returns what it printed and its exit code.
-func wslScript(ctx context.Context, user, script string) (string, int) {
+// shell's), and returns what it printed and its exit code. It runs it again
+// when wsl.exe itself failed, so a script must bear to run twice.
+func wslScript(ctx context.Context, user, script string) (out string, code int) {
+	_ = wslAgain(ctx, func() error {
+		out, code = wslScriptOnce(ctx, user, script)
+		return wslCallError(out, code)
+	})
+	return out, code
+}
+
+func wslScriptOnce(ctx context.Context, user, script string) (string, int) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute) // the first one installs Docker
 	defer cancel()
 	cmd := wslCmd(ctx, wslExecArgs(user, "/bin/sh", "-s")...)
 	cmd.Stdin = strings.NewReader(script)
 	o, err := cmd.CombinedOutput()
-	code := 0
+	said := decodeWSLOutput(o)
 	var exit *exec.ExitError
-	switch {
-	case errors.As(err, &exit):
-		code = exit.ExitCode()
-	case err != nil:
-		code = -1
-		o = append(o, []byte(err.Error())...)
+	if err != nil && !errors.As(err, &exit) {
+		said += err.Error()
 	}
-	return decodeWSLOutput(o), code
+	return said, wslExitCode(ctx, err)
 }
 
 // wslRoot runs a script as root in the distro, for the clock (guestRun).
 func wslRoot(ctx context.Context, script string) (string, error) {
-	o, code := wslScript(ctx, "root", script)
+	o, code := wslScriptOnce(ctx, "root", script)
+	if err := wslCallError(o, code); err != nil {
+		return o, err
+	}
 	if code != 0 {
 		return o, fmt.Errorf("exit %d: %s", code, strings.TrimSpace(lastLines(o, 2)))
 	}
 	return o, nil
 }
 
-func wslDockerAnswers(ctx context.Context) bool {
-	if !wslDistroRunning(ctx) {
-		return false
+// wslDockerAnswers says whether Docker runs in the distro. An error is no
+// answer. wsl.exe gives up on the distro after 30 seconds and then says so
+// itself: only a Docker that hangs takes longer.
+func wslDockerAnswers(ctx context.Context) (bool, error) {
+	if running, err := wslDistroRunning(ctx); err != nil || !running {
+		return false, err
 	}
-	_, code := wslRun(ctx, 20*time.Second, wslExecArgs(wslUser, "docker", "info", "--format", "{{.ServerVersion}}")...)
-	return code == 0
+	o, code := wslRun(ctx, 45*time.Second, wslExecArgs(wslUser, "docker", "info", "--format", "{{.ServerVersion}}")...)
+	return code == 0, wslCallError(o, code)
 }
 
 // coordinatorHostsLine is the coordinator's address for the distro's
@@ -653,7 +724,7 @@ func importWSLDistro(ctx context.Context, out io.Writer) error {
 	if err := downloadRootfs(ctx, spec.URL, spec.SHA256, tarPath); err != nil {
 		return err
 	}
-	o, code := wslRun(ctx, 10*time.Minute, wslImportArgs(filepath.Join(dir, "wsl"), tarPath)...)
+	o, code := wslRunOnce(ctx, 10*time.Minute, wslImportArgs(filepath.Join(dir, "wsl"), tarPath)...)
 	if code != 0 {
 		return fmt.Errorf("wsl --import: %s", lastLines(o, 3))
 	}
@@ -720,9 +791,13 @@ func stopIdleLinuxVM() {
 	}
 	// Idle: stop it if it runs, and forget the time, so this asks WSL once,
 	// not each minute until the next job.
-	defer os.Remove(active)
 	ctx := context.Background()
-	if !fileExists(wslExe()) || !wslDistroRunning(ctx) {
+	err = wslDistroUp(ctx)
+	if err != nil && !errors.Is(err, errVMNotRunning) {
+		return // no answer: it may run, and is asked again
+	}
+	defer os.Remove(active)
+	if err != nil {
 		return
 	}
 	vmSetsMayHaveGone(ctx) // nobody can ask it until it runs again, and a cancelled job never did
@@ -734,8 +809,8 @@ func stopIdleLinuxVM() {
 // rules for a VM Takt owns, when the distro runs; it never starts it.
 // Tests replace it.
 var wslTidy = func(ctx context.Context) (string, error) {
-	if !fileExists(wslExe()) || !wslDistroRunning(ctx) {
-		return "", errVMNotRunning
+	if err := wslDistroUp(ctx); err != nil {
+		return "", err
 	}
 	// A pass counts as a job, so the idle check leaves the distro up meanwhile.
 	jobs := filepath.Join(linuxVMStateDir(), "jobs")
@@ -756,8 +831,8 @@ var wslTidy = func(ctx context.Context) (string, error) {
 
 // readVMDiskNow reads the distro's Docker disk, when it runs.
 func readVMDiskNow(ctx context.Context) (free, size uint64, err error) {
-	if !fileExists(wslExe()) || !wslDistroRunning(ctx) {
-		return 0, 0, errVMNotRunning
+	if err := wslDistroUp(ctx); err != nil {
+		return 0, 0, err
 	}
 	out, code := wslRun(ctx, time.Minute, wslExecArgs(wslUser, "/bin/sh", "-c", vmDFCommand)...)
 	free, size, ok := parseDF(out)

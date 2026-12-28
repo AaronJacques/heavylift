@@ -41,7 +41,9 @@ func TestWSLGPULive(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	if !wslDockerAnswers(ctx) {
+	if ok, err := wslDockerAnswers(ctx); err != nil {
+		t.Fatal(err)
+	} else if !ok {
 		if _, whole := paths.SystemInstall(); whole {
 			t.Fatalf("Docker doesn't answer in this account's WSL distro %s. Takt is installed for the whole machine, so the distro is its account's: run this test as a job (see its comment), after a container job here", LinuxVMName)
 		}

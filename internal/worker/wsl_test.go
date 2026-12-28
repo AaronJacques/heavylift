@@ -3,11 +3,13 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 )
 
@@ -346,5 +348,119 @@ func TestStopAsksTheDistro(t *testing.T) {
 	_ = os.RemoveAll(filepath.Dir(second))
 	if got := reapInVM(nil, 0, "ours"); len(got) != 0 || !fileExists(third) {
 		t.Errorf("reaped another coordinator's %v", got)
+	}
+}
+
+// noWSLPauses has wslAgain try again at once.
+func noWSLPauses(t *testing.T) {
+	old := wslPauses
+	wslPauses = []time.Duration{0, 0}
+	t.Cleanup(func() { wslPauses = old })
+}
+
+// wsl.exe's own failure is no answer from the distro, and often over a moment
+// later: it is asked again, up to three times. What a program in Linux says
+// counts at once.
+func TestOnlyWSLsOwnFailureIsAskedAgain(t *testing.T) {
+	noWSLPauses(t)
+	for _, tc := range []struct {
+		codes []int
+		calls int
+		fails bool
+	}{
+		{[]int{0xffffffff, 0xffffffff, 0xffffffff, 0}, 3, true},
+		{[]int{-1, 0}, 2, false}, // as a 32-bit reading, or a wsl.exe that didn't start
+		{[]int{0xffffffff, 1, 0}, 2, false},
+		{[]int{1, 0}, 1, false},
+		{[]int{255, 0}, 1, false},
+		{[]int{0}, 1, false},
+	} {
+		calls := 0
+		err := wslAgain(context.Background(), func() error {
+			calls++
+			return wslCallError("Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED\n", tc.codes[calls-1])
+		})
+		if calls != tc.calls || errors.Is(err, errWSLCall) != tc.fails {
+			t.Errorf("%v: %d calls, %v", tc.codes, calls, err)
+		}
+		if tc.fails && err != nil && !strings.Contains(err.Error(), "Wsl/Service/E_UNEXPECTED") {
+			t.Errorf("%v keeps back what WSL said", err)
+		}
+	}
+	wslPauses = []time.Duration{time.Hour, time.Hour}
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	if err := wslAgain(ctx, func() error { calls++; cancel(); return errWSLCall }); calls != 1 || !errors.Is(err, errWSLCall) {
+		t.Errorf("a stopped job's call: %d calls, %v", calls, err)
+	}
+}
+
+// A list that failed says neither that the distro is missing, which would
+// have it made anew, nor that it is down, which would leave a job in it.
+func TestAFailedWSLListIsNoAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		out  string
+		code int
+		has  bool
+		ok   bool
+	}{
+		{"Ubuntu\ntakt-linux\n", 0, true, true},
+		{"Ubuntu\n", 0, false, true},
+		{"", 0, false, true},
+		{"", 0xffffffff, false, false},
+		{"Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED\n", 0xffffffff, false, false},
+		{"", -1, false, false},
+		{"", -2, false, false}, // out of time
+		// An older WSL ends with -1 when there is nothing to list.
+		{"Windows Subsystem for Linux has no installed distributions.\n", 0xffffffff, false, true},
+		{"There are no running distributions.\n", 0xffffffff, false, true},
+	} {
+		has, err := wslListed(tc.out, tc.code)
+		if has != tc.has || (err == nil) != tc.ok || err != nil && !errors.Is(err, errWSLCall) {
+			t.Errorf("%q, code %d: %v, %v", tc.out, tc.code, has, err)
+		}
+	}
+}
+
+// A job WSL's own failure kept out of the distro never began. One that a
+// broken setup kept out is lost as before.
+func TestAJobWSLKeptOutNeverBegan(t *testing.T) {
+	res := wslNotHandedOver(fmt.Errorf("setting the distro up: %w", errWSLCall))
+	if !res.NoRun || res.VMGone || res.InfraError != "Linux VM (WSL 2): setting the distro up: WSL doesn't answer" {
+		t.Errorf("%+v", res)
+	}
+	if res := wslNotHandedOver(errors.New("setting the distro up: no space left")); res.NoRun || res.ExitCode != 1 {
+		t.Errorf("%+v", res)
+	}
+}
+
+// One WSL failure doesn't take a distro that works out of the offer. A first
+// setup that failed so still says why.
+func TestAWSLFailureKeepsAWorkingDistro(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	now := time.Now()
+	recordLinuxVMSetup(errWSLCall, now)
+	if st := loadLinuxVMSetup(); st.Error == "" {
+		t.Error("a first setup that failed says nothing")
+	}
+	recordLinuxVMSetup(nil, now)
+	recordLinuxVMSetup(fmt.Errorf("setting the distro up: %w", errWSLCall), now)
+	if st := loadLinuxVMSetup(); !planLinuxVMSetup(st, false, false, now).Ready {
+		t.Errorf("not offered any more: %+v", st)
+	}
+	recordLinuxVMSetup(errors.New("no space left"), now)
+	if st := loadLinuxVMSetup(); planLinuxVMSetup(st, false, false, now).Ready {
+		t.Error("a broken setup is offered")
+	}
+}
+
+// wsl.exe says why it failed on stdout, where a result would be.
+func TestAJobWithoutAResultSaysWhatWSLSaid(t *testing.T) {
+	got := wslNoResult(errors.New("exit status 0xffffffff"), utf16le("Catastrophic failure\r\nError code: Wsl/Service/E_UNEXPECTED\r\n"), []byte("the job's last line\n"))
+	if want := "Linux VM (WSL 2): exit status 0xffffffff: the job's last line: Catastrophic failure\nError code: Wsl/Service/E_UNEXPECTED"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got := wslNoResult(nil, nil, nil); got != "Linux VM (WSL 2): no result from the Linux VM" {
+		t.Errorf("%q", got)
 	}
 }

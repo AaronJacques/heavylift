@@ -1,11 +1,14 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +48,86 @@ func touchLinuxVMActive() {
 	p := filepath.Join(linuxVMStateDir(), "last-active")
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	_ = os.WriteFile(p, []byte(time.Now().Format(time.RFC3339)), 0o644)
+}
+
+// errWSLCall says that wsl.exe failed itself, before or while it reached the
+// distro: that is no answer to what it was asked.
+var errWSLCall = errors.New("WSL doesn't answer")
+
+// wslCallFailed says whether wsl.exe's exit code is its own failure. What it
+// runs in Linux ends with 0 to 255; wsl.exe itself with -1, which Windows
+// hands on as 4294967295.
+func wslCallFailed(code int) bool { return uint32(code) == 0xffffffff }
+
+// wslCallError is errWSLCall, with what wsl.exe said, when code is its own
+// failure. It writes that on stdout.
+func wslCallError(out string, code int) error {
+	if !wslCallFailed(code) {
+		return nil
+	}
+	if said := lastLines(out, 2); said != "" {
+		return fmt.Errorf("%w: %s", errWSLCall, said)
+	}
+	return errWSLCall
+}
+
+// wslPauses are the waits before wslAgain's further tries.
+var wslPauses = []time.Duration{time.Second, 3 * time.Second}
+
+// wslAgain makes a call through wsl.exe again when wsl.exe itself failed:
+// such a failure is often over a second later. Only for a call that may run
+// twice, as the first may have reached the distro all the same: never for
+// the one that hands over a job.
+func wslAgain(ctx context.Context, call func() error) error {
+	for _, pause := range wslPauses {
+		err := call()
+		if !errors.Is(err, errWSLCall) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(pause):
+		}
+	}
+	return call()
+}
+
+// wslListed reads whether `wsl --list --quiet`, which printed out and ended
+// with code, lists Takt's distro. A list that failed is no "no".
+func wslListed(out string, code int) (bool, error) {
+	low := strings.ToLower(out)
+	switch {
+	case slices.Contains(parseWSLList(out), LinuxVMName):
+		return true, nil
+	case code == 0, strings.Contains(low, "no installed distributions"), strings.Contains(low, "no running distributions"):
+		return false, nil
+	case strings.TrimSpace(out) == "":
+		return false, errWSLCall
+	}
+	return false, fmt.Errorf("%w: %s", errWSLCall, lastLines(out, 2))
+}
+
+// wslNotHandedOver is the result of a job that err kept from being handed to
+// the distro. When WSL itself failed, the job can run once it answers again.
+func wslNotHandedOver(err error) ExecResult {
+	return ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): " + err.Error(), NoRun: errors.Is(err, errWSLCall)}
+}
+
+// wslNoResult is what a job's call that ended with err printed instead of a
+// result: wsl.exe says on stdout why it failed, the takt in the distro on
+// stderr.
+func wslNoResult(err error, stdout, stderr []byte) string {
+	msg := "no result from the Linux VM"
+	if err != nil {
+		msg = err.Error()
+	}
+	for _, said := range [][]byte{stderr, stdout} {
+		if s := lastLines(decodeWSLOutput(said), 3); s != "" {
+			msg += ": " + s
+		}
+	}
+	return "Linux VM (WSL 2): " + msg
 }
 
 // vmJobRequest is what the host hands the takt inside its Linux VM.
