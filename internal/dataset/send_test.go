@@ -169,6 +169,9 @@ func TestSeed(t *testing.T) {
 	files := map[string]string{"a.jpg": "one", "b/c.jpg": "two", "b/again.jpg": "two", "empty": ""}
 	ctx := context.Background()
 	t.Run("whole", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows can't clone files (clone_other.go), Seed says ErrNoClone")
+		}
 		_, s, m, from := seedable(t, files, nil)
 		if err := s.Seed(ctx, m, "data", from); err != nil {
 			t.Fatal(err)

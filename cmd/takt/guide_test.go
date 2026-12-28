@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -59,7 +60,10 @@ func guideShells(t *testing.T) (out []string) {
 func TestTheGuideFindsWhatWouldGo(t *testing.T) {
 	ignore := guideBlock(t, "# .gitignore")
 	search := guideBlock(t, "git ls-files -z")
-	names := []string{"schlüssel-küche.p12", `a "b".pem`}
+	names := []string{"schlüssel-küche.p12"}
+	if runtime.GOOS != "windows" { // where no name can have a "
+		names = append(names, `a "b".pem`)
+	}
 	samples := map[string][]string{
 		".env*": {".env", ".env.production"}, "*.env": {"prod.env"}, "*.env.local": {"prod.env.local"}, ".secret*": {".secret.local"}, ".netrc": {".netrc"},
 		"*[Ss]ecret*.json": {"client_secret.json", "client_secret_1-a.apps.example.com.json", "secrets.json"}, "*[Ss]ecret*.y*ml": {"secrets.yml", "appSecrets.yaml"},

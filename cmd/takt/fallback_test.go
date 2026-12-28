@@ -104,7 +104,7 @@ func TestNoGPUOrIsolatedJobRunsInPlace(t *testing.T) {
 	ran := filepath.Join(dir, "ran")
 	run := func(args ...string) (string, int) {
 		_ = os.Remove(ran)
-		_, errOut, code := runTakt(t, shortStateDir(t), append(append([]string{"run", "--cwd", dir}, args...), "--", "touch", ran)...)
+		_, errOut, code := runTakt(t, shortStateDir(t), append(append([]string{"run", "--cwd", dir}, args...), "--", "mkdir", ran)...)
 		return errOut, code
 	}
 	write("Dockerfile", "FROM scratch\n")

@@ -85,7 +85,7 @@ func TestArtifactsNeverReplaceAnExcludedFile(t *testing.T) {
 		}
 		write(t, app, map[string]string{"run.sh": "old\n", "real.txt": "old\n"})
 		_ = os.Chmod(filepath.Join(app, "run.sh"), 0o755)
-		_ = os.Symlink("real.txt", filepath.Join(app, "link.txt"))
+		noLink := os.Symlink("real.txt", filepath.Join(app, "link.txt")) // Windows wants a right for it
 		check(t, app, map[string]string{"out/x": "{}", "config/prod.json": "{}", "run.sh": "new", "link.txt": "new"}, filepath.FromSlash("config/prod.json"))
 		if got := read(t, app, "config/prod.json"); got != "the real one\n" {
 			t.Errorf("it is %q now", got)
@@ -93,7 +93,7 @@ func TestArtifactsNeverReplaceAnExcludedFile(t *testing.T) {
 		if st, err := os.Stat(filepath.Join(app, "run.sh")); err != nil || runtime.GOOS != "windows" && st.Mode().Perm() != 0o755 {
 			t.Errorf("run.sh: %v %v", st.Mode(), err)
 		}
-		if got := read(t, app, "real.txt"); got != "new" {
+		if got := read(t, app, "real.txt"); noLink == nil && got != "new" {
 			t.Errorf("the link was replaced: real.txt is %q", got)
 		}
 	})

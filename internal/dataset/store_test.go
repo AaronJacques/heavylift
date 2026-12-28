@@ -443,6 +443,9 @@ func TestNamesThisDiskCannotTellApart(t *testing.T) {
 }
 
 func cannotTellApart(t *testing.T, folds bool, files map[string]string, says string) {
+	if runtime.GOOS == "windows" {
+		says = "can't exist on Windows" // asked before a file is made (CheckWindowsNames)
+	}
 	s := Open(t.TempDir())
 	u := use(t, s, store(t, s, "d", files))
 	tree, treeErr := u.Tree()

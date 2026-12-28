@@ -84,7 +84,7 @@ func TestAJobInPlaceOfAnotherCommandNeverRunsInTheCheckout(t *testing.T) {
 		}
 	}
 	ran := filepath.Join(dir, "ran")
-	if err := os.WriteFile(filepath.Join(dir, "takt.yml"), []byte("jobs:\n  look:\n    run: touch ran\n    move: [ls -la, touch ran]\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "takt.yml"), []byte("jobs:\n  look:\n    run: mkdir ran\n    move: [ls -la, mkdir ran]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// The hook's word for the job, with what it read in takt.yml.
@@ -93,7 +93,7 @@ func TestAJobInPlaceOfAnotherCommandNeverRunsInTheCheckout(t *testing.T) {
 		w, _, _ = strings.Cut(w, " ")
 		return w
 	}
-	typed, other := word("touch ran"), word("ls -la")
+	typed, other := word("mkdir ran"), word("ls -la")
 	if !strings.HasPrefix(typed, "command:") || !strings.HasPrefix(other, "job:") {
 		t.Fatalf("the hook's words: %q, %q", typed, other)
 	}
@@ -111,7 +111,7 @@ func TestAJobInPlaceOfAnotherCommandNeverRunsInTheCheckout(t *testing.T) {
 		if system == runtime.GOOS {
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(dir, "takt.yml"), []byte("jobs:\n  look:\n    run: touch ran\n    runs-on: "+system+"\n    move: ls -la\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "takt.yml"), []byte("jobs:\n  look:\n    run: mkdir ran\n    runs-on: "+system+"\n    move: ls -la\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if errOut, code, here := run("--from-hook", word("ls -la"), "look"); here || code != exitUnreachable || !strings.Contains(errOut, "may run another command than the one typed, so") || strings.Contains(errOut, "runs it here") {
@@ -121,7 +121,7 @@ func TestAJobInPlaceOfAnotherCommandNeverRunsInTheCheckout(t *testing.T) {
 			t.Errorf("takt run look for %s: ran here %v, exit %d: %s", system, here, code, errOut)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "takt.yml"), []byte("jobs:\n  look:\n    run: touch ran\n    move: [ls -la, touch ran]\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "takt.yml"), []byte("jobs:\n  look:\n    run: mkdir ran\n    move: [ls -la, mkdir ran]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Its own command, and the job by its name, still run.
