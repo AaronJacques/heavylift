@@ -485,7 +485,19 @@ func fetchWindowsArtifacts(ctx context.Context, cl *ssh.Client, patterns []strin
 // extractTar writes a tar's regular files under dir, refusing any path
 // that would land outside it or in git's own folder. For that one it makes the
 // folder, if there is none: whoever packs dir says that it was left out.
+//
+// A link in the checkout is a file in the guest, where a job can make a folder
+// of it. So what comes from there replaces the link, and never goes where it
+// leads on this host.
 func extractTar(r io.Reader, dir string) (int, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return 0, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
 	tr := tar.NewReader(r)
 	n := 0
 	for {
@@ -500,28 +512,96 @@ func extractTar(r io.Reader, dir string) (int, error) {
 			continue
 		}
 		rel := path.Clean(filepath.ToSlash(h.Name))
-		if path.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, "../") || strings.Contains(rel, ":") {
+		if path.IsAbs(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || strings.Contains(rel, ":") {
 			continue
 		}
 		if git := gitship.GitPart(rel); git != "" {
-			_ = os.MkdirAll(filepath.Join(dir, filepath.FromSlash(git)), 0o755)
+			if in, err := folderIn(root, path.Dir(git)); err == nil {
+				_ = in.Mkdir(path.Base(git), 0o755)
+				in.Close()
+			}
 			continue
 		}
-		dst := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return n, err
-		}
-		f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		in, err := folderIn(root, path.Dir(rel))
 		if err != nil {
 			return n, err
 		}
-		if _, err := io.Copy(f, tr); err != nil {
-			f.Close()
-			return n, err
-		}
-		if err := f.Close(); err != nil {
-			return n, err
+		err = replaceFile(in, path.Base(rel), tr)
+		in.Close()
+		if err != nil {
+			return n, fmt.Errorf("%s: %w", rel, err)
 		}
 		n++
 	}
+}
+
+// folderIn opens the folder rel (with slashes) under root, and makes what
+// there is none of. It follows no link: see stepInto.
+func folderIn(root *os.Root, rel string) (*os.Root, error) {
+	at, err := root.OpenRoot(".")
+	if err != nil || rel == "." {
+		return at, err
+	}
+	for part := range strings.SplitSeq(rel, "/") {
+		next, err := stepInto(at, part)
+		at.Close()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", rel, err)
+		}
+		at = next
+	}
+	return at, nil
+}
+
+// stepInto opens the folder name in the folder in, in place of a file or a
+// link of that name. An os.Root keeps to its folder, but follows a link within
+// it, to .git say: so one that is put there meanwhile is refused.
+func stepInto(in *os.Root, name string) (*os.Root, error) {
+	if err := removeFile(in, name); err != nil {
+		return nil, err
+	}
+	if err := in.Mkdir(name, 0o755); err != nil && !os.IsExist(err) {
+		return nil, err
+	}
+	folder, err := in.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	there, err := in.Lstat(name)
+	if err == nil {
+		var opened fs.FileInfo
+		if opened, err = folder.Stat("."); err == nil && !os.SameFile(there, opened) {
+			err = errors.New("a link took the place of this folder")
+		}
+	}
+	if err != nil {
+		folder.Close()
+		return nil, err
+	}
+	return folder, nil
+}
+
+// replaceFile writes r to a new file name in the folder in, in place of a file
+// or a link of that name.
+func replaceFile(in *os.Root, name string, r io.Reader) error {
+	if err := removeFile(in, name); err != nil {
+		return err
+	}
+	f, err := in.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) // O_EXCL follows no link
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(f, r)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// removeFile removes name from the folder in, unless it is a folder itself.
+func removeFile(in *os.Root, name string) error {
+	if st, err := in.Lstat(name); err != nil || st.IsDir() {
+		return nil
+	}
+	return in.Remove(name)
 }
