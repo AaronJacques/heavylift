@@ -168,27 +168,29 @@ func seedable(t *testing.T, files map[string]string, now func() time.Time) (dir 
 func TestSeed(t *testing.T) {
 	files := map[string]string{"a.jpg": "one", "b/c.jpg": "two", "b/again.jpg": "two", "empty": ""}
 	ctx := context.Background()
-	t.Run("whole", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("Windows can't clone files (clone_other.go), Seed says ErrNoClone")
-		}
-		_, s, m, from := seedable(t, files, nil)
-		if err := s.Seed(ctx, m, "data", from); err != nil {
-			t.Fatal(err)
-		}
-		if want, err := s.Commit(m, "data"); err != nil || len(want) > 0 {
-			t.Fatalf("%d missing, %v", len(want), err)
-		}
-		if sets := s.Sets(); len(sets) != 1 || !sets[0].Seeded || sets[0].Files != 4 || sets[0].Label != "data" {
-			t.Errorf("sets %+v", sets)
-		}
-		if res, err := s.Verify(ctx, m); err != nil || res.Damaged > 0 {
-			t.Errorf("verify: %+v %v", res, err)
-		}
-		if left := leftovers(t, s); len(left) > 0 {
-			t.Errorf("left: %+v", left)
-		}
-	})
+	// A clone is as read-only as its source.
+	for name, mode := range map[string]os.FileMode{"whole": 0o600, "read-only": 0o444} {
+		t.Run(name, func(t *testing.T) {
+			_, s, m, from := seedable(t, files, nil)
+			clone := s.cloneOpen
+			s.cloneOpen = func(src *os.File, dst string) error { return errors.Join(clone(src, dst), os.Chmod(dst, mode)) }
+			if err := s.Seed(ctx, m, "data", from); err != nil {
+				t.Fatal(err)
+			}
+			if want, err := s.Commit(m, "data"); err != nil || len(want) > 0 {
+				t.Fatalf("%d missing, %v", len(want), err)
+			}
+			if sets := s.Sets(); len(sets) != 1 || !sets[0].Seeded || sets[0].Files != 4 || sets[0].Label != "data" {
+				t.Errorf("sets %+v", sets)
+			}
+			if res, err := s.Verify(ctx, m); err != nil || res.Damaged > 0 {
+				t.Errorf("verify: %+v %v", res, err)
+			}
+			if left := leftovers(t, s); len(left) > 0 {
+				t.Errorf("left: %+v", left)
+			}
+		})
+	}
 	// A set that was sent takes room of its own.
 	t.Run("sent", func(t *testing.T) {
 		s := Open(t.TempDir())

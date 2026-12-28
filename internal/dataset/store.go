@@ -546,7 +546,12 @@ func (s *Store) Seed(ctx context.Context, m Manifest, label string, from *Conten
 			}
 			return err
 		}
-		c, err := os.Open(name(f))
+		// Windows flushes only a file that is open for writing, and a clone
+		// may be read-only, as its source is.
+		if err := os.Chmod(name(f), 0o600); err != nil {
+			return err
+		}
+		c, err := os.OpenFile(name(f), os.O_RDWR, 0)
 		if err != nil {
 			return err
 		}
