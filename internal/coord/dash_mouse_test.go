@@ -73,12 +73,6 @@ func realBrowser(t *testing.T) func(t *testing.T, url string, width int) *realPa
 			}
 		}
 	}()
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		_ = in.Close()
-		_ = out.Close()
-	})
 	send := func(method string, params any, session string) (json.RawMessage, error) {
 		ch := make(chan answer, 1)
 		mu.Lock()
@@ -104,6 +98,21 @@ func realBrowser(t *testing.T) func(t *testing.T, url string, width int) *realPa
 			return nil, fmt.Errorf("%s: no answer", method)
 		}
 	}
+	t.Cleanup(func() {
+		// Asked to close, it ends its other processes first. Those of a killed
+		// one still wrote to its folder while the test removed that.
+		go func() { _, _ = send("Browser.close", map[string]any{}, "") }()
+		ended := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(ended) }()
+		select {
+		case <-ended:
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			<-ended
+		}
+		_ = in.Close()
+		_ = out.Close()
+	})
 	return func(t *testing.T, url string, width int) *realPage {
 		t.Helper()
 		p := &realPage{t: t, send: send}
@@ -111,7 +120,9 @@ func realBrowser(t *testing.T) func(t *testing.T, url string, width int) *realPa
 			TargetID  string `json:"targetId"`
 			SessionID string `json:"sessionId"`
 		}
-		_ = json.Unmarshal(p.call("Target.createTarget", map[string]any{"url": "about:blank"}), &target)
+		// In a window of its own: Chromium answers each mouse move in a tab
+		// behind another only after 5 seconds.
+		_ = json.Unmarshal(p.call("Target.createTarget", map[string]any{"url": "about:blank", "newWindow": true}), &target)
 		id := target.TargetID
 		_ = json.Unmarshal(p.call("Target.attachToTarget", map[string]any{"targetId": id, "flatten": true}), &target)
 		p.session = target.SessionID
