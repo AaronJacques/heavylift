@@ -105,6 +105,7 @@ func TestAJobItsLinuxVMNeverBeginsEndsAtLast(t *testing.T) {
 	f := newFakeWorker()
 	c, _ := fakeFleet(t, t.TempDir(), "win-pc", f)
 	asked := shippedJob()
+	asked.VMStartRequeues = -10 // whoever submits a job has no say in it
 	j, err := c.Submit(asked)
 	if err != nil {
 		t.Fatal(err)

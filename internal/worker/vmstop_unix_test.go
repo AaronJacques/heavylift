@@ -262,6 +262,28 @@ func TestAJobEndedInTheLinuxVMIsNotOneThatNeverBegan(t *testing.T) {
 	}
 }
 
+// Containers that couldn't be listed may be the attempt's, so the VM doesn't
+// say that it never began, though they are gone by the time it has stopped them.
+func TestAVMThatCantListContainersDoesntSayNever(t *testing.T) {
+	for name, fails := range map[string]bool{"listed": false, "not listed": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CACHE_HOME", "")
+			script := "exit 0\n"
+			if fails { // the first time it is asked, for the job's own
+				script = `case "$1" in ps) [ -e "$log.asked" ] || { touch "$log.asked"; echo "no daemon" >&2; exit 1; } ;; esac
+exit 0
+`
+			}
+			calls := fakeDockerCLI(t, script)
+			never, err := stopVMJob(ownJob("j-unlisted"), 0)
+			if err != nil || never == fails {
+				t.Errorf("never %v, %v; docker was asked\n%s", never, err, calls())
+			}
+		})
+	}
+}
+
 // When the VM doesn't answer the stop either, the job may still run there.
 // The mark stays, and Takt asks again later.
 func TestAnUnansweredStopSaysTheJobMayStillRun(t *testing.T) {
