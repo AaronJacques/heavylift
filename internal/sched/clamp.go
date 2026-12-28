@@ -12,9 +12,15 @@ import (
 // machine has.
 const ClampAfter = 2 * time.Minute
 
-// wslComesBackMB is the memory that m's WSL VM may hold and gives back: Takt
-// starts it for its container jobs and stops it once they are done. The VM of
-// a Mac's Docker may be the person's own, and stays.
+// VMMemoryWait is how long a request waits at most for the memory of a WSL VM.
+// Takt stops the VM 15 minutes after its last container job, but the next one
+// may always come sooner, and what isn't free may be other programs': the
+// machine says the VM's size, not what it holds.
+const VMMemoryWait = 20 * time.Minute
+
+// wslComesBackMB is the most memory that m's WSL VM may hold and give back:
+// Takt starts it for its container jobs and stops it once they are done. The VM
+// of a Mac's Docker may be the person's own, and stays.
 func wslComesBackMB(m model.Machine, u Usage) int {
 	if !NativeWindows(m) || m.Docker == nil || !m.LinuxVMUp && u.VMMemMB == 0 {
 		return 0
@@ -27,6 +33,11 @@ func wslComesBackMB(m model.Machine, u Usage) int {
 // headroom admission keeps. A container job in a Docker VM gets the VM's
 // memory.
 func MemCeilingMB(m model.Machine, u Usage, j model.Job) int {
+	return memCeilingMB(m, u, j, wslComesBackMB(m, u))
+}
+
+// memCeilingMB is MemCeilingMB with vmMB as what m's WSL VM gives back.
+func memCeilingMB(m model.Machine, u Usage, j model.Job, vmMB int) int {
 	if InDockerVM(m, j) {
 		if m.VMJobsMeasured {
 			return VMBudgetMB(m)
@@ -40,14 +51,14 @@ func MemCeilingMB(m model.Machine, u Usage, j model.Job) int {
 		return min(ceiling, JobsBudgetMB(m))
 	}
 	if nativeMemoryReady(m, u, j) {
-		return min(ceiling, max(m.MemAvailMB+u.nativeUseMB+wslComesBackMB(m, u)-headroom, 0))
+		return min(ceiling, max(m.MemAvailMB+u.nativeUseMB+vmMB-headroom, 0))
 	}
 	if m.MemAvailMB > 0 {
 		hostHeld := u.MemMB - u.VMMemMB
 		if hostHeld < 0 {
 			hostHeld = 0
 		}
-		if live := m.MemAvailMB + hostHeld + wslComesBackMB(m, u) - headroom; live < ceiling || ceiling <= 0 {
+		if live := m.MemAvailMB + hostHeld + vmMB - headroom; live < ceiling || ceiling <= 0 {
 			ceiling = live
 		}
 	}
@@ -60,7 +71,9 @@ type ceilings struct {
 	memOn, coresOn      string
 }
 
-func ceilingsFor(machines []model.Machine, used map[string]Usage, j model.Job, n model.Needs, now time.Time) ceilings {
+// ceilingsFor are those of j, sized n; vm says whether memory of a WSL VM counts
+// as coming back.
+func ceilingsFor(machines []model.Machine, used map[string]Usage, j model.Job, n model.Needs, vm bool, now time.Time) ceilings {
 	probe := n
 	probe.MemMB = 0
 	probe.Cores = 1
@@ -74,7 +87,11 @@ func ceilingsFor(machines []model.Machine, used map[string]Usage, j model.Job, n
 			hard = m.Docker.MemMB
 		}
 		best.hardMem = max(best.hardMem, hard)
-		if c := MemCeilingMB(m, used[m.Name], j); c > best.mem {
+		vmMB := 0
+		if vm {
+			vmMB = wslComesBackMB(m, used[m.Name])
+		}
+		if c := memCeilingMB(m, used[m.Name], j, vmMB); c > best.mem {
 			best.mem, best.memOn = c, m.Name
 		}
 		if c := bookableCores(m); c > best.cores {
@@ -88,16 +105,23 @@ func ceilingsFor(machines []model.Machine, used map[string]Usage, j model.Job, n
 // that could still run it with less.
 func (c ceilings) memShort(memMB int) bool { return memMB > c.mem && c.mem >= MinLearnedMemMB }
 
-// MemShort is the queued jobs in snap that no machine has the memory for now.
-// Whoever plans keeps since when that has been so without a break, and says it
-// with Job.MemShortSince: ClampNeeds shrinks a job only once it lasts.
-func MemShort(snap Snapshot) map[string]bool {
+// MemShort is the queued jobs in snap that no machine has the memory for now,
+// be it too little to run in at all. Whoever plans keeps since when that has
+// been so without a break, and says it with Job.MemShortSince: ClampNeeds
+// shrinks a job only once it lasts.
+func MemShort(snap Snapshot) map[string]bool { return memShortJobs(snap, true) }
+
+// MemShortWithoutVM is MemShort with no memory of a WSL VM counted as coming
+// back: jobs that wait for that too. Job.VMMemorySince says since when.
+func MemShortWithoutVM(snap Snapshot) map[string]bool { return memShortJobs(snap, false) }
+
+func memShortJobs(snap Snapshot, vm bool) map[string]bool {
 	used := UsageOf(snap.Machines, snap.Running, snap.History, snap.Now)
 	short := map[string]bool{}
 	for _, j := range snap.Queued {
 		n := EffectiveNeeds(j, snap.History)
 		machines, _, _ := machinesFor(snap, j, n, snap.Now)
-		if ceilingsFor(machines, used, j, n, snap.Now).memShort(n.MemMB) {
+		if best := ceilingsFor(machines, used, j, n, vm, snap.Now); best.memOn != "" && n.MemMB > best.mem {
 			short[j.ID] = true
 		}
 	}
@@ -110,7 +134,9 @@ func MemShort(snap Snapshot) map[string]bool {
 // needs unchanged and "" when something can fit them (or nothing is online to
 // judge by, or the best ceiling is too small to be worth running in).
 func ClampNeeds(machines []model.Machine, used map[string]Usage, j model.Job, n model.Needs, now time.Time) (model.Needs, string) {
-	best := ceilingsFor(machines, used, j, n, now)
+	// A VM that is never idle for long doesn't give its memory back.
+	waitedForVM := !j.VMMemorySince.IsZero() && now.Sub(j.VMMemorySince) >= VMMemoryWait
+	best := ceilingsFor(machines, used, j, n, !waitedForVM, now)
 	if best.memOn == "" {
 		return n, ""
 	}
@@ -124,7 +150,7 @@ func ClampNeeds(machines []model.Machine, used map[string]Usage, j model.Job, n 
 	if since.IsZero() {
 		since = j.CreatedAt
 	}
-	waited := !since.IsZero() && now.Sub(since) >= ClampAfter
+	waited := waitedForVM || !since.IsZero() && now.Sub(since) >= ClampAfter
 	// Takt's own guess for a job it has never seen, which the job didn't
 	// ask for, isn't worth waiting for: a first `takt run -- echo` on a
 	// small machine waited two minutes for 2 GB it never needed.

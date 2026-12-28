@@ -476,4 +476,14 @@ func TestTheProbeSaysWhetherWSLIsUp(t *testing.T) {
 	if !wslVMUp("windows") || wslVMUp("darwin") {
 		t.Errorf("after a use: Windows %v, Mac %v", wslVMUp("windows"), wslVMUp("darwin"))
 	}
+	// A WSL that doesn't answer is never stopped, and its last use is kept.
+	for ago, want := range map[time.Duration]bool{LinuxVMIdle: true, LinuxVMIdle + 10*time.Minute: false} {
+		at := time.Now().Add(-ago)
+		if err := os.Chtimes(lastActiveFile(), at, at); err != nil {
+			t.Fatal(err)
+		}
+		if got := wslVMUp("windows"); got != want {
+			t.Errorf("%s after its last use: up %v", ago, got)
+		}
+	}
 }

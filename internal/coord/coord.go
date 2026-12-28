@@ -131,6 +131,7 @@ type Coordinator struct {
 	runDone             map[string]chan struct{}                            // job attempt -> closed when the goroutine running it returns
 	following           map[string]int                                      // attempts whose run is followed to its end (followRun), by runKey
 	memShort            map[string]time.Time                                // queued job -> since when no machine has had memory for it, without a break
+	vmMemory            map[string]time.Time                                // the same, without the memory a WSL VM may give back
 	requeueing          map[string]string                                   // job -> why it waits: its stopped machine is still ending its last run
 	shedAt              map[string]time.Time                                // machine -> when Takt last sent a job back from it to free memory
 	stopFn              func(m model.Machine, jobID string)                 // tests replace stopping a job on a worker
@@ -1149,6 +1150,7 @@ func (c *Coordinator) scheduleTick() {
 				fmt.Fprintf(os.Stderr, "takt: job %s clamped on %s: %s\n", j.ID, act.Machine, act.ClampNote)
 			}
 			delete(c.memShort, j.ID) // back in the queue, it counts afresh
+			delete(c.vmMemory, j.ID)
 			j.State, j.Starting, j.Held, j.StopUnheard = model.StateRunning, true, false, false
 			if j.LinkWait != "" {
 				// Its machine is back (or another took it): no longer waiting.
@@ -2405,6 +2407,7 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 	for i := range queued {
 		queued[i].UnwaitedSince = c.restingSinceLocked(queued[i])
 		queued[i].MemShortSince = c.memShortSinceLocked(queued[i].ID, time.Now())
+		queued[i].VMMemorySince = c.vmMemory[queued[i].ID]
 	}
 	for i := range machines {
 		machines[i].LinkedSince = c.connectedAt[machines[i].Name]

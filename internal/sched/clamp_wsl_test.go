@@ -72,3 +72,41 @@ func TestALinuxVMStillUpHoldsMemoryThatComesBack(t *testing.T) {
 		})
 	}
 }
+
+// A VM that is never idle for long gives no memory back, and what isn't free
+// may be other programs' anyway. A job waits for it for VMMemoryWait, and then
+// gets what the machine has without it.
+func TestAJobDoesntWaitForAVMsMemoryForever(t *testing.T) {
+	now := time.Now()
+	m, j := wslPC(now)
+	m.LinuxVMUp = true
+	snap := Snapshot{Now: now, Machines: []model.Machine{m}, Queued: []model.Job{j}}
+	if MemShort(snap)["render"] || !MemShortWithoutVM(snap)["render"] {
+		t.Fatalf("short %v, without the VM %v", MemShort(snap), MemShortWithoutVM(snap))
+	}
+	j.MemShortSince, j.VMMemorySince = now, now.Add(-VMMemoryWait+time.Second)
+	waitsUnclamped(t, now, m, nil, j)
+	snap.Queued[0].MemShortSince, snap.Queued[0].VMMemorySince = now, now.Add(-VMMemoryWait)
+	if acts := Plan(snap); len(acts) != 1 || acts[0].Kind != ActionStart || acts[0].ClampMemMB != 6144 {
+		t.Errorf("after %s: %+v", VMMemoryWait, acts)
+	}
+	snap.Machines[0].MemAvailMB = 20000
+	if len(MemShortWithoutVM(snap)) != 0 {
+		t.Error("20000 MB free is short")
+	}
+}
+
+// Too little memory to run in at all is short of memory too: a machine that
+// swings around that doesn't have a job wait afresh each time.
+func TestNoMemoryAtAllIsNoBreakInAShortage(t *testing.T) {
+	now := time.Now()
+	m, j := wslPC(now)
+	m.MemAvailMB = 2000
+	if snap := (Snapshot{Now: now, Machines: []model.Machine{m}, Queued: []model.Job{j}}); !MemShort(snap)["render"] {
+		t.Error("2000 MB free is enough for 8 GB")
+	}
+	m.Online = false
+	if snap := (Snapshot{Now: now, Machines: []model.Machine{m}, Queued: []model.Job{j}}); MemShort(snap)["render"] {
+		t.Error("short of memory with no machine there")
+	}
+}

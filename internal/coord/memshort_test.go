@@ -164,3 +164,55 @@ func TestARetryElsewhereAsksForAllItsMemoryAgain(t *testing.T) {
 		t.Errorf("%s, clamped to %d MB: %s", got.State, got.MemClampMB, got.ClampNote)
 	}
 }
+
+// Container jobs that keep a PC's Linux VM busy, with a break now and then,
+// don't hold up a native job for ever: it waits for the VM's memory for
+// sched.VMMemoryWait in all, and its status shows no clamp until then.
+func TestAJobWaitsForAVMsMemoryOnlySoLong(t *testing.T) {
+	c, f, _ := shortFleet(t, 9000)
+	setVM := func(up bool) {
+		t.Helper()
+		m := model.Machine{Name: "gpubox", OS: "windows", Arch: "amd64", Online: true, Cores: 12, MemTotalMB: 32768, MemAvailMB: 9000, LinuxVMUp: up,
+			Features: []string{"windows", "amd64", "git", "powershell", "docker"}, Docker: &model.DockerEngine{Platform: "linux/amd64", CPUs: 12, MemMB: 16384}}
+		if err := c.store.UpsertMachine(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setVM(true)
+	j := queuedForAnHour(t, c)
+	j.SnapshotRef, j.Needs.Features = "refs/takt/snap-1", []string{"windows"}
+	if err := c.store.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	waitedFor := func(d time.Duration) {
+		t.Helper()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if _, ok := c.vmMemory[j.ID]; !ok {
+			t.Fatal("it isn't known to wait for the VM's memory")
+		}
+		c.vmMemory[j.ID] = time.Now().Add(-d)
+	}
+	c.scheduleTick()
+	waitsWhole(t, c, "the VM is up")
+	waitedFor(sched.VMMemoryWait - time.Minute)
+	setVM(false) // for a moment
+	c.scheduleTick()
+	waitsWhole(t, c, "the VM is down")
+	setVM(true)
+	c.scheduleTick()
+	waitsWhole(t, c, "the VM is up again")
+	c.mu.Lock()
+	since := time.Since(c.vmMemory[j.ID])
+	c.mu.Unlock()
+	if since < sched.VMMemoryWait-2*time.Minute {
+		t.Fatalf("the VM's break had it wait afresh: %s", since)
+	}
+	waitedFor(sched.VMMemoryWait)
+	c.scheduleTick()
+	got, _, _ := c.store.GetJob(j.ID)
+	if got.State != model.StateRunning || got.MemClampMB == 0 || got.MemClampMB >= 16384 {
+		t.Fatalf("after %s: %s with %d MB (%s)", sched.VMMemoryWait, got.State, got.MemClampMB, got.Reason)
+	}
+	startedTimes(t, f, 1)
+}

@@ -297,8 +297,8 @@ type Machine struct {
 	// VMJobsMeasured says JobsMemMB holds what each container job uses in
 	// the machine's Docker VM (a Mac), as Docker reports it.
 	VMJobsMeasured bool `json:"vm_jobs_measured,omitempty"`
-	// LinuxVMUp says that a Windows machine's Linux VM (WSL 2) runs, and holds
-	// memory that comes back once Takt stops it: a while after its last job.
+	// LinuxVMUp says that a Windows machine's Linux VM (WSL 2) runs, and may
+	// hold memory that comes back once Takt stops it: a while after its last job.
 	LinuxVMUp bool `json:"linux_vm_up,omitempty"`
 
 	// Data are the data sets it has whole, for jobs that need one.
@@ -1208,6 +1208,9 @@ type Job struct {
 	// needs, without a break (sched.MemShort). Filled in where jobs are placed
 	// and their waits worded, never stored. Zero: since it was queued.
 	MemShortSince time.Time `json:"-"`
+	// VMMemorySince is the same without the memory of a WSL VM, which may come
+	// back (sched.MemShortWithoutVM). Zero: it isn't known to wait for that.
+	VMMemorySince time.Time `json:"-"`
 
 	// LimitThere says that only its machine ends it at its time limit: a
 	// --here job that was out of sight, whose machine may have slept with it.

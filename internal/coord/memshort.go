@@ -11,16 +11,24 @@ import (
 // clamps once that has lasted (sched.ClampAfter). A job that finds enough, or
 // isn't in the queue, is forgotten and counts afresh.
 func (c *Coordinator) noteMemShortLocked(snap sched.Snapshot) {
-	short := sched.MemShort(snap)
-	since := make(map[string]time.Time, len(short))
+	short, forVM := sched.MemShort(snap), sched.MemShortWithoutVM(snap)
+	since, vmSince := make(map[string]time.Time, len(short)), make(map[string]time.Time, len(forVM))
 	for i, j := range snap.Queued {
 		at := c.memShortSinceLocked(j.ID, snap.Now)
 		snap.Queued[i].MemShortSince = at
 		if short[j.ID] {
 			since[j.ID] = at
 		}
+		// However often the VM starts and stops meanwhile, this goes on: no job
+		// waits for its memory longer than sched.VMMemoryWait.
+		if forVM[j.ID] {
+			if at = c.vmMemory[j.ID]; at.IsZero() {
+				at = snap.Now
+			}
+			snap.Queued[i].VMMemorySince, vmSince[j.ID] = at, at
+		}
 	}
-	c.memShort = since
+	c.memShort, c.vmMemory = since, vmSince
 }
 
 // memShortSinceLocked is since when queued job id has found too little memory:

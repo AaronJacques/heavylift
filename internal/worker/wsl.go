@@ -49,8 +49,16 @@ func linuxVMStateDir() string { return filepath.Join(paths.CacheDir(), "linux-vm
 func lastActiveFile() string { return filepath.Join(linuxVMStateDir(), "last-active") }
 
 // wslVMUp says whether the Linux VM of a machine with OS goos is a WSL distro
-// that Takt has started and not stopped yet (stopIdleLinuxVM).
-func wslVMUp(goos string) bool { return goos == "windows" && fileExists(lastActiveFile()) }
+// that Takt has started and not stopped yet (stopIdleLinuxVM). While WSL
+// doesn't answer Takt can't stop it: soon after LinuxVMIdle it counts as up no
+// more, so nobody waits for its memory. A job in it counts by itself.
+func wslVMUp(goos string) bool {
+	if goos != "windows" {
+		return false
+	}
+	info, err := os.Stat(lastActiveFile())
+	return err == nil && time.Since(info.ModTime()) < LinuxVMIdle+5*time.Minute
+}
 
 func touchLinuxVMActive() {
 	p := lastActiveFile()
