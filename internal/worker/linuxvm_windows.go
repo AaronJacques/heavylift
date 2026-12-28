@@ -29,7 +29,6 @@ import (
 
 	"takt.now/takt/internal/filelock"
 	"takt.now/takt/internal/model"
-	"takt.now/takt/internal/paths"
 )
 
 // A Windows machine runs Linux container jobs in Takt's own WSL 2 distro
@@ -418,12 +417,8 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 		return ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): " + err.Error()}
 	}
 	if len(req.Artifacts) > 0 {
-		// Where the coordinator collects artifacts from, as on any worker.
-		dir := filepath.Join(paths.CacheDir(), "worktrees", req.RepoID, req.JobID)
-		_ = os.RemoveAll(dir)
-		if os.MkdirAll(dir, 0o755) == nil {
-			vr.ArtifactsTo, _ = wslPath(dir)
-		}
+		// Where collectArtifacts looks first.
+		vr.ArtifactsTo, _ = wslPath(filepath.Join(JobRuntimeDir(req.JobID, req.Attempt), artifactsPack))
 	}
 	bin := "/usr/local/bin/takt"
 	if req.CanaryVersion != "" {

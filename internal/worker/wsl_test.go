@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -259,21 +260,23 @@ func TestWSLScripts(t *testing.T) {
 	}
 }
 
-func TestCopyArtifactsAndJobWorkDir(t *testing.T) {
-	src, dst := t.TempDir(), t.TempDir()
+func TestPackArtifactsAndJobWorkDir(t *testing.T) {
+	src := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(src, "out", "sub"), 0o755)
 	_ = os.WriteFile(filepath.Join(src, "out", "report.xml"), []byte("<ok/>"), 0o644)
 	_ = os.WriteFile(filepath.Join(src, "out", "sub", "x.log"), []byte("x"), 0o644)
 	_ = os.WriteFile(filepath.Join(src, "README"), []byte("r"), 0o644)
-	n, err := copyArtifacts(src, dst, []string{"out/*.xml", "out/sub/*", "missing/*", "../*"})
+	var out bytes.Buffer
+	n, err := packArtifacts(t.Context(), src, []string{"out/*.xml", "out/sub/*", "missing/*", "../*"}, func(string) bool { return false }, &out)
 	if err != nil || n != 2 {
 		t.Fatalf("%d %v", n, err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dst, "out", "report.xml")); string(b) != "<ok/>" {
-		t.Errorf("report %q", b)
+	_, got := packed(t, &out)
+	if got["out/report.xml"] != "<ok/>" {
+		t.Errorf("report %q", got["out/report.xml"])
 	}
-	if _, err := os.Stat(filepath.Join(dst, "README")); err == nil {
-		t.Error("copied what no pattern asked for")
+	if _, ok := got["README"]; ok || len(got) != 2 {
+		t.Errorf("packed what no pattern asked for: %q", got)
 	}
 	// It runs in the Linux VM; on Windows its paths are Windows' own.
 	cases := map[string]string{"": "/r", "pkg/a": filepath.Join("/r", "pkg", "a"), "../x": "/r", "..": "/r"}

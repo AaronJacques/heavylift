@@ -45,12 +45,12 @@ func vmMirror(t *testing.T) string {
 
 // In a Windows machine's WSL distro the job is checked out on the
 // distro's disk from the Windows mirror (seen through /mnt/c), runs in its
-// subfolder, its artifacts go back to the Windows checkout folder, and the
-// distro keeps no checkout.
+// subfolder, its artifacts go back in a pack in the attempt's runtime
+// directory on Windows, and the distro keeps no checkout.
 func TestVMJobChecksOutFromTheHostsMirrorAndCopiesArtifactsBack(t *testing.T) {
 	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
 	mirror := vmMirror(t)
-	artifacts := t.TempDir()
+	artifacts := filepath.Join(t.TempDir(), artifactsPack)
 	var ranIn, root string
 	old := runInContainerFn
 	runInContainerFn = func(_ context.Context, req ExecRequest, repoRoot string, _ io.Writer) ExecResult {
@@ -74,8 +74,13 @@ func TestVMJobChecksOutFromTheHostsMirrorAndCopiesArtifactsBack(t *testing.T) {
 	if ranIn != filepath.Join(root, "app") {
 		t.Errorf("ran in %q, checkout %q", ranIn, root)
 	}
-	if b, _ := os.ReadFile(filepath.Join(artifacts, "app", "out.txt")); string(b) != "built" {
-		t.Errorf("artifact %q; log %s", b, log.String())
+	if f, err := os.Open(artifacts); err != nil {
+		t.Errorf("no artifacts: %v; log %s", err, log.String())
+	} else {
+		defer f.Close()
+		if _, got := packed(t, f); got["app/out.txt"] != "built" {
+			t.Errorf("artifacts %q; log %s", got, log.String())
+		}
 	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Errorf("the checkout stayed: %v", err)
@@ -84,6 +89,171 @@ func TestVMJobChecksOutFromTheHostsMirrorAndCopiesArtifactsBack(t *testing.T) {
 	res = runVMJob(context.Background(), vmJobRequest{Request: ExecRequest{JobID: "j2", RepoID: "r1", SnapshotRef: "refs/takt/none"}, Mirror: mirror}, &log)
 	if res.ExitCode == 0 || !strings.HasPrefix(res.InfraError, "git checkout in the Linux VM: ") {
 		t.Errorf("%+v", res)
+	}
+}
+
+// vmJobMaking runs a job in the Linux VM whose container does work in the
+// checkout, and says where its artifacts go on the host.
+func vmJobMaking(ctx context.Context, t *testing.T, mirror, id string, patterns []string, work func(checkout string)) (pack, log string) {
+	t.Helper()
+	old := runInContainerFn
+	runInContainerFn = func(_ context.Context, _ ExecRequest, repoRoot string, _ io.Writer) ExecResult {
+		work(repoRoot)
+		return ExecResult{}
+	}
+	defer func() { runInContainerFn = old }()
+	run := runtimeDirOf(t, id, 0)
+	pack = filepath.Join(run, artifactsPack)
+	var out bytes.Buffer
+	res := runVMJob(ctx, vmJobRequest{
+		Request:     ExecRequest{JobID: id, RepoID: "r1", SnapshotRef: "refs/takt/snap-1", Artifacts: patterns, Container: &model.Container{}},
+		Mirror:      mirror,
+		ArtifactsTo: pack,
+	}, &out)
+	if res.ExitCode != 0 || res.InfraError != "" {
+		t.Fatalf("%+v %s", res, out.String())
+	}
+	return pack, out.String()
+}
+
+// runtimeDirOf makes the runtime directory of a job's attempt.
+func runtimeDirOf(t *testing.T, id string, attempt int) string {
+	t.Helper()
+	dir := JobRuntimeDir(id, attempt)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func writeTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for p, content := range files {
+		p = filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A job in a container of a Windows machine brought back no folder: only the
+// files its patterns named themselves were copied out of the distro. It gets
+// what a job natively on any machine gets.
+func TestAVMJobsArtifactsAreThoseOfANativeJob(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	mirror := vmMirror(t)
+	files := map[string]string{"out/m.txt": "m", "out/tb/train/events.1": "e", "out/with space/16:00.txt": "x", "other/n.txt": "n"}
+	work := func(checkout string) {
+		writeTree(t, checkout, files)
+		if err := os.MkdirAll(filepath.Join(checkout, "empty"), 0o755); err != nil {
+			t.Error(err)
+		}
+	}
+	const native = "20991231-000000-0000a17f"
+	work(filepath.Join(os.Getenv("TAKT_CACHE_DIR"), "worktrees", "r1", native))
+	collect := func(id string, patterns []string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := collectArtifacts("r1", id, "", patterns, &out); err != nil {
+			t.Fatal(err)
+		}
+		names, got := packed(t, &out)
+		for _, n := range names {
+			if got[n] != files[n] {
+				t.Errorf("%s is %q, want %q", n, got[n], files[n])
+			}
+		}
+		return strings.Join(names, ", ")
+	}
+	for i, c := range []struct{ patterns, want string }{
+		{"out/m.txt", "out/m.txt"},
+		{"out/tb/", "out/tb/train/events.1"},
+		{"out/tb", "out/tb/train/events.1"},
+		{"out/with space", "out/with space/16:00.txt"},
+		{"out/**", "out/m.txt, out/tb/train/events.1, out/with space/16:00.txt"},
+		{"out/*|out/m.txt|other", "out/m.txt, out/tb/train/events.1, out/with space/16:00.txt, other/n.txt"},
+		{"**/events.1", ""},
+		{"empty", ""},
+		{"../*", ""},
+	} {
+		patterns := strings.Split(c.patterns, "|")
+		id := "20991231-000000-0000a18" + strconv.Itoa(i)
+		_, log := vmJobMaking(context.Background(), t, mirror, id, patterns, work)
+		if got := collect(id, patterns); got != c.want {
+			t.Errorf("%s from the VM: %q, want %q", c.patterns, got, c.want)
+		}
+		if got := collect(native, patterns); got != c.want {
+			t.Errorf("%s natively: %q, want %q", c.patterns, got, c.want)
+		}
+		n := len(strings.Split(c.want, ", "))
+		if said := strings.Contains(log, "takt: copied "+strconv.Itoa(n)+" artifact file(s) out of the Linux VM"); said != (c.want != "") {
+			t.Errorf("%s: the log says %q", c.patterns, log)
+		}
+	}
+}
+
+// A job that was stopped or ran out of its time has no artifacts collected,
+// so its VM spends no time on them.
+func TestAStoppedVMJobPacksNoArtifacts(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	pack, log := vmJobMaking(ctx, t, vmMirror(t), "20991231-000000-0000a190", []string{"out/*"}, func(checkout string) {
+		writeTree(t, checkout, map[string]string{"out/m.txt": "m"})
+		cancel()
+	})
+	if left, _ := os.ReadDir(filepath.Dir(pack)); len(left) > 0 || strings.Contains(log, "artifact") {
+		t.Errorf("it left %v and said %q", left, log)
+	}
+}
+
+// Artifacts that can't all be read come back as none, as they do natively,
+// and the log says why.
+func TestAHalfPackIsNoArtifact(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	const id = "20991231-000000-0000a191"
+	pack, log := vmJobMaking(context.Background(), t, vmMirror(t), id, []string{"out"}, func(checkout string) {
+		writeTree(t, checkout, map[string]string{"out/a.txt": "a", "out/b.txt": "b"})
+		if err := os.Chmod(filepath.Join(checkout, "out", "b.txt"), 0); err != nil {
+			t.Error(err)
+		}
+	})
+	if left, _ := os.ReadDir(filepath.Dir(pack)); len(left) > 0 || !strings.Contains(log, "takt: copying artifacts out of the Linux VM: ") || !strings.Contains(log, "b.txt") {
+		t.Errorf("it left %v and said %q", left, log)
+	}
+	var out bytes.Buffer
+	if err := collectArtifacts("r1", id, "", []string{"out"}, &out); err != nil || out.Len() > 0 {
+		t.Errorf("%d bytes came back: %v", out.Len(), err)
+	}
+}
+
+// What an earlier attempt packed is never the result of a later one.
+func TestALaterAttemptHidesAnOldPack(t *testing.T) {
+	t.Setenv("TAKT_CACHE_DIR", t.TempDir())
+	const id = "20991231-000000-0000a192"
+	vmJobMaking(context.Background(), t, vmMirror(t), id, []string{"out"}, func(checkout string) {
+		writeTree(t, checkout, map[string]string{"out/a.txt": "the first attempt's"})
+	})
+	collected := func() int {
+		t.Helper()
+		var out bytes.Buffer
+		if err := collectArtifacts("r1", id, "", []string{"out"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Len()
+	}
+	if collected() == 0 {
+		t.Fatal("nothing came back from the first attempt")
+	}
+	runtimeDirOf(t, id, 1)
+	if n := collected(); n > 0 {
+		t.Errorf("%d bytes came back from the first attempt after the second", n)
 	}
 }
 

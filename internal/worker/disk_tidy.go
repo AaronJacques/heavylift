@@ -53,7 +53,8 @@ func lockFile(path string) func() {
 // checkoutItems: each job's checkout of its snapshot (worktrees/<repo>/<job>)
 // and its attempts' runtime directories (their log and result). Nothing
 // reads them once the job has ended and its artifacts went back, so a
-// checkout goes checkoutMaxAge after the job ended and a runtime directory
+// checkout goes checkoutMaxAge after the job ended, as do the artifacts its
+// Linux VM packed into a runtime directory, and the directory itself
 // jobRecordMaxAge after, sooner under pressure, least recently used first.
 // A directory leaves an empty mark behind (removeRecord), for as long again.
 // Never while an attempt of the job runs, nor within recentlyUsed of its end.
@@ -170,6 +171,11 @@ func (e *tidyEnv) checkoutItems(ctx context.Context) []tidyItem {
 			continue
 		}
 		for _, dir := range j.dirs {
+			for _, pack := range []string{artifactsPack, artifactsPack + ".tmp"} {
+				if p := filepath.Join(dir, pack); fileExists(p) {
+					add(p, "the artifacts of job "+id+" ("+filepath.Base(dir)+")", j.ended, checkoutMaxAge, removeCache)
+				}
+			}
 			add(dir, "the record of job "+id+" ("+filepath.Base(dir)+")", j.ended, jobRecordMaxAge, removeRecord)
 		}
 	}

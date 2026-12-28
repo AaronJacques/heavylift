@@ -2,6 +2,7 @@ package worker
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -952,35 +953,58 @@ func receiveSnapshot(repoID string, refs []string, stdin io.Reader) error {
 	return nil
 }
 
+// artifactsPack is the file in an attempt's runtime directory that holds the
+// artifacts its Linux VM packed. It isn't in the checkout: a native job could
+// leave one there, with files nobody asked for.
+const artifactsPack = "artifacts.tgz"
+
 // collectArtifacts writes a gzipped tar of the files matching patterns in
-// a job's checkout (or workDir) to out, but none from its data folders and
-// none that a link leads out of the checkout for.
+// a job's checkout (or workDir) to out, but none from its data folders. A job
+// whose checkout was in the Linux VM has its pack from there already.
 func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.Writer) error {
 	dir := workDir
-	if repoID != "" && jobID != "" {
-		dir = filepath.Join(paths.CacheDir(), "worktrees", repoID, jobID)
-	}
-	root, err := os.OpenRoot(dir)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	var files []string
-	seen := map[string]bool{}
 	var data []fs.FileInfo
 	if repoID != "" && jobID != "" {
+		if run, last := lastAttempt(jobRuntimeDirs(sanitizeUnit(jobID), -1)); last >= 0 {
+			f, err := os.Open(filepath.Join(run, artifactsPack))
+			if err == nil {
+				defer f.Close()
+				_, err = io.Copy(out, f)
+				return err
+			}
+			if !os.IsNotExist(err) {
+				return err
+			}
+		}
+		dir = filepath.Join(paths.CacheDir(), "worktrees", repoID, jobID)
 		data = keptData(jobID)
 	}
-	isData := func(folder string) bool {
+	_, err := packArtifacts(context.Background(), dir, patterns, func(folder string) bool {
 		if len(data) == 0 {
 			return false
 		}
 		info, err := os.Stat(folder)
 		return err == nil && slices.ContainsFunc(data, func(d fs.FileInfo) bool { return os.SameFile(d, info) })
+	}, out)
+	return err
+}
+
+// packArtifacts writes a gzipped tar of the files under dir that patterns
+// match, a folder's files all of them, to out, and says how many: nothing
+// at all for none. It leaves out the folders isData says are a job's data,
+// and what a link leads out of dir for. It stops between two files once ctx
+// ends.
+func packArtifacts(ctx context.Context, dir string, patterns []string, isData func(folder string) bool, out io.Writer) (int, error) {
+	root, err := os.OpenRoot(dir)
+	if os.IsNotExist(err) {
+		return 0, nil
 	}
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	var files []string
+	seen := map[string]bool{}
 	add := func(p string) {
 		if rel, err := filepath.Rel(dir, p); err == nil && !strings.HasPrefix(rel, "..") && !seen[rel] {
 			seen[rel] = true
@@ -988,6 +1012,9 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 		}
 	}
 	for _, p := range patterns {
+		if c := filepath.Clean(p); c == ".." || strings.HasPrefix(c, ".."+string(filepath.Separator)) {
+			continue // "../*" matches dir itself too
+		}
 		matches, _ := filepath.Glob(filepath.Join(dir, p))
 		for _, m := range matches {
 			rel, err := filepath.Rel(dir, m)
@@ -1025,26 +1052,49 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 		}
 	}
 	if len(files) == 0 {
-		return nil
+		return 0, nil
 	}
-	gz := gzip.NewWriter(out)
+	// gzip writes a few hundred bytes at a time, each a call to Windows when
+	// out is a file there and this the Linux VM.
+	buf := bufio.NewWriterSize(out, 256<<10)
+	gz := gzip.NewWriter(buf)
 	tw := tar.NewWriter(gz)
 	for _, rel := range files {
-		data, err := root.ReadFile(rel)
-		if err != nil {
-			return err
+		if err := ctx.Err(); err != nil {
+			return 0, err
 		}
-		if err := tw.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel), Mode: 0o644, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
-			return err
-		}
-		if _, err := tw.Write(data); err != nil {
-			return err
+		if err := packFile(tw, root, rel); err != nil {
+			return 0, err
 		}
 	}
 	if err := tw.Close(); err != nil {
+		return 0, err
+	}
+	if err := gz.Close(); err != nil {
+		return 0, err
+	}
+	return len(files), buf.Flush()
+}
+
+// packFile streams the file at rel in root to tw, as large as it is when it
+// is opened: something the job left running may still write to it.
+func packFile(tw *tar.Writer, root *os.Root, rel string) error {
+	f, err := root.Open(rel)
+	if err != nil {
 		return err
 	}
-	return gz.Close()
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel), Mode: 0o644, Size: st.Size(), Typeflag: tar.TypeReg}); err != nil {
+		return err
+	}
+	if _, err := io.CopyN(tw, f, st.Size()); err != nil {
+		return fmt.Errorf("read %s: %w", rel, err)
+	}
+	return nil
 }
 
 // AgentProgram is the takt the coding agents run, for their MCP server and

@@ -126,6 +126,38 @@ func TestJobCheckoutsGoOnceTheJobEndedAndAged(t *testing.T) {
 	}
 }
 
+// The artifacts a Linux VM packed into a job's record go with the checkouts,
+// a day after the job, not with the record: they can be gigabytes.
+func TestPackedArtifactsGoWithTheCheckouts(t *testing.T) {
+	jobs, now := t.TempDir(), time.Now()
+	record := func(job string, age time.Duration) (dir string) {
+		dir = filepath.Join(jobs, job+"-r0")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"result.json", artifactsPack, artifactsPack + ".tmp"} {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Chtimes(filepath.Join(dir, f), now.Add(-age), now.Add(-age))
+		}
+		return dir
+	}
+	yesterday, ended := record("20261129-100000-bbbbbbbb", 30*time.Hour), record("20261130-100000-cccccccc", 5*time.Hour)
+	e := &tidyEnv{now: now, root: t.TempDir(), jobs: jobs, cacheDisk: fakeDisk(50*gb, 100*gb, 0)}
+	runTidy(t.Context(), []tidyStep{{list: e.checkoutItems}}, &bytes.Buffer{})
+	for p, want := range map[string]bool{
+		filepath.Join(yesterday, artifactsPack):        false,
+		filepath.Join(yesterday, artifactsPack+".tmp"): false,
+		filepath.Join(yesterday, "result.json"):        true,
+		filepath.Join(ended, artifactsPack):            true,
+	} {
+		if fileExists(p) != want {
+			t.Errorf("%s: there %v, want %v", p, !want, want)
+		}
+	}
+}
+
 // A mirror nothing shipped to or checked out of for two weeks goes, as the
 // stores worktrees had of their own before they shared their repository's
 // do; under pressure a younger one goes too, but never one with a checkout

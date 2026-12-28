@@ -87,9 +87,11 @@ Flags on the command line win over a job's keys. `--feature`, `--env`, `--artifa
 
 ## Artifacts
 
-`artifacts` and `--artifact` take paths, globs and folders, relative to the folder the job was submitted from. A folder brings back every file in it, however deep. `**` goes no deeper than `*`, so name the folder instead.
+`artifacts` and `--artifact` take paths, globs and folders, relative to the folder the job was submitted from. A folder brings back every file in it, however deep. `**` goes no deeper than `*`, so name the folder instead. An empty folder doesn't come back.
 
 A link comes back as the file it leads to, when that file is in the checkout. A link that leads out of the checkout brings nothing back, and neither does one with an absolute path, wherever it leads.
+
+Bring back results, not data sets: the coordinator holds all of a job's artifacts in memory, twice for a job from a subfolder, until they are written.
 
 ## Build against another local repository
 

@@ -161,8 +161,9 @@ type vmJobRequest struct {
 	// Mirror is the host's mirror of the job's repository as the VM sees it:
 	// the VM checks the job out on its own disk from it (Windows).
 	Mirror string `json:"mirror,omitempty"`
-	// ArtifactsTo is the host's checkout folder as the VM sees it: the files
-	// the job declares as artifacts are copied there after it runs.
+	// ArtifactsTo is a file on the host as the VM sees it, artifactsPack in
+	// the attempt's runtime directory: the VM packs what the job declares as
+	// artifacts there after it runs (Windows).
 	ArtifactsTo string `json:"artifacts_to,omitempty"`
 	// WSL says the VM is a Windows machine's WSL 2 distro: a job that asks
 	// for a GPU gets it the way WSL shows it (wslgpu.go).
@@ -229,38 +230,6 @@ func jobWorkDir(root, sub string) string {
 		return filepath.Join(root, s)
 	}
 	return root
-}
-
-// copyArtifacts copies the regular files under src that patterns match to
-// the same relative paths under dst, and says how many it copied.
-func copyArtifacts(src, dst string, patterns []string) (int, error) {
-	n := 0
-	for _, p := range patterns {
-		matches, _ := filepath.Glob(filepath.Join(src, p))
-		for _, m := range matches {
-			st, err := os.Stat(m)
-			if err != nil || !st.Mode().IsRegular() {
-				continue
-			}
-			rel, err := filepath.Rel(src, m)
-			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				continue
-			}
-			data, err := os.ReadFile(m)
-			if err != nil {
-				return n, err
-			}
-			to := filepath.Join(dst, rel)
-			if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-				return n, err
-			}
-			if err := os.WriteFile(to, data, 0o644); err != nil {
-				return n, err
-			}
-			n++
-		}
-	}
-	return n, nil
 }
 
 // WSL's root filesystem for Takt's distro: Alpine's minimal one, about

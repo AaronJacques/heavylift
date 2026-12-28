@@ -670,7 +670,7 @@ func stopIdleLinuxVM() {
 // one container job the host handed over on stdin. A Mac shares its
 // checkout into the VM; a Windows machine names its mirror instead, and
 // the job is checked out here, on the VM's own disk, and its artifacts
-// copied back.
+// packed into a file of the host's.
 func runVMContainer() int {
 	var vr vmJobRequest
 	raw, err := io.ReadAll(os.Stdin)
@@ -699,7 +699,8 @@ func runVMContainer() int {
 }
 
 // runVMJob runs vr's job in its container, checking it out first when the
-// host named its mirror, and copies its artifacts back after.
+// host named its mirror, and packs its artifacts for the host after. That
+// comes last: whoever says how the job ended says its pack is there.
 func runVMJob(ctx context.Context, vr vmJobRequest, out io.Writer) ExecResult {
 	ownedVM = true
 	var data jobData
@@ -738,15 +739,40 @@ func runVMJob(ctx context.Context, vr vmJobRequest, out io.Writer) ExecResult {
 		}
 	}
 	res := runInContainerFn(ctx, req, repoRoot, out)
-	if vr.ArtifactsTo != "" && len(req.Artifacts) > 0 {
+	// A job that was stopped, or ran out of its time, has none collected.
+	if vr.ArtifactsTo != "" && len(req.Artifacts) > 0 && ctx.Err() == nil {
 		// Patterns are from the job's root, as the coordinator collects them.
-		if n, err := copyArtifacts(jobRootOf(repoRoot, req), vr.ArtifactsTo, req.Artifacts); err != nil {
+		if n, err := packArtifactsTo(ctx, vr.ArtifactsTo, jobRootOf(repoRoot, req), req.Artifacts); err != nil {
 			fmt.Fprintf(out, "takt: copying artifacts out of the Linux VM: %v\n", err)
 		} else if n > 0 {
 			fmt.Fprintf(out, "takt: copied %d artifact file(s) out of the Linux VM\n", n)
 		}
 	}
 	return res
+}
+
+// packArtifactsTo packs the files under dir that patterns match into the
+// file to, which is there only once it is whole, and only with a file in it.
+// The names in it never touch the host's own disk, where Windows would refuse
+// some and take A.txt and a.txt for one.
+func packArtifactsTo(ctx context.Context, to, dir string, patterns []string) (n int, err error) {
+	tmp := to + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	// Its data isn't in the checkout: a container has it mounted.
+	n, err = packArtifacts(ctx, dir, patterns, func(string) bool { return false }, f)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && n > 0 {
+		err = os.Rename(tmp, to)
+	}
+	if err != nil || n == 0 {
+		_ = os.Remove(tmp)
+	}
+	return n, err
 }
 
 // The most the check's download and its run take.
