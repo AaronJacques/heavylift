@@ -109,7 +109,7 @@ RUN npx -y playwright@1.56.1 install --with-deps chromium \
 
 The image is built as root, and the job runs as another user with a home and a cache of its own. What the build puts in root's home, as many installers do, isn't there for the job: give such a tool a folder everybody can read, as here. Take the version of Playwright from the project's lockfile, since each one looks for its own browser.
 
-**Native**, without an image, is for what containers can't do: a Windows or macOS program, or its graphics driver. Such a job uses the tools installed on that machine, as an account there and without the image's walls, so only trusted code belongs in it. `isolation: native` with `runs-on: windows` or `darwin` asks for it, and the machine's owner has to have the tools there. `prepare` doesn't run in Windows jobs: call a script that does it. The sandboxed ways are in [Run Windows and macOS jobs](/windows-and-macos/).
+**Native**, without an image, is for what containers can't do: a Windows or macOS program, or its graphics driver. Such a job uses the tools installed on that machine, as an account there and without the image's walls, so only trusted code belongs in it. `isolation: native` with `runs-on: windows` or `darwin` asks for it, and the machine's owner has to have the tools there. `prepare` doesn't run in Windows jobs: call a script that does it. On Windows, text files may arrive [with CRLF line endings](/windows-and-macos/#windows). The sandboxed ways are in [Run Windows and macOS jobs](/windows-and-macos/).
 
 More on images: [Project images](/images/).
 
