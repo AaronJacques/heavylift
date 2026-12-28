@@ -172,7 +172,7 @@ exclude:
   - "!/README.md.orig"   # the owner lets this file go
 ```
 
-**With it the owner lets the file itself go, with whatever it holds.** Takt sends it from wherever there is one, today or later: from another branch, after a merge, or from a submodule. Below an excluded folder the file still stays here with what it holds now, and only what it held before may go under another name. `takt doctor` names every file that an entry with `!` lets go, a `.env.example` after `".env*"` too, and `takt run` names the first 20.
+**With it the owner lets the file itself go, with whatever it holds.** Takt sends it from wherever there is one, today or later: from another branch, after a merge, or from a submodule. Below an excluded folder the file still stays here with what it holds now, and only what it held before may go under another name. `takt doctor` names every file that an entry with `!` lets go, a `.env.example` after `".env*"` too. `takt run` names 20 of them, first those that an entry has by their own path.
 
 | The clone | What Takt can compare with |
 | :--- | :--- |
@@ -194,7 +194,7 @@ exclude:
   - prod.json
 ```
 
-An entry with `!` counts against another list only when it repeats that list's entry word for word. Every file that is sent this way is named by `takt run`, the job's log and `takt doctor`. So an exception for one file, `"!test/dev.pem"` after `"*.pem"`, needs `"!*.pem"` as the first entry too, as long as another branch has `"*.pem"` without the exception.
+An entry with `!` counts against another list only when it repeats that list's entry word for word. `takt doctor` names every file that is sent this way, `takt run` and the job's log the first 20. So an exception for one file, `"!test/dev.pem"` after `"*.pem"`, needs `"!*.pem"` as the first entry too, as long as another branch has `"*.pem"` without the exception.
 
 There is no option or variable for it. To end `exclude` altogether, remove it from every branch and worktree, run `git fetch --prune`, and delete the file that the coordinator's refusal names. When a branch that nobody can change still has the list, keep `exclude` with only its entries, each with `!`: jobs then get every file, still without the history. Once that branch is gone, `takt run` and `takt doctor` say that `exclude` can go too. Whoever still has the branch in their clone runs `git fetch --prune` first.
 

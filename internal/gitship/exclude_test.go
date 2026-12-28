@@ -680,6 +680,7 @@ func TestAnEntryThatLetsAFileGoIsTold(t *testing.T) {
 		{"prod.json !/prod.json /prod.json", "[]"},
 		{"!prod.json", "[]"}, // nothing here keeps it
 		{"keys/ !keys/a.pem", "[]"},
+		{".env* *.json !.env* !/prod.json", "[{prod.json !/prod.json} {.env !.env*} {.env.example !.env*}]"}, // first its very path
 	} {
 		s, err := TakeSnapshot(dir, Excludes{{File: "takt.yml", Patterns: strings.Fields(c.list)}})
 		if got := fmt.Sprint(s.Let); err != nil || got != c.want {

@@ -819,13 +819,14 @@ func notCompared(repoRoot string, err error) error {
 type LetGo struct{ Path, Entry string }
 
 // letGo finds the files among paths, which travel, that e would keep here but
-// for an entry of its own that starts with !.
+// for an entry of its own that starts with !. First those that an entry has by
+// their own path, as takt run names only some.
 func (e Excludes) letGo(paths []string) ([]LetGo, error) {
 	back := func(p string) bool { return strings.HasPrefix(p, "!") }
 	if !slices.ContainsFunc(e, func(r ExcludeRule) bool { return slices.ContainsFunc(r.Patterns, back) }) {
 		return nil, nil
 	}
-	by := map[string]string{}
+	by, own := map[string]string{}, map[string]bool{}
 	err := e.eachRule(paths, func(r ExcludeRule, n *nameSet) error {
 		named, err := n.match(slices.DeleteFunc(slices.Clone(r.Patterns), back))
 		if err != nil {
@@ -842,17 +843,27 @@ func (e Excludes) letGo(paths []string) ([]LetGo, error) {
 			for f := range one {
 				if named[f] {
 					delete(named, f)
-					by[f] = p
+					by[f], own[f] = p, r.hasPath(p, f)
 				}
 			}
 		}
 		return nil
 	})
 	var out []LetGo
-	for _, f := range slices.Sorted(maps.Keys(by)) {
-		out = append(out, LetGo{f, by[f]})
+	for _, first := range []bool{true, false} {
+		for _, f := range slices.Sorted(maps.Keys(by)) {
+			if own[f] == first {
+				out = append(out, LetGo{f, by[f]})
+			}
+		}
 	}
 	return out, err
+}
+
+// hasPath says whether entry, which starts with !, is no more than the path of
+// the repository's file f.
+func (r ExcludeRule) hasPath(entry, f string) bool {
+	return fold(strings.TrimPrefix(entry[1:], "/")) == fold(path.Join(r.Prefix, f))
 }
 
 // twin is a file that would travel with the content of one that stays.
@@ -893,9 +904,9 @@ func (e Excludes) refuse(twins []twin) error {
 			if len(hit) == 0 {
 				break
 			}
-			if name, back := strings.CutPrefix(p, "!"); back {
+			if strings.HasPrefix(p, "!") {
 				for f := range hit {
-					let[f] = let[f] || fold(strings.TrimPrefix(name, "/")) == fold(path.Join(r.Prefix, f))
+					let[f] = let[f] || r.hasPath(p, f)
 				}
 				continue
 			}
