@@ -85,7 +85,7 @@ func artifactNames(data []byte) (names, gits []string, err error) {
 		names = append(names, rel)
 		return nil
 	}, func(git string) error {
-		gits = append(gits, git)
+		gits = append(gits, filepath.ToSlash(git)) // for people, as they write artifacts
 		return nil
 	})
 	return names, gits, err

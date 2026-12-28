@@ -67,7 +67,8 @@ func TestArtifactsNeverReplaceTheRepository(t *testing.T) {
 						checkout := filepath.Join(paths.CacheDir(), "worktrees", j.RepoID, j.ID)
 						_ = os.RemoveAll(checkout)
 						t.Cleanup(func() { _ = os.RemoveAll(checkout) })
-						gitIn(t, t.TempDir(), "clone", "-q", "--no-hardlinks", app, checkout)
+						// With app's line endings: Git for Windows would give the clone others.
+						gitIn(t, t.TempDir(), "clone", "-q", "--no-hardlinks", "-c", "core.autocrlf=false", app, checkout)
 						gitIn(t, checkout, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "the job's own")
 						gitIn(t, checkout, "config", "core.pager", "touch run-by-the-job")
 						write(t, checkout, map[string]string{"result.txt": "made", "app/result.txt": "made", "app/lib/.git/config": "the job's"})
