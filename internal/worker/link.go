@@ -501,7 +501,6 @@ func runServe() int {
 	}
 	go keepAwake(ctx)
 	go watchForWake(ctx)
-	go jobsAwake.keep(ctx)   // Windows stays awake until a job's result is with the coordinator
 	go watchLid(ctx, cfg)    // a closed lid wins over jobs (a Windows laptop)
 	go watchSleep(ctx, cfg)  // its jobs move before the machine sleeps (Linux)
 	go keepMacImages(ctx)    // a Mac downloads the VM images it runs jobs in
@@ -524,7 +523,7 @@ func runServe() int {
 	}
 	rememberLink(&cfg, linkConfigPath(), logf)
 	logf("takt worker: %s connecting to %s", cfg.Name, strings.Join(cfg.Addresses(), ", "))
-	err = link.Serve(ctx, cfg, hello, Handler(cfg.Name), logf)
+	err = link.Serve(ctx, cfg, hello, serveCalls(ctx, cfg.Name), logf)
 	if ctx.Err() != nil && !goodbyeSent.Load() && systemShuttingDown() {
 		sayGoodbye(cfg)
 	}

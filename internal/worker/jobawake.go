@@ -71,13 +71,14 @@ func (r jobRun) needsAwake(now time.Time) bool {
 // jobHold is the worker's hold for the jobs here.
 type jobHold struct {
 	mu        sync.Mutex
-	on        bool // it is a Windows worker's: Linux and Macs have their own ways
+	on        bool          // it is a Windows worker's: Linux and Macs have their own ways
+	every     time.Duration // how often keep looks
 	hold      func() (release func())
 	release   func() // nil while it holds nothing
 	collected map[string]time.Time
 }
 
-var jobsAwake = &jobHold{on: runtime.GOOS == "windows", hold: holdAwakeWhile}
+var jobsAwake = &jobHold{on: runtime.GOOS == "windows", every: 10 * time.Second, hold: holdAwakeWhile}
 
 // keep looks every few seconds whether the hold is still needed, and at once
 // for the jobs an earlier worker left.
@@ -85,7 +86,7 @@ func (h *jobHold) keep(ctx context.Context) {
 	if !h.on {
 		return
 	}
-	t := time.NewTicker(10 * time.Second)
+	t := time.NewTicker(h.every)
 	defer t.Stop()
 	for {
 		h.look(time.Now())

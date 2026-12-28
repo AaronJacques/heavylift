@@ -25,6 +25,13 @@ func Handler(name string) http.Handler {
 	return link.Handler(Calls(name))
 }
 
+// serveCalls is Handler for the worker service, which has the jobs of these
+// calls hold Windows awake until ctx ends.
+func serveCalls(ctx context.Context, name string) http.Handler {
+	go jobsAwake.keep(ctx)
+	return Handler(name)
+}
+
 // Calls are what the coordinator asks of the worker named name over its
 // link. They run in the worker's own process; a job's runner is the one
 // thing started apart, so the job outlives a worker restart.
