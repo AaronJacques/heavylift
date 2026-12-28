@@ -144,7 +144,8 @@ func TestDashboardMobileNoHorizontalOverflow(t *testing.T) {
 	dozing := model.Machine{
 		Name: "dozing", OS: "linux", Arch: "amd64", Cores: 4, MemTotalMB: 16000, MemAvailMB: 12000,
 		Online: true, LastProbeAt: now, AsleepSince: now.Add(-10 * time.Second),
-		Power: &power.Info{Wakeable: true, CanSuspend: true}, AutoSleep: true,
+		// On the coordinator's network, so Takt can wake it and jobs wait for it.
+		Power: &power.Info{Wakeable: true, CanSuspend: true, MAC: "30:c5:99:a8:ed:45", Broadcast: "192.168.1.255"}, AutoSleep: true,
 	}
 	_ = c.store.UpsertMachine(dozing)
 	// A FileVault Mac that shut down: off, or at its login, which Takt can't
@@ -248,6 +249,7 @@ func TestDashboardMobileNoHorizontalOverflow(t *testing.T) {
 	// fit neither wait for the same room, which the queue says once.
 	_ = c.store.UpsertMachine(model.Machine{Name: "tower", Hostname: "tower", Coordinator: true, OS: "linux", Arch: "amd64",
 		Online: true, Cores: 4, CPUUsePct: 90, MemTotalMB: 16384, MemAvailMB: 12000, Features: []string{"linux"},
+		Power:  &power.Info{Broadcast: "192.168.1.255"},
 		Docker: &model.DockerEngine{Platform: "linux/amd64", CPUs: 4, MemMB: 16384}})
 	shared := []struct {
 		id, kind, who, dir, project string
