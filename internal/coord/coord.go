@@ -1427,7 +1427,10 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		// said it had no run of it. One that reached it since (a dev server
 		// holding its port) stops before this attempt starts, rather than
 		// when the reaper finds it.
-		_ = c.stopAttemptOn(ctx, m, j)
+		if err := c.stopAttemptOn(ctx, m, j); err != nil && !link.LinkFailed(err) {
+			c.requeue(j.ID, m, "an earlier start of this job may still run on "+m.Name+"; back to the queue", RequeueStopWait)
+			return
+		}
 	}
 	if err := c.remoteFor(m).StartDetachedJob(ctx, req); err != nil {
 		switch {

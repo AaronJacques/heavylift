@@ -271,3 +271,28 @@ func TestASilentStopEndsWithAClosedLidsLink(t *testing.T) {
 	d.drop()
 	startedTimes(t, d.other, 1)
 }
+
+// A job whose earlier start may still run on its machine doesn't start there
+// beside it: a link that broke then brings it back to the same machine, where
+// Takt stops what came of that start first.
+func TestAnUnsureStopBeforeAStartHoldsIt(t *testing.T) {
+	setFor(t, &StopAgainWait, 200*time.Millisecond)
+	f := newFakeWorker()
+	f.onStop = func(context.Context) error { return errors.New(vmSilent) }
+	c := aloneCoordinator(t, t.TempDir())
+	j := shippedJob()
+	j.ID, j.State, j.CreatedAt, j.LinkRequeues, j.LinkFailedSince = jobB, model.StateQueued, time.Now(), 1, time.Now()
+	j.LogPath = t.TempDir() + "/job.log"
+	if err := c.store.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	linkWorkerCalls(t, c, "win-pc", false, f.calls("win-pc"))
+	d := deadLink{c: c, host: f, name: "win-pc", j: j}
+	d.unsure(t, vmSilent)
+	time.Sleep(5 * StopAgainWait)
+	if s := f.starts(); len(s) != 0 {
+		t.Fatalf("started %v", s)
+	}
+	d.answer(nil)
+	startedTimes(t, f, 1)
+}
