@@ -239,7 +239,7 @@ func TestTheWorkerItselfLooksWhetherItsJobsNeedWindows(t *testing.T) {
 		return func() { let <- struct{}{} }
 	}
 	attemptOf(t, ExecRequest{JobID: id}, os.Getpid(), time.Time{}) // an earlier worker's
-	serveCalls(t.Context(), "win-pc")
+	Handler(t.Context(), "win-pc")
 	within := func(c chan struct{}, what string) {
 		t.Helper()
 		select {

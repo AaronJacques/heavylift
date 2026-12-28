@@ -7,7 +7,7 @@ import (
 )
 
 func TestWorkerAcceptsOnlyTheCallProtocol(t *testing.T) {
-	h := Handler("test")
+	h := Handler(t.Context(), "test")
 	for path, want := range map[string]int{"/exec": http.StatusNotFound, "/call": http.StatusForbidden} {
 		r := httptest.NewRequest(http.MethodPost, path, nil)
 		r.Header.Set("X-Takt-Args", `["unknown"]`)

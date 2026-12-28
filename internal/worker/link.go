@@ -523,7 +523,7 @@ func runServe() int {
 	}
 	rememberLink(&cfg, linkConfigPath(), logf)
 	logf("takt worker: %s connecting to %s", cfg.Name, strings.Join(cfg.Addresses(), ", "))
-	err = link.Serve(ctx, cfg, hello, serveCalls(ctx, cfg.Name), logf)
+	err = link.Serve(ctx, cfg, hello, Handler(ctx, cfg.Name), logf)
 	if ctx.Err() != nil && !goodbyeSent.Load() && systemShuttingDown() {
 		sayGoodbye(cfg)
 	}

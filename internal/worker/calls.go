@@ -20,16 +20,11 @@ import (
 // coordinator and the worker are the same build, so it is a bug.
 var errArgs = errors.New("wrong arguments")
 
-// Handler serves the coordinator's calls to the worker named name.
-func Handler(name string) http.Handler {
-	return link.Handler(Calls(name))
-}
-
-// serveCalls is Handler for the worker service, which has the jobs of these
-// calls hold Windows awake until ctx ends.
-func serveCalls(ctx context.Context, name string) http.Handler {
+// Handler serves the coordinator's calls to the worker named name, and has the
+// jobs of these calls hold Windows awake until ctx ends.
+func Handler(ctx context.Context, name string) http.Handler {
 	go jobsAwake.keep(ctx)
-	return Handler(name)
+	return link.Handler(Calls(name))
 }
 
 // Calls are what the coordinator asks of the worker named name over its
