@@ -5,7 +5,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,21 +24,6 @@ import (
 // asks: wait longer, stop them to run again after the move (requeue), or
 // leave them running outside Takt. Either way the coordinator learns what
 // became of each (sysinstall.MovedJob), so no job just vanishes.
-
-// moveFlags are takt setup's and takt system install's flags for it.
-type moveFlags struct {
-	running   *string
-	wait      *time.Duration
-	copyCache *bool
-}
-
-func addMoveFlags(fs *flag.FlagSet) moveFlags {
-	return moveFlags{
-		running:   fs.String("running", "", "Jobs still running in your per-user install after --wait: requeue (stop them, they run again after the move), leave (they run on outside Takt), or wait (longer); asked on a terminal, else requeue"),
-		wait:      fs.Duration("wait", 10*time.Minute, "How long the move waits for jobs running in your per-user install to finish"),
-		copyCache: fs.Bool("copy-cache", false, "Copy your per-user install's cache when it can be neither moved nor copied by reflinks (another file system), without asking"),
-	}
-}
 
 // prepareMove waits for person's per-user jobs and decides what becomes of
 // those still running; Install records it before the services start.
