@@ -15,7 +15,7 @@ takt sleep build-box
 takt wake build-box
 ```
 
-With auto-sleep on, a machine sleeps after 10 minutes without jobs, when nothing queued could run on it. To change how long one machine waits, from 1 minute to 24 hours:
+With auto-sleep on, a machine sleeps after 10 minutes without jobs, when nothing queued could run on it. While its jobs are on, Takt doesn't look whether someone is using the machine. To change how long one machine waits, from 1 minute to 24 hours:
 
 ```sh
 takt machine set build-box --auto-sleep-after 30m
@@ -78,6 +78,22 @@ A Windows worker keeps the PC awake while it runs any job, and after it until th
 
 ```powershell
 powercfg /change standby-timeout-ac 0
+```
+
+Auto-sleep puts the PC to sleep after its own time, but it doesn't keep Windows from sleeping sooner. That is likely after a wake: when a network packet woke the PC and nobody has touched it since, Windows uses a shorter time of its own, often 2 minutes, instead of the one in Settings. The PC then shows **offline** rather than **asleep**, and queued work still wakes it.
+
+On a PC that someone also works at, let Windows decide when it sleeps, as it knows about the keyboard and the mouse and Takt doesn't. This sets both of its times to 30 minutes, in PowerShell as administrator:
+
+```powershell
+powercfg /change standby-timeout-ac 30
+powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 1800
+powercfg /setactive SCHEME_CURRENT
+```
+
+Then keep Takt's own time out of the way. Auto-sleep has to stay on, or Takt doesn't wake the PC for work:
+
+```sh
+takt machine set win-pc --auto-sleep on --auto-sleep-after 24h
 ```
 
 ## Closing a laptop's lid
