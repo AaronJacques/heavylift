@@ -146,11 +146,18 @@ test("the catalog entry Orca's directory reads describes this plugin", async () 
   const manifest = JSON.parse(await readFile(new URL("./orca-plugin.json", import.meta.url), "utf8"));
   const catalog = JSON.parse(await readFile(new URL("../../orca-catalog.json", import.meta.url), "utf8"));
   const [entry] = catalog.plugins;
-  assert.equal(entry.id, "crmne." + manifest.id);
+  // Orca's publisher is the repository's owner in lower case.
+  const [, owner] = new URL(manifest.repository).pathname.split("/");
+  assert.equal(catalog.owner, owner);
+  assert.equal(entry.id, owner.toLowerCase() + "." + manifest.id);
+  assert.equal(entry.description, manifest.description);
+  assert.equal(entry.source.url, manifest.repository + ".git");
   assert.equal(entry.source.path, "extensions/orca");
   const [release] = entry.releases;
   // A new version needs a new entry: orca plugin release-entry extensions/orca.
   assert.equal(release.version, manifest.version);
+  assert.equal(release.name, manifest.name);
+  assert.equal(release.repository, manifest.repository);
   assert.equal(release.license, manifest.license);
   assert.equal(release.execution, manifest.execution);
   assert.equal(release.minimumOrca, manifest.engines.orca.replace(">=", ""));
