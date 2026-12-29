@@ -21,12 +21,12 @@ Based on Takt 0.4.0 ([`ec728021`](https://github.com/crmne/takt/commit/ec728021f
 - **A Mac that only coordinates.** It holds the queue and wakes the others, and never runs a job. [Add machines](docs/_machines/add-machines.md)
 - **Project commands that move by themselves.** `takt.yml` lists the commands that belong in a job, so an agent types `npm run test:e2e` and the job starts. [Hook](docs/_agents/hook.md)
 - **Files that stay at home.** `exclude` keeps versioned files on your computer, and a job with a private key in a new file isn't sent. [takt.yml](docs/_projects/takt-yml.md)
-- **More control in Orca.** Cancel and reorder jobs and read their logs in the panel. [Takt for Orca](extensions/orca/README.md)
+- **More control in Orca.** Cancel and reorder jobs and read their logs in the panel. [Orca panel](extensions/orca/README.md)
 - **Fewer lost and doubled jobs.** Dropped connections, sleep and cancelled jobs are handled in more cases. [Scheduling](docs/_reference/scheduling.md)
 
 ## Install
 
-There are no releases yet, so build it yourself. You need Git and Go 1.27.4 or newer.
+There are no ready-made builds yet, so build it yourself. You need Git and Go 1.27.4 or newer.
 
 > The installer at takt.now, the Homebrew, Linux and Nix packages, and `install.sh` and `install.ps1` in this repository all install the original Takt, without these changes.
 
