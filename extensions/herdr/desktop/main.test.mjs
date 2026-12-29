@@ -688,7 +688,8 @@ test("a question waits from when it is first drawn, and starts over once its win
   const since = action.since -= 100;
   view.confirmation({});
   assert.equal(action.since, since, "drawing it again doesn't start its time over");
-  // Hidden for longer than the wait, by a layout or another space.
+  // The window is hidden for longer than the wait. A panel hidden alone, by a
+  // layout or another space, doesn't start over: see README.md.
   host.visible = false;
   action.since -= 500;
   tick();

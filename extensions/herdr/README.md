@@ -99,6 +99,8 @@ that isn't trusted) the buttons stay away, as do sleep under running jobs and
 
 - A question replaces the list until it is answered, as every Herdr
   confirmation does, and shows the exact command. The web asks in the row.
+  Its half second before it takes a yes starts over once a hidden window is
+  back, but not when only the panel was hidden, by a layout or another space.
 - Turning **Run jobs here** off asks first and says how many jobs go back to
   the queue. The web says so beside the switch.
 - One command runs at a time. Refreshes go on beside it, and the row it is
