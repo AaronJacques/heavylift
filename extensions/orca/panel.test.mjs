@@ -43,6 +43,10 @@ before(async () => {
     if (file.endsWith(".ts")) text = stripTypeScriptTypes(text);
     if (file.endsWith(".html")) text = text.replace("<link", `<script>
       window.orca = { plugin: { request: (name, input) => fetch("/takt" + location.search, { method: "POST", body: JSON.stringify({ name, ...input }) }).then(r => r.json()) } };
+      // When the last question came up, and the last click.
+      let open = false, opened = 0, clicked = 0;
+      new MutationObserver(() => { const was = open; open = !!document.querySelector(".confirm"); if (open && !was) opened = performance.now(); }).observe(document, { childList: true, subtree: true });
+      addEventListener("click", () => { clicked = performance.now(); }, true);
     </script><link`);
     res.writeHead(200, { "Content-Type": types[extname(file)] || "application/octet-stream" }).end(text);
   });
@@ -116,7 +120,9 @@ async function open(t, { width = 354, height = 1400, fleet = fleetOf(), accounts
     const answer = answers[args[0]];
     return { code: 0, stdout: "", stderr: "", ...(typeof answer === "function" ? await answer(args) : answer) };
   }) - 1;
-  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+  // In a window of its own: Chrome hides a tab behind another, and a click
+  // there comes only after 5 seconds.
+  const { targetId } = await send("Target.createTarget", { url: "about:blank", newWindow: true });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   t.after(() => send("Target.closeTarget", { targetId }));
   const call = (method, params) => send(method, params, sessionId);
@@ -158,6 +164,13 @@ async function open(t, { width = 354, height = 1400, fleet = fleetOf(), accounts
       await wait(30);
     },
     click: async id => page.press(await page.at(id)),
+    // A click that came late shows nothing about the wait before it. What an
+    // early one ran is known by the end of this.
+    early: async what => {
+      await wait(100);
+      const ms = Math.round(await js("clicked - opened"));
+      assert.ok(ms >= 0 && ms < 500, `${what}: the click came ${ms} ms after the question, too late to show that it waits`);
+    },
     key: async (key, code) => {
       for (const type of ["keyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code, ...(key === "Enter" && type === "keyDown" ? { text: "\r" } : {}) });
       await wait(30);
@@ -237,6 +250,7 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
         const confirm = await page.at("confirm");
         const answered = () => page.ran().filter(c => c === command).length;
         await page.press(confirm);
+        await page.early(what);
         assert.equal(answered(), 0, what + ": answered before anyone could read it");
         await wait(700);
         await page.press(confirm, 2);
