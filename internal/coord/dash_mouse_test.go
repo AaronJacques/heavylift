@@ -298,13 +298,18 @@ func TestADoubleClickNeverAnswersTheDashboard(t *testing.T) {
 }
 
 // The half second counts from the first frame that shows the question, so not
-// while the page stalls or is hidden. Drawing it again adds nothing to it.
+// while the page stalls or is hidden, or while selected text holds the redraw
+// back. Drawing it again adds nothing to it.
 func TestADashboardQuestionWaitsUntilItIsSeen(t *testing.T) {
 	open, url := realBrowser(t), busyDashboard(t)
-	for name, c := range map[string]struct{ before, after string }{
+	for name, c := range map[string]struct {
+		before, after string
+		held          bool // the question isn't drawn until after
+	}{
 		"the page stalls":                 {before: `(() => { const real = ask; ask = (...args) => { real(...args); for (const end = performance.now() + 800; performance.now() < end;); }; })()`},
 		"asked while hidden":              {before: `hide()`, after: `back()`},
 		"hidden right after it was drawn": {after: `(hide(), new Promise(r => setTimeout(r, 900)).then(back))`},
+		"held back by selected text":      {before: `getSelection().selectAllChildren(document.querySelector('[data-job-id="r1"] .jrow-name'))`, after: `(getSelection().removeAllRanges(), show())`, held: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -331,10 +336,15 @@ func TestADashboardQuestionWaitsUntilItIsSeen(t *testing.T) {
 				p.js(c.before)
 			}
 			p.click(cancel)
-			p.at(`[data-answer="yes"]`)
+			if !c.held {
+				p.at(`[data-answer="yes"]`)
+			}
 			if c.after != "" {
 				if c.before != "" {
 					time.Sleep(900 * time.Millisecond)
+				}
+				if c.held && p.js(`asking.size === 1 && !document.querySelector('[data-answer="yes"]')`) != true {
+					t.Fatal("the selected text didn't hold the question back")
 				}
 				p.js(c.after)
 			}
