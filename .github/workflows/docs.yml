@@ -28,9 +28,12 @@ concurrency:
 
 jobs:
   docs:
+    # The pages are takt.now's (docs/CNAME), so only Takt's repository
+    # publishes them.
     if: >-
-      github.event_name != 'workflow_run' ||
+      github.repository == 'crmne/takt' &&
+      (github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' &&
        startsWith(github.event.workflow_run.head_branch, 'v') &&
-       !contains(github.event.workflow_run.head_branch, '-'))
+       !contains(github.event.workflow_run.head_branch, '-')))
     uses: crmne/jekyll-vitepress-theme/.github/workflows/publish-docs.yml@v1
