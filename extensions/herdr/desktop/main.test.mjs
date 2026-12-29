@@ -683,8 +683,9 @@ test("a question waits from when it is first drawn, and starts over once its win
   view.confirmation({});
   tick();
   assert.equal(view.pending, action, "answered as soon as it was drawn");
-  const {since} = action;
-  assert.ok(since);
+  assert.ok(action.since);
+  // Drawn a while ago: two draws often share one millisecond.
+  const since = action.since -= 100;
   view.confirmation({});
   assert.equal(action.since, since, "drawing it again doesn't start its time over");
   // Hidden for longer than the wait, by a layout or another space.
