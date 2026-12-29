@@ -20,8 +20,8 @@
       "releases": [
         {
           "version": "0.5.0",
-          "commit": "7401b16feca082a7189350128e6f82c346c120f0",
-          "contentHash": "65c52fca22fbafdbbacd7cf51f4cca910f44f1064d7efbaef8cc82afdde115e6",
+          "commit": "2b96ef6500384c3b9cd9a36f3ccafdd61f973ae6",
+          "contentHash": "ac7ea0a77086b7c8cf59af92528dc8fb43ef2c8ea4c93c5365f2241c92024341",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.248",
           "name": "Heavylift",
