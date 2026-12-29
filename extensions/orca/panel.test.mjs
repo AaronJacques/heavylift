@@ -43,6 +43,10 @@ before(async () => {
     if (file.endsWith(".ts")) text = stripTypeScriptTypes(text);
     if (file.endsWith(".html")) text = text.replace("<link", `<script>
       window.orca = { plugin: { request: (name, input) => fetch("/takt" + location.search, { method: "POST", body: JSON.stringify({ name, ...input }) }).then(r => r.json()) } };
+      // When the last question came up, and the last click.
+      let open = false, opened = 0, clicked = 0;
+      new MutationObserver(() => { const was = open; open = !!document.querySelector(".confirm"); if (open && !was) opened = performance.now(); }).observe(document, { childList: true, subtree: true });
+      addEventListener("click", () => { clicked = performance.now(); }, true);
     </script><link`);
     res.writeHead(200, { "Content-Type": types[extname(file)] || "application/octet-stream" }).end(text);
   });
@@ -116,7 +120,9 @@ async function open(t, { width = 354, height = 1400, fleet = fleetOf(), accounts
     const answer = answers[args[0]];
     return { code: 0, stdout: "", stderr: "", ...(typeof answer === "function" ? await answer(args) : answer) };
   }) - 1;
-  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+  // In a window of its own: Chrome hides a tab behind another, and a click
+  // there comes only after 5 seconds.
+  const { targetId } = await send("Target.createTarget", { url: "about:blank", newWindow: true });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   t.after(() => send("Target.closeTarget", { targetId }));
   const call = (method, params) => send(method, params, sessionId);
@@ -158,6 +164,13 @@ async function open(t, { width = 354, height = 1400, fleet = fleetOf(), accounts
       await wait(30);
     },
     click: async id => page.press(await page.at(id)),
+    // A click that came late shows nothing about the wait before it. What an
+    // early one ran is known by the end of this.
+    early: async what => {
+      await wait(100);
+      const ms = Math.round(await js("clicked - opened"));
+      assert.ok(ms >= 0 && ms < 500, `${what}: the click came ${ms} ms after the question, too late to show that it waits`);
+    },
     key: async (key, code) => {
       for (const type of ["keyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code, ...(key === "Enter" && type === "keyDown" ? { text: "\r" } : {}) });
       await wait(30);
@@ -237,6 +250,7 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
         const confirm = await page.at("confirm");
         const answered = () => page.ran().filter(c => c === command).length;
         await page.press(confirm);
+        await page.early(what);
         assert.equal(answered(), 0, what + ": answered before anyone could read it");
         await wait(700);
         await page.press(confirm, 2);
@@ -248,6 +262,54 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
       }));
     });
   }
+
+  test("a question waits from the first frame that shows it, and no longer for being drawn again", async t => {
+    const page = await open(t), answered = () => page.ran().length;
+    await openJob(page, A);
+    await page.click(`cancel-${A}`);
+    const confirm = await page.at("confirm");
+    await page.click("cancel");
+    // The page stalls right after the click that asks.
+    await page.js(`document.querySelector('[data-id="cancel-${A}"]').addEventListener("click", () => { for (const end = performance.now() + 800; performance.now() < end;); })`);
+    await page.click(`cancel-${A}`);
+    await page.press(confirm);
+    await page.early("after a stall");
+    assert.equal(answered(), 0, "answered as soon as it appeared");
+    for (let n = 0; n < 8; n++) {
+      await page.js("document.documentElement.classList.toggle('dark')");
+      await wait(100);
+    }
+    await page.press(confirm);
+    await wait(100);
+    assert.deepEqual(page.ran(), [`cancel ${A}`]);
+  });
+
+  test("a question on a hidden page waits until the page is back, then takes one click", async t => {
+    await Promise.all([["asked while hidden", 0], ["hidden right after it was drawn", 100]].map(async ([what, seen]) => {
+      const page = await open(t);
+      await openJob(page, A);
+      // A hidden page as Chromium has it: no frame is drawn.
+      await page.js(`(() => {
+        const frame = window.requestAnimationFrame, held = [];
+        const turn = away => { Object.defineProperty(document, "hidden", { configurable: true, value: away }); document.dispatchEvent(new Event("visibilitychange")); };
+        window.hide = () => { window.requestAnimationFrame = f => held.push(f); turn(true); };
+        window.back = () => { window.requestAnimationFrame = frame; turn(false); held.splice(0).forEach(f => frame(f)); opened = performance.now(); };
+      })()`);
+      if (!seen) await page.js("hide()");
+      await page.click(`cancel-${A}`);
+      const confirm = await page.at("confirm");
+      if (seen) await page.js("hide()");
+      await wait(900);
+      await page.js("back()");
+      await page.press(confirm);
+      await page.early(what);
+      assert.deepEqual(page.ran(), [], what + ": answered as soon as the page was back");
+      await wait(700);
+      await page.press(confirm);
+      await wait(100);
+      assert.deepEqual(page.ran(), [`cancel ${A}`], what);
+    }));
+  });
 
   test("clicking on gets through on the answer, never from what opened it", async t => {
     await Promise.all([["on the answer", 1, 250, 1], ["on the answer, slowly", 1, 400, 1], ["from opening it, onward", 2, 250, 0]].map(async ([what, first, every, want]) => {
@@ -396,7 +458,9 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     ].map(async ([what, ...reads]) => {
       const page = await open(t, { answers: { sleep: () => { next(reads[0]); return { stdout: "takt: win-pc is going to sleep.\n" }; } } });
       const pc = page.fleet.rows[1];
+      let count = 0;
       const next = read => {
+        page.fleet.wait = `read ${++count}.`; // the panel shows it with the read
         if (!read) return page.fleet.rows.splice(1, 1);
         [pc.badge, pc.at, pc.host.online] = read;
       };
@@ -404,10 +468,9 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
       await page.click("sleep");
       await wait(700);
       await page.click("confirm");
-      await page.until(`!document.body.innerText.includes("Putting win-pc to sleep")`);
-      await wait(300);
       for (const [i, read] of reads.entries()) {
-        if (i) { next(read); await wait(2500); }
+        if (i) next(read);
+        await page.until(`document.body.innerText.includes("read ${i + 1}.")`);
         assert.equal(await page.js("document.body.innerText.includes('is going to sleep')"), i < reads.length - 1, `${what}, read ${i + 1}`);
       }
     }));

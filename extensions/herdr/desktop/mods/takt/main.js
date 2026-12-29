@@ -1019,11 +1019,15 @@ export default class Takt extends View {
   // A split in another space stops rendering. Check the target during
   // confirmation only, so returning to that split cannot revive a prompt.
   // A question takes a yes only once it could be read, half a second after it
-  // opened: the double click that opened it may end on its button.
+  // was first drawn: the double click that opened it may end on its button,
+  // and a window that stalls draws it late. While the window is hidden the
+  // time stands still, and it starts over once the window is back.
   watchConfirmation(action, cx) {
-    action.since ??= Date.now();
     cx.timer.after(200, cx => {
       if (this.pending !== action) return;
+      const hidden = !window()?.visible;
+      if (action.since && (hidden || action.hidden)) action.since = Date.now();
+      action.hidden = hidden;
       if (!action.ready && Date.now() - action.since >= 500) {
         action.ready = true;
         cx.notify();
@@ -1040,6 +1044,8 @@ export default class Takt extends View {
 
   confirmation(t) {
     const action = this.pending;
+    // Drawing it again doesn't start its time over.
+    action.since ??= Date.now();
     return v_flex().flex_none().p(12).gap(6).rounded(10).bg(t.raised)
       .child(div().font_semibold().child(action.title))
       .child(div().text_size(12).text_color(t.muted).child(hostName(action.host)))

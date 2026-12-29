@@ -796,6 +796,16 @@ header {
   font: 500 11.5px/1 "JetBrains Mono", monospace;
   color: var(--muted);
 }
+/* The licence's offer of the source, last on every view. */
+.source {
+  margin-top: 16px;
+  text-align: center;
+  font: 500 11.5px/1.4 "JetBrains Mono", monospace;
+  color: var(--muted);
+}
+.source a { display: inline-block; padding: 5px 0; color: inherit; text-underline-offset: 2px; }
+.source a:hover { color: var(--text); }
+.source a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .log-body {
   padding: 0 10px 10px;
 }
@@ -1295,6 +1305,8 @@ html.m-dragging, html.m-dragging * { cursor: grabbing !important; }
       <div class="log-list" id="log-list"></div>
     </div>
   </details>
+
+  <footer class="source"><a id="source-link" href="https://github.com/AaronJacques/heavylift" target="_blank" rel="noopener noreferrer">Source code</a> · AGPL-3.0</footer>
 </div>
 
 <script>
@@ -1400,16 +1412,33 @@ const refresh = (note) => {
   const newer = () => { if (note) note.settled = true; };
   return fetch('/api/status').then(r => r.json()).then(st => { newer(); render(st); }).catch(newer);
 };
-// ask takes a yes only once the question could be read, half a second after it
-// opened: the double click that opened it may end on its button.
+// ask takes a yes only once the question could be read, see readable.
 function ask(key, say, yes, no, go) {
   const q = { say, yes, no, go };
   said.delete(key);
   asking.set(key, q);
-  setTimeout(() => { q.ready = true; redraw(); }, 500);
   setTimeout(() => { if (asking.get(key) === q) { asking.delete(key); redraw(); } }, 30000);
   redraw();
+  readable(key, q);
 }
+// A question can be read half a second after the first frame that shows it:
+// the double click that opened it may end on its button, and a page that
+// stalls shows it late. A hidden page draws no frame, so the time starts over
+// once the page is back.
+function readable(key, q) {
+  const run = q.run = {};
+  const still = () => asking.get(key) === q && q.run === run;
+  requestAnimationFrame(() => {
+    if (!still()) return;
+    // A redraw can be held back, see setHTML.
+    if (!document.querySelector(`[data-answer="yes"][data-key="${CSS.escape(key)}"]`)) return readable(key, q);
+    // The outer timer runs once this frame is drawn.
+    setTimeout(() => setTimeout(() => { if (still() && !document.hidden) { q.ready = true; redraw(); } }, 500));
+  });
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) asking.forEach((q, key) => { if (!q.ready) readable(key, q); });
+});
 // tooSoon refuses the second click of a double click, too, which began before
 // the question could be read. Whoever began on the button itself and goes on
 // clicking gets through: only the clicks that opened the question never answer
@@ -3814,6 +3843,14 @@ document.addEventListener('click', async (e) => {
   } finally { b.disabled = false; }
 });
 
+// A build named after its commit (0.4.0+1a2b3c4d, from script/fleet-build)
+// offers the source of that commit, any other the repository.
+const sourceLink = document.getElementById('source-link');
+const sourceRepo = sourceLink.href;
+function renderSource(st) {
+  const commit = /\+([0-9a-f]{7,40})$/.exec(st.coordinator_version || '');
+  sourceLink.href = commit ? sourceRepo + '/tree/' + commit[1] : sourceRepo;
+}
 function render(st) {
   lastStatus = st;
   forgetSleeps(st);
@@ -3833,6 +3870,7 @@ function render(st) {
   const machines = orderMachines(st.machines || [], currentOrder(st));
   shownOrder = machines.map(m => m.name);
   const nowMs = Date.now();
+  renderSource(st);
   renderProblems(st);
   renderNeedsYou(st, machines);
   renderFirstRun(st, machines);

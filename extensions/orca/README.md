@@ -33,16 +33,30 @@ The panel then appears as **Takt** in the right sidebar.
 Orca's community directory lists a repository that carries the
 `orca-plugin` topic, from its newest `vX.Y.Z` tag. `orca-catalog.json` at
 the repository's root tells it the plugin lives in `extensions/orca`, as
-`crmne.takt`, and pins each version to a commit and a hash of its files.
+`aaronjacques.takt`, and pins each version to a commit and a hash of its
+files. The first half of that id is the repository's owner in lower case, the
+second the `id` in `orca-plugin.json`. The directory shows the plugin as
+**Heavylift**, which builds on [Takt](https://github.com/crmne/takt). Its
+panel is still called **Takt**, after the program it runs.
 
-A change to anything in `extensions/orca` changes that hash. Before the
-release that ships it, raise `version` in `orca-plugin.json`, commit, and
-put what this prints first in the entry's `releases`:
+A change to anything in `extensions/orca`, this file included, changes that
+hash. Before the release that ships it:
+
+1. Raise `version` in `orca-plugin.json` and commit everything in
+   `extensions/orca`.
+2. Put what `release-entry` prints first in the entry's `releases`, above the
+   older ones. Add `license`, `repository` and `homepage`, which it leaves out.
+3. Validate the catalog and commit it on its own.
 
 ```sh
 orca plugin release-entry extensions/orca
 orca plugin validate orca-catalog.json
 ```
+
+The entry names the first commit, so don't amend, rebase or squash that one
+afterwards: Orca downloads exactly it. `logic.test.mjs` fails between the two
+commits, while the catalog still names the older version. The release's tag
+goes on the second commit or a later one on `main`.
 
 Orca asks for three kinds of access:
 

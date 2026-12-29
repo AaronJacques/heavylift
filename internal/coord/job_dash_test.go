@@ -208,6 +208,8 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 async function run() {
   const [A, B, C] = ['` + jobA + `', '` + jobB + `', '` + jobC + `'];
   const fw = document.getElementById('f').contentWindow, fd = fw.document, realFetch = fw.fetch.bind(fw);
+  // The virtual clock runs ahead of the frames, which a question waits for.
+  fw.requestAnimationFrame = (f) => fw.setTimeout(f, 16);
   const calls = [];
   let answer = null; // for a call the coordinator isn't asked
   fw.fetch = (url, opts) => {

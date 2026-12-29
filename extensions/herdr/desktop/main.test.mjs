@@ -657,6 +657,7 @@ test("a question takes a yes only once it could be read", async () => {
     const {view, cx, commands, timers} = all, action = view.pending;
     assert.ok(action, what);
     commands.length = 0;
+    view.confirmation({});
     view.confirmed(action, cx);
     timers.pop()();
     view.confirmed(action, cx);
@@ -668,6 +669,38 @@ test("a question takes a yes only once it could be read", async () => {
     assert.equal(view.pending, null, what);
     assert.deepEqual(commands[0], ["takt", ...action.args, "remote"], what);
   }
+});
+
+test("a question waits from when it is first drawn, and starts over once its window is back", async () => {
+  const {view, cx, row, host, timers, ran} = await managed();
+  view.jobAction(row(A), "cancel", cx);
+  const action = view.pending;
+  const tick = () => { timers.pop()(); view.confirmed(action, cx); };
+  // The window stalls and draws nothing.
+  await new Promise(resolve => setTimeout(resolve, 550));
+  tick();
+  assert.equal(view.pending, action, "answered before it was drawn");
+  view.confirmation({});
+  tick();
+  assert.equal(view.pending, action, "answered as soon as it was drawn");
+  assert.ok(action.since);
+  // Drawn a while ago: two draws often share one millisecond.
+  const since = action.since -= 100;
+  view.confirmation({});
+  assert.equal(action.since, since, "drawing it again doesn't start its time over");
+  // The window is hidden for longer than the wait. A panel hidden alone, by a
+  // layout or another space, doesn't start over: see README.md.
+  host.visible = false;
+  action.since -= 500;
+  tick();
+  action.since -= 500;
+  host.visible = true;
+  tick();
+  assert.equal(view.pending, action, "answered as soon as the window was back");
+  action.since -= 500;
+  tick();
+  assert.equal(view.pending, null);
+  assert.deepEqual(ran(), [`cancel ${A} remote`]);
 });
 
 test("while one command runs, the others are grey and say what they wait for", async () => {

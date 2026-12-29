@@ -1,30 +1,30 @@
 {
   "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-catalog.v2.schema.json",
   "catalogVersion": 2,
-  "name": "Takt",
-  "owner": "crmne",
+  "name": "Heavylift",
+  "owner": "AaronJacques",
   "plugins": [
     {
-      "id": "crmne.takt",
-      "description": "Takt's Fleet and Accounts in Orca's sidebar: machines, running and queued jobs, the event log, and each agent account's usage, with the same controls as Takt's Herdr panel.",
+      "id": "aaronjacques.takt",
+      "description": "Heavylift's Fleet and Accounts in Orca's sidebar: machines, running and queued jobs, the event log, and each agent account's usage, with the same controls as its Herdr panel. Heavylift builds on Takt.",
       "categories": [
         "panels",
         "integrations"
       ],
       "source": {
         "kind": "git",
-        "url": "https://github.com/crmne/takt.git",
+        "url": "https://github.com/AaronJacques/heavylift.git",
         "ref": "main",
         "path": "extensions/orca"
       },
       "releases": [
         {
-          "version": "0.4.0",
-          "commit": "b71109f5aa79095c78186263daa6915e0ac11c5e",
-          "contentHash": "287f8390c5d6bd815c35aca5fa0feaaeb0812414e50806a630ca407b8930156b",
+          "version": "0.5.0",
+          "commit": "2b96ef6500384c3b9cd9a36f3ccafdd61f973ae6",
+          "contentHash": "ac7ea0a77086b7c8cf59af92528dc8fb43ef2c8ea4c93c5365f2241c92024341",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.248",
-          "name": "Takt",
+          "name": "Heavylift",
           "contributes": [
             {
               "kind": "panels",
@@ -37,8 +37,8 @@
             "terminal:send"
           ],
           "license": "AGPL-3.0-only",
-          "repository": "https://github.com/crmne/takt",
-          "homepage": "https://takt.now"
+          "repository": "https://github.com/AaronJacques/heavylift",
+          "homepage": "https://github.com/AaronJacques/heavylift"
         }
       ]
     }

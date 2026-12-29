@@ -13,6 +13,7 @@ on:
       - internal/install/launchers*
       - extensions/herdr/**
       - extensions/orca/**
+      - orca-catalog.json
       - cmd/takt/**/*.go
       - go.mod
       - go.sum
@@ -33,7 +34,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
+      # The Orca catalog's test looks its commits up in the whole history.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod

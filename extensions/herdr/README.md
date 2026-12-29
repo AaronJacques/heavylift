@@ -99,6 +99,8 @@ that isn't trusted) the buttons stay away, as do sleep under running jobs and
 
 - A question replaces the list until it is answered, as every Herdr
   confirmation does, and shows the exact command. The web asks in the row.
+  Its half second before it takes a yes starts over once a hidden window is
+  back, but not when only the panel was hidden, by a layout or another space.
 - Turning **Run jobs here** off asks first and says how many jobs go back to
   the queue. The web says so beside the switch.
 - One command runs at a time. Refreshes go on beside it, and the row it is
@@ -107,6 +109,9 @@ that isn't trusted) the buttons stay away, as do sleep under running jobs and
 - An artifact error reaches the panel without the machine's paths: a job's
   folder reads "its folder", any other path only its last part ("…/app.txt"),
   and a home folder "a home folder". The web shows the error as it is.
+- The web ends with a link to Takt's source, which the AGPL-3.0 asks of a page
+  served over the network. The Herdr and Orca panels are part of an app, not a
+  page Takt serves, and have none.
 The Hardware details drawer reports the worker's hourly Takt storage
 estimate in both views. Herdr renders the fields as native text under a
 single heading, while the browser uses label and value columns. Both
