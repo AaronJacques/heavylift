@@ -3,6 +3,7 @@
 //   node --experimental-vm-modules --test extensions/orca/logic.test.mjs
 // panel.test.mjs runs the panel itself.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { access, readFile } from "node:fs/promises";
 import test from "node:test";
 import { createContext, SourceTextModule, SyntheticModule } from "node:vm";
@@ -148,6 +149,7 @@ test("the catalog entry Orca's directory reads describes this plugin", async () 
   const [entry] = catalog.plugins;
   // Orca's publisher is the repository's owner in lower case.
   const [, owner] = new URL(manifest.repository).pathname.split("/");
+  assert.equal(catalog.name, manifest.name);
   assert.equal(catalog.owner, owner);
   assert.equal(entry.id, owner.toLowerCase() + "." + manifest.id);
   assert.equal(entry.description, manifest.description);
@@ -158,10 +160,25 @@ test("the catalog entry Orca's directory reads describes this plugin", async () 
   assert.equal(release.version, manifest.version);
   assert.equal(release.name, manifest.name);
   assert.equal(release.repository, manifest.repository);
+  assert.equal(release.homepage, manifest.repository);
   assert.equal(release.license, manifest.license);
   assert.equal(release.execution, manifest.execution);
   assert.equal(release.minimumOrca, manifest.engines.orca.replace(">=", ""));
   assert.deepEqual(release.capabilities, manifest.capabilities.map(c => c.kind));
+});
+
+// Orca downloads exactly the commit an entry names, so a rebase must not leave
+// it behind. Its files' hash is Orca's own: compare release-entry's by hand.
+test("each version in the catalog is a commit in this history", async t => {
+  const git = (...args) => execFileSync("git", args, { cwd: new URL(".", import.meta.url), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  let shallow = "true";
+  try { shallow = git("rev-parse", "--is-shallow-repository"); } catch { /* no git, or no repository */ }
+  if (shallow !== "false") return t.skip("needs the whole history");
+  const catalog = JSON.parse(await readFile(new URL("../../orca-catalog.json", import.meta.url), "utf8"));
+  for (const { version, commit } of catalog.plugins[0].releases) {
+    assert.doesNotThrow(() => git("merge-base", "--is-ancestor", commit, "HEAD"), `${version} names ${commit}, which HEAD doesn't have`);
+    assert.equal(JSON.parse(git("show", commit + ":extensions/orca/orca-plugin.json")).version, version, commit);
+  }
 });
 
 
