@@ -796,6 +796,16 @@ header {
   font: 500 11.5px/1 "JetBrains Mono", monospace;
   color: var(--muted);
 }
+/* The licence's offer of the source, last on every view. */
+.source {
+  margin-top: 16px;
+  text-align: center;
+  font: 500 11.5px/1.4 "JetBrains Mono", monospace;
+  color: var(--muted);
+}
+.source a { display: inline-block; padding: 5px 0; color: inherit; text-underline-offset: 2px; }
+.source a:hover { color: var(--text); }
+.source a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .log-body {
   padding: 0 10px 10px;
 }
@@ -1295,6 +1305,8 @@ html.m-dragging, html.m-dragging * { cursor: grabbing !important; }
       <div class="log-list" id="log-list"></div>
     </div>
   </details>
+
+  <footer class="source"><a id="source-link" href="https://github.com/AaronJacques/heavylift" target="_blank" rel="noopener noreferrer">Source code</a> · AGPL-3.0</footer>
 </div>
 
 <script>
@@ -3814,6 +3826,14 @@ document.addEventListener('click', async (e) => {
   } finally { b.disabled = false; }
 });
 
+// A build named after its commit (0.4.0+1a2b3c4d, from script/fleet-build)
+// offers the source of that commit, any other the repository.
+const sourceLink = document.getElementById('source-link');
+const sourceRepo = sourceLink.href;
+function renderSource(st) {
+  const commit = /\+([0-9a-f]{7,40})$/.exec(st.coordinator_version || '');
+  sourceLink.href = commit ? sourceRepo + '/tree/' + commit[1] : sourceRepo;
+}
 function render(st) {
   lastStatus = st;
   forgetSleeps(st);
@@ -3833,6 +3853,7 @@ function render(st) {
   const machines = orderMachines(st.machines || [], currentOrder(st));
   shownOrder = machines.map(m => m.name);
   const nowMs = Date.now();
+  renderSource(st);
   renderProblems(st);
   renderNeedsYou(st, machines);
   renderFirstRun(st, machines);
