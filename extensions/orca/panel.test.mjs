@@ -410,7 +410,9 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     ].map(async ([what, ...reads]) => {
       const page = await open(t, { answers: { sleep: () => { next(reads[0]); return { stdout: "takt: win-pc is going to sleep.\n" }; } } });
       const pc = page.fleet.rows[1];
+      let count = 0;
       const next = read => {
+        page.fleet.wait = `read ${++count}.`; // the panel shows it with the read
         if (!read) return page.fleet.rows.splice(1, 1);
         [pc.badge, pc.at, pc.host.online] = read;
       };
@@ -418,10 +420,9 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
       await page.click("sleep");
       await wait(700);
       await page.click("confirm");
-      await page.until(`!document.body.innerText.includes("Putting win-pc to sleep")`);
-      await wait(300);
       for (const [i, read] of reads.entries()) {
-        if (i) { next(read); await wait(2500); }
+        if (i) next(read);
+        await page.until(`document.body.innerText.includes("read ${i + 1}.")`);
         assert.equal(await page.js("document.body.innerText.includes('is going to sleep')"), i < reads.length - 1, `${what}, read ${i + 1}`);
       }
     }));
