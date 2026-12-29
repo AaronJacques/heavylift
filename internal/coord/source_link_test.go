@@ -115,4 +115,16 @@ func TestTheSourceLinkNamesTheBuildsCommit(t *testing.T) {
 			t.Errorf("version %q links to %v, want %s", c.version, got, c.want)
 		}
 	}
+	// A page left open follows its coordinator from build to build, and back to
+	// the repository.
+	p := open(t, ts.URL+"/?nosse=1", 1280)
+	for _, c := range []struct{ version, want string }{
+		{"0.4.0+aaaaaaaa", sourceRepo + "/tree/aaaaaaaa"},
+		{"0.4.0+bbbbbbbb", sourceRepo + "/tree/bbbbbbbb"},
+		{"0.5.0", sourceRepo},
+	} {
+		if got := p.js(fmt.Sprintf(`render(Object.assign({}, lastStatus, { coordinator_version: %q })); document.getElementById('source-link').href`, c.version)); got != c.want {
+			t.Errorf("an open page told of version %q links to %v, want %s", c.version, got, c.want)
+		}
+	}
 }
