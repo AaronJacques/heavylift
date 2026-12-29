@@ -108,7 +108,8 @@ that isn't trusted) the buttons stay away, as do sleep under running jobs and
   folder reads "its folder", any other path only its last part ("…/app.txt"),
   and a home folder "a home folder". The web shows the error as it is.
 - The web ends with a link to Takt's source, which the AGPL-3.0 asks of a page
-  served over the network. The Herdr and Orca panels run locally and have none.
+  served over the network. The Herdr and Orca panels are part of an app, not a
+  page Takt serves, and have none.
 The Hardware details drawer reports the worker's hourly Takt storage
 estimate in both views. Herdr renders the fields as native text under a
 single heading, while the browser uses label and value columns. Both
