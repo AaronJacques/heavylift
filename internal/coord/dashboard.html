@@ -1412,16 +1412,33 @@ const refresh = (note) => {
   const newer = () => { if (note) note.settled = true; };
   return fetch('/api/status').then(r => r.json()).then(st => { newer(); render(st); }).catch(newer);
 };
-// ask takes a yes only once the question could be read, half a second after it
-// opened: the double click that opened it may end on its button.
+// ask takes a yes only once the question could be read, see readable.
 function ask(key, say, yes, no, go) {
   const q = { say, yes, no, go };
   said.delete(key);
   asking.set(key, q);
-  setTimeout(() => { q.ready = true; redraw(); }, 500);
   setTimeout(() => { if (asking.get(key) === q) { asking.delete(key); redraw(); } }, 30000);
   redraw();
+  readable(key, q);
 }
+// A question can be read half a second after the first frame that shows it:
+// the double click that opened it may end on its button, and a page that
+// stalls shows it late. A hidden page draws no frame, so the time starts over
+// once the page is back.
+function readable(key, q) {
+  const run = q.run = {};
+  const still = () => asking.get(key) === q && q.run === run;
+  requestAnimationFrame(() => {
+    if (!still()) return;
+    // A redraw can be held back, see setHTML.
+    if (!document.querySelector(`[data-answer="yes"][data-key="${CSS.escape(key)}"]`)) return readable(key, q);
+    // The outer timer runs once this frame is drawn.
+    setTimeout(() => setTimeout(() => { if (still() && !document.hidden) { q.ready = true; redraw(); } }, 500));
+  });
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) asking.forEach((q, key) => { if (!q.ready) readable(key, q); });
+});
 // tooSoon refuses the second click of a double click, too, which began before
 // the question could be read. Whoever began on the button itself and goes on
 // clicking gets through: only the clicks that opened the question never answer

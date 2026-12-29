@@ -270,7 +270,7 @@ and keeps the last 2,000 lines. The arrows move a waiting job past its
 neighbour in the same priority class. **Cancel job** says what happens to the
 job and to any other job that shares its run, and asks first.
 
-A question takes your answer half a second after it opens, so a double click
+A question takes your answer half a second after it appears, so a double click
 can't confirm what you haven't read.
 
 **Sleep now** in the machine's menu works under running jobs too. The question

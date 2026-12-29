@@ -425,17 +425,10 @@ function ask(r: any, auto: boolean) {
   render()
 }
 
-// A question takes a yes only once it could be read, half a second after it
-// opened: the double click that opened it may end on its button. Left
-// unanswered for 30 seconds it goes away.
+// Left unanswered for 30 seconds a question goes away.
 function watchConfirmation(action: any) {
-  action.since ??= Date.now()
   setTimeout(() => {
     if (p.pending !== action) return
-    if (!action.ready && Date.now() - action.since >= 500) {
-      action.ready = true
-      render()
-    }
     if (Date.now() >= action.expires) {
       p.pending = null
       p.due = 0
@@ -445,6 +438,23 @@ function watchConfirmation(action: any) {
     }
   }, 200)
 }
+
+// A question takes a yes only once it could be read, half a second after the
+// first frame that shows it: the double click that opened it may end on its
+// button, and a page that stalls shows it late. A hidden page draws no frame,
+// so the time starts over once the page is back.
+function readable(action: any) {
+  const run = action.run = {}
+  // The timer in the frame runs once that frame is drawn.
+  requestAnimationFrame(() => setTimeout(() => setTimeout(() => {
+    if (p.pending !== action || action.run !== run || document.hidden) return
+    action.ready = true
+    render()
+  }, 500)))
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && p.pending?.run && !p.pending.ready) readable(p.pending)
+})
 
 // The second click of a double click is refused, too: it began before the
 // question could be read. Whoever began on the button itself and goes on
@@ -1077,7 +1087,11 @@ function render() {
   const [dot, status] = liveState(p)
   const pad = slim ? 8 : wideHeader ? 26 : 14
   const content = h('div', { class: 'content', 'data-id': 'list-' + p.view, style: { padding: '0 ' + (slim ? 10 : wideHeader ? 28 : 16) + 'px' } })
-  if (p.pending) content.append(confirmation())
+  if (p.pending) {
+    content.append(confirmation())
+    // Drawing it again doesn't start its time over.
+    if (!p.pending.run) readable(p.pending)
+  }
   const message = p.problem ?? p.data?.empty ?? null
   const hasSettings = p.view === 'accounts' && !p.data?.demo && !!p.data?.permissions?.length
   // The account actions sit in one toolbar under the tabs: the instructions

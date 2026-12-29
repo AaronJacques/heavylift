@@ -297,6 +297,68 @@ func TestADoubleClickNeverAnswersTheDashboard(t *testing.T) {
 	}
 }
 
+// The half second counts from the first frame that shows the question, so not
+// while the page stalls or is hidden. Drawing it again adds nothing to it.
+func TestADashboardQuestionWaitsUntilItIsSeen(t *testing.T) {
+	open, url := realBrowser(t), busyDashboard(t)
+	for name, c := range map[string]struct{ before, after string }{
+		"the page stalls":                 {before: `(() => { const real = ask; ask = (...args) => { real(...args); for (const end = performance.now() + 800; performance.now() < end;); }; })()`},
+		"asked while hidden":              {before: `hide()`, after: `back()`},
+		"hidden right after it was drawn": {after: `(hide(), new Promise(r => setTimeout(r, 900)).then(back))`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := open(t, url, 900)
+			p.js(busyPC)
+			// A hidden page as Chromium has it: no frame is drawn.
+			p.js(`(() => {
+			  const frame = window.requestAnimationFrame, held = [];
+			  const turn = (away) => { Object.defineProperty(document, 'hidden', { configurable: true, value: away }); document.dispatchEvent(new Event('visibilitychange')); };
+			  window.hide = () => { window.requestAnimationFrame = f => held.push(f); turn(true); };
+			  window.back = () => { window.requestAnimationFrame = frame; turn(false); held.splice(0).forEach(f => frame(f)); window.opened = performance.now(); };
+			  let open = false;
+			  window.opened = window.clicked = 0;
+			  new MutationObserver(() => { const was = open; open = !!document.querySelector('[data-answer="yes"]'); if (open && !was) opened = performance.now(); }).observe(document.body, { childList: true, subtree: true });
+			  addEventListener('click', () => { clicked = performance.now(); }, true);
+			})()`)
+			p.click(`[data-job-id="r1"] .jrow-name`)
+			cancel := `[data-job-act="cancel"][data-job="r1"]`
+			p.click(cancel)
+			yes := p.at(`[data-answer="yes"]`)
+			p.click(`[data-answer="no"]`)
+			p.at(cancel)
+			if c.before != "" {
+				p.js(c.before)
+			}
+			p.click(cancel)
+			p.at(`[data-answer="yes"]`)
+			if c.after != "" {
+				if c.before != "" {
+					time.Sleep(900 * time.Millisecond)
+				}
+				p.js(c.after)
+			}
+			p.press(yes, 1)
+			if ms, _ := p.js(`clicked - opened`).(float64); ms < 0 || ms >= 500 {
+				t.Fatalf("the click came %.0f ms after the question, too late to show that it waits", ms)
+			}
+			time.Sleep(60 * time.Millisecond)
+			if got := p.js(`asked('/cancel')`); got != 0.0 {
+				t.Fatal("answered as soon as it appeared")
+			}
+			for i := range 8 {
+				p.js(fmt.Sprintf(`show(st => { st.running[0].started_at = new Date(Date.now() - %d).toISOString(); })`, 90000*(i+1)))
+				time.Sleep(100 * time.Millisecond)
+			}
+			p.press(p.at(`[data-answer="yes"]`), 1)
+			time.Sleep(60 * time.Millisecond)
+			if got := p.js(`asked('/cancel')`); got != 1.0 {
+				t.Errorf("one click after that asked %v times", got)
+			}
+		})
+	}
+}
+
 // Someone who clicks the answer too early and goes on clicking gets through.
 // Someone who goes on clicking where they opened the question doesn't.
 func TestClickingOnAnswersTheDashboard(t *testing.T) {

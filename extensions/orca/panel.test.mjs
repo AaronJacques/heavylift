@@ -263,6 +263,54 @@ describe("the Orca panel", { skip, concurrency: 4 }, () => {
     });
   }
 
+  test("a question waits from the first frame that shows it, and no longer for being drawn again", async t => {
+    const page = await open(t), answered = () => page.ran().length;
+    await openJob(page, A);
+    await page.click(`cancel-${A}`);
+    const confirm = await page.at("confirm");
+    await page.click("cancel");
+    // The page stalls right after the click that asks.
+    await page.js(`document.querySelector('[data-id="cancel-${A}"]').addEventListener("click", () => { for (const end = performance.now() + 800; performance.now() < end;); })`);
+    await page.click(`cancel-${A}`);
+    await page.press(confirm);
+    await page.early("after a stall");
+    assert.equal(answered(), 0, "answered as soon as it appeared");
+    for (let n = 0; n < 8; n++) {
+      await page.js("document.documentElement.classList.toggle('dark')");
+      await wait(100);
+    }
+    await page.press(confirm);
+    await wait(100);
+    assert.deepEqual(page.ran(), [`cancel ${A}`]);
+  });
+
+  test("a question on a hidden page waits until the page is back, then takes one click", async t => {
+    await Promise.all([["asked while hidden", 0], ["hidden right after it was drawn", 100]].map(async ([what, seen]) => {
+      const page = await open(t);
+      await openJob(page, A);
+      // A hidden page as Chromium has it: no frame is drawn.
+      await page.js(`(() => {
+        const frame = window.requestAnimationFrame, held = [];
+        const turn = away => { Object.defineProperty(document, "hidden", { configurable: true, value: away }); document.dispatchEvent(new Event("visibilitychange")); };
+        window.hide = () => { window.requestAnimationFrame = f => held.push(f); turn(true); };
+        window.back = () => { window.requestAnimationFrame = frame; turn(false); held.splice(0).forEach(f => frame(f)); opened = performance.now(); };
+      })()`);
+      if (!seen) await page.js("hide()");
+      await page.click(`cancel-${A}`);
+      const confirm = await page.at("confirm");
+      if (seen) await page.js("hide()");
+      await wait(900);
+      await page.js("back()");
+      await page.press(confirm);
+      await page.early(what);
+      assert.deepEqual(page.ran(), [], what + ": answered as soon as the page was back");
+      await wait(700);
+      await page.press(confirm);
+      await wait(100);
+      assert.deepEqual(page.ran(), [`cancel ${A}`], what);
+    }));
+  });
+
   test("clicking on gets through on the answer, never from what opened it", async t => {
     await Promise.all([["on the answer", 1, 250, 1], ["on the answer, slowly", 1, 400, 1], ["from opening it, onward", 2, 250, 0]].map(async ([what, first, every, want]) => {
       const page = await open(t);
