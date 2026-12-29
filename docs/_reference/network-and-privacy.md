@@ -101,4 +101,4 @@ without a login on every IPv4 interface. Direct remote requests can only
 read that: job logs and every button answer only the coordinator's own machine.
 Keep this port off the public internet.
 
-The dashboard page loads its fonts from Google Fonts in the browser that opens it. This site, takt.now, serves its own fonts and counts page views with [Plausible](https://plausible.io/data-policy), hosted at stats.paolino.me, which sets no cookies and stores no personal data.
+The dashboard page loads its fonts from Google Fonts in the browser that opens it. It ends with a link to the source code on GitHub, which loads nothing until you select it. This site, takt.now, serves its own fonts and counts page views with [Plausible](https://plausible.io/data-policy), hosted at stats.paolino.me, which sets no cookies and stores no personal data.

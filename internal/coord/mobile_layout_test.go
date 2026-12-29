@@ -44,6 +44,7 @@ import (
 //     it, the asleep and offline machines one line each
 //   - machine events in the event log, with an X that dismisses them and,
 //     when retryable, Retry now
+//   - the link to the source at the end of the page, with nothing over it
 //
 // Set TAKT_DASHBOARD_SHOTS to a directory to also save screenshots.
 func TestDashboardMobileNoHorizontalOverflow(t *testing.T) {
@@ -434,7 +435,7 @@ document.getElementById('f').addEventListener('load', () => {
     const gpuStats = fd.querySelector('.lane[data-machine="gpu-box"] .lane-stats');
     const stateText = n => text(head(n)) + ' ' + (head(n)?.querySelector('.fleet-figures')?.title || '');
     const res = {
-      innerWidth: fw.innerWidth, scrollWidth: fd.documentElement.scrollWidth, clipped, outside,
+      innerWidth: fw.innerWidth, scrollWidth: fd.documentElement.scrollWidth, clipped, outside, source: %s(fw),
       viewBtn: fd.getElementById('view-btn')?.textContent || '',
       compactShown: isCompact, lanesShown: shown(fd.getElementById('lanes')), queueShown: shown(fd.querySelector('.queue-col')),
       ctls: {
@@ -820,7 +821,7 @@ document.getElementById('f').addEventListener('load', () => {
     document.body.appendChild(el);
   } catch (e) { document.body.prepend(e.stack); } }, 450);
 });
-</script></body></html>`, src, width)
+</script></body></html>`, src, width, sourceLinkJS)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(html))
 	})
@@ -867,6 +868,7 @@ document.getElementById('f').addEventListener('load', () => {
 type layoutResult struct {
 	InnerWidth   int      `json:"innerWidth"`
 	ScrollWidth  int      `json:"scrollWidth"`
+	Source       string   `json:"source"`
 	Clipped      []string `json:"clipped"`
 	Outside      []string `json:"outside"`
 	ViewBtn      string   `json:"viewBtn"`
@@ -1004,6 +1006,7 @@ func measure(t *testing.T, chromeBin, base, view string, width int, theme string
 	check(m.ScrollWidth <= m.InnerWidth, "horizontal overflow: scrollWidth=%d > innerWidth=%d", m.ScrollWidth, m.InnerWidth)
 	check(len(m.Outside) == 0, "reaches past the right edge: %q", m.Outside)
 	check(len(m.Clipped) == 0, "job text clipped: %q", m.Clipped)
+	check(m.Source == "", "the link to the source: %s", m.Source)
 	check(m.QueueShown, "queue with queued jobs is hidden")
 	if view == "full" {
 		check(m.ViewBtn == "" && m.LanesShown && !m.CompactShown, "button %q, lanes shown %v, compact shown %v", m.ViewBtn, m.LanesShown, m.CompactShown)
